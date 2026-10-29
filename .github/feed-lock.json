@@ -6,7 +6,7 @@
       "url": "https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git",
       "branch": "main",
       "configured_branch": "main",
-      "revision": "6edb7efcf3a9505128824ea47c1c058151e290af",
+      "revision": "19b6d1133fd861312659b3be38f19d52aaf3facf",
       "order": 1
     },
     {
@@ -14,7 +14,7 @@
       "url": "https://github.com/Openwrt-Passwall/openwrt-passwall.git",
       "branch": "main",
       "configured_branch": "main",
-      "revision": "ab7ff4c21e2f5f9f8f054b4a2798cb0138b7a9f2",
+      "revision": "6463f08e48ab4f2885337e27bfce8559934bcffe",
       "order": 2
     },
     {
@@ -22,7 +22,7 @@
       "url": "https://github.com/coolsnowwolf/packages.git",
       "branch": "master",
       "configured_branch": null,
-      "revision": "37992e691dad6d567185581903e77da4cb2192df",
+      "revision": "592c03cca667e689fe05d718f4b721c92ed294f2",
       "order": 3
     },
     {
@@ -30,7 +30,7 @@
       "url": "https://github.com/coolsnowwolf/luci.git",
       "branch": "openwrt-25.12",
       "configured_branch": "openwrt-25.12",
-      "revision": "f017a872bf1aaf714d578c3cfd1f5316591622fe",
+      "revision": "fea197c306bc40dc5168657af6a81f3875517656",
       "order": 4
     },
     {
@@ -54,7 +54,7 @@
       "url": "https://github.com/fw876/helloworld.git",
       "branch": "dev",
       "configured_branch": null,
-      "revision": "0d24da050f2354f48fe8992628054417a5c4b9da",
+      "revision": "31b180df838e456bb36036bb8791f569af0fd661",
       "order": 7
     }
   ],
@@ -62,7 +62,7 @@
     "official_perl": {
       "repository": "https://github.com/openwrt/packages",
       "branch": "openwrt-25.12",
-      "revision": "9822cc9ee869d3cc1c5124a8697de4e8cd935d11",
+      "revision": "017f7ee81c02cbec175992c8a271c48f9440d1fb",
       "path": "feeds/packages/lang/perl",
       "tree": "8a52429a125263c9841f4afd8359b79bdf269cc2",
       "sha256": "0f944c2543ff7b85385f1edc04532746829ac2b083f81fc2569351ed40aaca1c"
@@ -75,15 +75,15 @@
   },
   "go_packages": {
     "xray-core": {
-      "version": "26.10.17",
-      "source_sha256": "62fb186017bc29c3d10950d7a1a61fd40aff0cb92ba2b77363e9004455f6bf89",
-      "go_mod_sha256": "31fe6bd6c04eb2738e157b850236b1376cbbac3f33e974256bb7325c8c764250",
+      "version": "26.10.21",
+      "source_sha256": "44ef4874529a03848c90f1fdcfb763350fbc5f1de741ec90e0024d651df25650",
+      "go_mod_sha256": "7034fa6ca85b9919e634c06c69bde4e181818d8423f7c8d0e44f68ea5c6f5e60",
       "go_version": "1.27"
     },
     "sing-box": {
-      "version": "1.14.3",
-      "source_sha256": "9a8e3712a5f611ad95f1d16874bbdcdffbd3b8eed16dae2d71ce7042a33c3386",
-      "go_mod_sha256": "bcddd492e73c480f878206d36816ae0dbd1cae1a777da57b0fd034e9da721d19",
+      "version": "1.14.4",
+      "source_sha256": "0958ccd23b1ea9a141d715d15478b1e040fd04bcca19d8ff5529636b1b753e18",
+      "go_mod_sha256": "e5f23c00072adeee7285fabe8ea8dab9049ed8ae5e86fbf06b7a033b6126d24c",
       "go_version": "1.25.5"
     }
   }
