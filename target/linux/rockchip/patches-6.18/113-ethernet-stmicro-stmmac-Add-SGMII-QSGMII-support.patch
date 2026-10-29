@@ -267,7 +267,7 @@ Signed-off-by: David Wu <david.wu@rock-chips.com>
  	.regs_valid = true,
  	.regs = {
  		0xfe2a0000, /* gmac0 */
-@@ -1462,7 +1642,7 @@
+@@ -1465,7 +1645,7 @@
  	return 0;
  }
  
@@ -276,7 +276,7 @@ Signed-off-by: David Wu <david.wu@rock-chips.com>
  {
  	struct regulator *ldo = bsp_priv->regulator;
  	struct device *dev = bsp_priv->dev;
-@@ -1576,6 +1756,21 @@
+@@ -1579,6 +1759,21 @@
  		}
  	}
  
@@ -298,7 +298,7 @@ Signed-off-by: David Wu <david.wu@rock-chips.com>
  	if (plat->phy_node) {
  		bsp_priv->integrated_phy = of_property_read_bool(plat->phy_node,
  								 "phy-is-integrated");
-@@ -1607,6 +1802,14 @@
+@@ -1610,6 +1805,14 @@
  		break;
  	case PHY_INTERFACE_MODE_RMII:
  		if (!bsp_priv->ops->set_to_rmii)
@@ -313,7 +313,7 @@ Signed-off-by: David Wu <david.wu@rock-chips.com>
  			return -EINVAL;
  		break;
  	default:
-@@ -1652,11 +1855,19 @@
+@@ -1655,11 +1858,19 @@
  		dev_info(dev, "init for RMII\n");
  		bsp_priv->ops->set_to_rmii(bsp_priv);
  		break;
@@ -334,7 +334,7 @@ Signed-off-by: David Wu <david.wu@rock-chips.com>
  	if (ret) {
  		gmac_clk_enable(bsp_priv, false);
  		return ret;
-@@ -1677,7 +1888,7 @@
+@@ -1680,7 +1891,7 @@
  
  	pm_runtime_put_sync(gmac->dev);
  
