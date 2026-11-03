@@ -1,10 +1,57 @@
 # 上游同步实施与部署
 
-本方案已在仓库内实现，默认只允许人工启动；没有配置 `schedule`。本轮没有
-推送候选、创建 PR、运行 GitHub workflow 或改仓库规则。固件构建与发布仍须在
-部署阶段验证。
+本方案已在仓库内实现，默认只允许人工启动；没有配置 `schedule`。
+2026-11-03 已完成本机同步、全量 feeds 更新及 profile 构建，记录如下；
+GitHub Actions 部署与发布流程仍须单独验证。
 
-## 基线与最新核对
+## 2026-11-03 本机同步与验证记录
+
+本次在独立 worktree 中执行，未调用 GitHub Actions、推送分支、创建 PR
+或修改远端规则。源码合并已快进合入本地 `master`。
+
+- 同步前 fork：`658fd2fe481f13dc06444985a8f2e5def36a2071`。
+- 上游：`95e79ab15f865aad738dbea23bc2e06bd7cf3df8`。
+- 合并提交：`d8f2c3bca4a056db5de10833e84b168f54d3e3d4`。
+- 逐项解决 Airoha AN7581 的 LED、网络、风扇、升级、Nokia MD DTS 与镜像规则
+  冲突；保留上游新增设备及 PON/UBI 支持，同时保留 W1700K 和 Nokia MD
+  原有设备功能与 U-Boot 产物。
+- 使用 `scripts/sync-feeds.sh` 全量刷新全部 7 个启用 feeds，并处理官方 Perl
+  覆盖、dockerd 补丁和 Go 版本要求。全量更新包定义，实际构建包由 profile 决定。
+- 使用 `scripts/apply-profile.sh x86_64-passwall-docker --defconfig-only`
+  展开 profile，再执行 `make -j"$(nproc)" download` 和 `make -j"$(nproc)"`；
+  使用全部可用逻辑核心，完整构建成功。
+- 回归测试运行 82 项，跳过 2 项，其余通过；构建前后 feed lock、fork contract、
+  firmware manifest/IPK 包检查及产物 SHA-256 校验均通过。4 个相关 Airoha DTS
+  完成预处理及 dtc 编译检查，尚未进行这些设备的完整构建或实机验证。
+- x86 固件输出为 `bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined-efi.img.gz`，
+  SHA-256 为 `bc006f259451f1b613e8f56a3b4d86f53021218c52f26741e9facce4485c9328`。
+  gzip 数据流完整；末尾附带预期的 OpenWrt 签名元数据。
+
+构建使用的 feeds revision：
+
+| Feed | Revision |
+| --- | --- |
+| passwall_packages | `da712cf06cf4e6fd39e147fb36e6ec936003fcc9` |
+| passwall_luci | `cde9833e1e4361953e6b48ce3f9ae158d37cf268` |
+| packages | `2c49f07441cd0f42e9bd9dd3d2598e5050b56274` |
+| luci | `f4c14a85d6daba73e158482167df26b85c26261a` |
+| routing | `2d0f967bd6bd95d4c0d3c330e4713e79d75b4c54` |
+| telephony | `d3bcb153813b1ff34b3dd0f1bf0dc913984f2921` |
+| helloworld | `04fe559424048d44aaf7c53f3b3c9a775c513a3b` |
+
+本次构建 lock、最终配置和日志保存在构建 worktree 的 `.cache/local-build/`。
+按维护要求从 `master` 移除后续提交 `068bccb2a`，同时撤销其 feed lock/state
+更新和新增的独立本机构建文档；因此 `master` 中的 lock/state 保持合并前记录，
+不能据此复现本次全量更新后的包版本，应使用上述实际构建 lock。
+
+用户升级后通过 SSH 进行了短时检查：Linux 6.18.60、ext4 根文件系统、
+IPv4 LAN/WAN、DNS、Passwall 规则及公网 HTTPS 访问正常；已有 Docker 容器
+全部运行，无重启或 OOM，有健康检查的容器均 healthy。发现 Docker CPU/I/O/swap
+资源限制支持不完整、启动盘备用 GPT 位置警告、`/boot` 重复挂载、WAN6 未取得
+有效地址及 Docker 数据盘使用率较高，均未在检查中修改。LuCI 返回登录页面，
+尚未验证登录后的操作；上述结果不代表长期稳定性验证。
+
+## 历史基线核对（2026-10-14）
 
 设计基线为 `8ea4ab1af9c40e5e68bfab5bc89f4c7cf71feb1e`。2026-10-14 对远端
 只读复核得到下表；这些 SHA 是本次经验证的初始化状态，不是以后运行时写死的
@@ -28,7 +75,7 @@ fork 基线 `B`。后续候选合入后，state 随候选配置提交更新；�
 旧 upstream SHA 和旧 fork base 都是新历史的祖先，并要求恰好一个 merge-base。
 遇到重写、倒退或多 merge-base 会停止并生成 `history_review_required` 报告。
 
-最新 EmmcImage 冲突报告包含 merge-base、fork base 和 upstream 三侧 blob ID。
+2026-10-14 的 EmmcImage 冲突报告包含 merge-base、fork base 和 upstream 三侧 blob ID。
 fork 当前模板只声明 `factory.bin`、padding 为 6144k，并保留 sysupgrade 规则；
 upstream 在迁移 Qualcomm DTS 时新增 `recovery.bin` 声明。冲突解决必须保留上游
 DTS 迁移和其他设备变更，再按设备实际镜像路径逐项审查模板。禁止整文件采用
