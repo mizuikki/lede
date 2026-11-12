@@ -67,7 +67,7 @@ QEMU 启动测试发现 Docker 出站流量被 `dockerd` 默认 `DOCKER-USER` �
   没有刷写真实设备，也没有运行 Airoha、Qualcomm、Rockchip 或 SR1010 的启动/升级
   验证。
 
-上游新增内核 patch 文件的 `git diff --check` 会报告 patch 内容中的尾随空格及
+上游新增或更新的 patch 文件的 `git diff --check` 会报告 patch 内容中的尾随空格及
 缩进空格；未改写这些上游 patch，避免改变补丁内容。完整 x86 编译、产物检查和
 QEMU 启动均通过。
 
