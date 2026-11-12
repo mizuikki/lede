@@ -5,3 +5,18 @@
 [ -x /etc/init.d/dockerd ] || exit 0
 
 /etc/init.d/dockerd uciadd
+
+# Let containers initiate WAN connections while rejecting new WAN traffic to
+# containers. Docker's default DOCKER-USER rule otherwise also drops replies.
+if ! uci -q get dockerd.firewall.extra_iptables_args >/dev/null; then
+	uci -q set dockerd.firewall.extra_iptables_args='--match conntrack ! --ctstate RELATED,ESTABLISHED'
+	uci -q commit dockerd
+fi
+
+# fw4 needs an explicit zone forwarding rule for Docker bridge egress.
+if ! uci -q get firewall.docker_to_wan >/dev/null; then
+	uci -q set firewall.docker_to_wan='forwarding'
+	uci -q set firewall.docker_to_wan.src='docker'
+	uci -q set firewall.docker_to_wan.dest='wan'
+	uci -q commit firewall
+fi

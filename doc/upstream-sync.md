@@ -1,8 +1,75 @@
 # 上游同步实施与部署
 
-本方案已在仓库内实现，默认只允许人工启动；没有配置 `schedule`。
-2026-11-03 已完成本机同步、全量 feeds 更新及 profile 构建，记录如下；
-GitHub Actions 部署与发布流程仍须单独验证。
+本仓库已实现上游候选同步流程，只允许人工 `workflow_dispatch` 启动，没有配置
+`schedule`。截至 2026-11-12，自动化工作流的 GitHub 端部署和正式发布流程仍待
+单独验证。下列 2026-11-03 与 2026-10-14 条目是历史记录，不代表当前 feeds
+锁或当前构建状态。
+
+## 2026-11-12 本地 master 同步与验证
+
+本次开始时工作区干净，当前分支为本地 `master`，与 `origin/master` 对齐。fetch
+后 `upstream/master` 实际有 11 个新提交。按本次授权直接在本地 `master` 合入，
+不创建实施分支、不重写历史，也没有推送远端。
+
+- 合并前 `master`：`d89ff82d6cb6e7b5d477f2ad8ab661e141e13984`。
+- fetch 后 `upstream/master`：`80122feac964889bc69b62420cedfefaaf701eb0`。
+- 本地 merge 提交：`a7e9149519a48331365df9cce676366f6b490651`。
+- Git 没有报告文本冲突。逐项检查自动合并后的配置和本地设备路径；上游在
+  `feeds.conf.default` 启用的 video feed 被保留为关闭，因为当前 feed lock 没有
+  video feed。其余上游改动正常合入。
+- 上游更新 Linux 6.18 至 6.18.62，加入 Linux 7.3 支持和 x86 7.3 测试选项，
+  新增 ZTE ZXSLC SR1010 / ZX279133 平台、NPU VLAN/SQM 支持，并更新内核模块、
+  AIC8800、Qualcomm NSS/ECM 与构建条件。x86 仍以 6.18 为默认内核；本次生成配置
+  选择 6.18.62，没有切换至 7.3。
+- 保留 Passwall 两个 feed 的顺序和包来源、x86_64 Passwall + Docker profile、
+  4096 MiB ext4 根分区、关闭 SquashFS 与 SSR Plus+、LAN `192.168.5.1` 及
+  DHCP `110/145`。Perl 覆盖、feed 锁定流程、dockerd host-binary 编译补丁、镜像
+  填充/ext4 修复及 CI 工作流均保留。Airoha、Qualcomm 和 Rockchip 的设备、镜像、
+  caldata、升级与内核补丁路径也保留；fork contract 中的设备清单检查通过。
+- 使用 `scripts/apply-profile.sh x86_64-passwall-docker --locked-feeds` 准备 feed
+  和展开配置。没有刷新全部 feed，也没有修改 `.github/feed-lock.json`。实际包来源
+  为：`luci-app-passwall` 来自 `passwall_luci`，`xray-core` 与 `sing-box` 来自排在
+  更前面的 `passwall_packages`，`dockerd` 来自 `packages`。
+- 上游新增 `luci-theme-design` 默认包后，检查了锁定的 LuCI feed：它确实包含该
+  包；Makefile 没有额外依赖。Bootstrap 与 Design 使用不同静态资源目录，Design
+  的首次启动脚本将默认媒体目录设为 `/luci-static/design`。两者可同时安装，本次
+  保留上游默认启用；QEMU 启动后的 `luci.main.mediaurlbase` 也为该路径。
+
+QEMU 启动测试发现 Docker 出站流量被 `dockerd` 默认 `DOCKER-USER` 规则连同回包
+一起拦截，且 fw4 没有 Docker 到 WAN 的显式转发。本地早期初始化脚本现在在用户尚
+未设置这些项时，添加 `docker` 到 `wan` 的 fw4 转发，并为 WAN 阻断规则设置
+`--match conntrack ! --ctstate RELATED,ESTABLISHED`。这继续拒绝 WAN 发起的新连接，
+同时允许容器出站连接的已建立回包。现有 fork contract 增加了对此早期初始化行为
+的检查。
+
+### 本次验证
+
+- `python3 -B -m unittest discover -s scripts/tests -v`：82 项通过，1 项跳过；
+  跳过项需要 `OPENWRT_KCONFIG_ROOT`。profile 仍通过锁定 feed 流程实际执行
+  `prepare-tmpinfo` 和 `make defconfig`。
+- `python3 scripts/verify-fork-contract.py`、`python3 scripts/verify-fork-contract.py
+  --mode build --config .config` 与 `python3 scripts/check-build-inputs.py --goal build
+  --config .config` 均通过。
+- `make -j12 download` 成功；完整 `make -j12` 成功。加入 Docker fw4 修复后再次
+  运行 `make -j12`，固件也成功重新生成。
+- `python3 scripts/check-build-artifacts.py --root bin` 通过：1 个 x86 固件 manifest、
+  479 个 IPK；Passwall 与所需共享后端齐全，未发现 SSR Plus+ 应用或其语言包。
+- 最终配置为 x86_64 generic、Linux 6.18.62、ext4 根分区 4096 MiB、SquashFS
+  关闭。固件为
+  `bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined-efi.img.gz`。
+- 用 QEMU/KVM 和 UEFI 启动该 x86 镜像。系统以 Linux 6.18.62 启动，根文件系统
+  为可写 ext4；LAN 为 `192.168.5.1`。通过隔离的虚拟 LAN 客户端向 dnsmasq 请求
+  DHCP，租约由路由器发放，地址 `192.168.5.173`；配置池为 start/limit `110/145`。
+  `dockerd` 运行，Docker bridge 地址为 `172.17.0.1`，容器使用默认 DNS 解析并通过
+  HTTP 访问外网成功。该运行检查覆盖 x86 QEMU 网络，不代表真实网卡或长期稳定性。
+- Passwall 应用、中文包和 init 脚本均在镜像中；默认 `enabled=0`，没有代理节点，
+  因此没有验证代理转发。Docker 仍报告 CPU、swap 与 I/O cgroup 限制支持不完整。
+  没有刷写真实设备，也没有运行 Airoha、Qualcomm、Rockchip 或 SR1010 的启动/升级
+  验证。
+
+上游新增内核 patch 文件的 `git diff --check` 会报告 patch 内容中的尾随空格及
+缩进空格；未改写这些上游 patch，避免改变补丁内容。完整 x86 编译、产物检查和
+QEMU 启动均通过。
 
 ## 2026-11-03 本机同步与验证记录
 
@@ -115,6 +182,9 @@ Link NN6000 v1/v2、Philips LY1800、Redmi AX5 JDCloud。
   `workflow_dispatch` 下推候选分支、建 draft PR 和 dispatch build；从不写
   `master` 或强推候选。
 
+下面的隔离目录流程只用于自动化候选流程中的人工 `register` 冲突解决。它不适用
+于本次无文本冲突的本地 `master` 合并；本次没有推送候选分支。
+
 手动冲突解决先在隔离目录固定 `B/U`，以 `B` 为第一父提交创建 merge，再逐个
 审查冲突 hunk：
 
@@ -179,11 +249,13 @@ unstaged、untracked 改动；仅允许匹配已知摘要的 Perl/Docker 自动�
 Perl 覆盖可通过官方缓存提交树摘要识别。所有 feed 工作树均进行核对。
 `apply-profile.sh --locked-feeds` 安装锁定输入后再展开 profile。
 
-默认 profile 应用也执行全量同步。全量同步是选择新版本、更新锁的操作；正式
-构建使用经审查并提交的锁。同步失败或选择性维护会阻断后续构建，需成功完成
-全量同步或锁定安装后恢复。构建前检查源代码 Go 要求以及已有 OpenWrt Go
-编译器是否与 feed 版本一致；重建 golang/host 的 clean/compile 路径仍可使用。
-`make` 重试使用已安装的同一输入，不刷新 feed 或 lock。
+`apply-profile.sh` 不带参数时会全量更新 feeds 并刷新 lock，这属于主动选择新版本
+的操作。使用已提交 lock 构建时，明确运行
+`scripts/apply-profile.sh x86_64-passwall-docker --locked-feeds`；不要为了绕过构建
+问题而更新全部 feed。全量同步只用于审查并选择 feed 更新。同步失败或选择性维护会
+阻断后续构建，需成功完成全量同步或锁定安装后恢复。构建前检查源代码 Go 要求以及
+已有 OpenWrt Go 编译器是否与 feed 版本一致；重建 golang/host 的 clean/compile
+路径仍可使用。`make` 重试使用已安装的同一输入，不刷新 feed 或 lock。
 
 构建在开始和结束时核对 lock 与 fork contract。artifact 保存 lock、实际 feed
 revision、`.config`、diffconfig、package manifest、buildinfo、checksums、contract
@@ -322,8 +394,9 @@ python3 -B -m unittest discover -s scripts/tests -v
 
 ### 1. 部署实现并设置仓库权限
 
-审查本实现后通过正常 PR/merge 将工作流和 helpers 放到 `master`。合入这次实现
-属于部署，不要在本地执行远端 push 或 merge。
+本步骤是首次将自动化工作流部署到 GitHub 默认分支时的权限检查。工作流和 helpers
+已经在本地 `master`；2026-11-12 的上游合并按授权直接在本地 `master` 完成，没有
+推送。GitHub Actions 的实际触发、权限和远端发布流程仍需单独验证。
 
 在 Settings → Actions → General：
 
@@ -361,8 +434,8 @@ python3 -B -m unittest discover -s scripts/tests -v
 
 ### 3. 验证受影响平台并配置 master 规则
 
-本轮**没有**运行远端固件构建。候选需要完整执行 `x86_64-passwall-docker`
-构建；另按差异验证以下受影响范围：
+自动化候选的首次远端构建和平台证据流程仍未验证。2026-11-12 的本地完整 x86 构建
+与 QEMU 运行记录见本页顶部；它不替代 GitHub Actions 流程和以下设备专项检查：
 
 - Qualcomm IPQ60xx：上述九类设备的 factory/sysupgrade 产物、DTS、caldata 和
   upgrade 路径；逐设备核验 EmmcImage 的 6144k padding 与镜像声明。具备设备时

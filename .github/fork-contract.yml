@@ -100,6 +100,7 @@ fork_features:
     staged_patch: feeds/packages/utils/dockerd/patches/999-openwrt-skip-host-nested-binaries.patch
     package_makefile: feeds/packages/utils/dockerd/Makefile
     package_name: dockerd
+    network_init_script: package/base-files/files/etc/uci-defaults/99-dockerd-network
   airoha_history:
     required_files:
       - package/boot/uboot-airoha/Makefile

@@ -198,6 +198,24 @@ class Contract:
             staged_ok = source_ok and staged.is_file() and staged.read_bytes() == source.read_bytes()
             self.record("dockerd_staged_patch", staged_ok, "staged feed patch equals the locked source patch")
 
+        network_init = self.path_text(docker["network_init_script"])
+        network_init_ok = all(
+            token in network_init
+            for token in (
+                "/etc/init.d/dockerd uciadd",
+                "dockerd.firewall.extra_iptables_args",
+                "--match conntrack ! --ctstate RELATED,ESTABLISHED",
+                "firewall.docker_to_wan",
+            )
+        )
+        self.record(
+            "docker_network_init",
+            network_init_ok,
+            "early bridge setup permits container WAN egress and established replies"
+            if network_init_ok
+            else "early Docker bridge/firewall setup is missing",
+        )
+
     def check_device_contract(self) -> None:
         failures = []
         for feature in ("airoha_history", "qualcomm_history", "an7583_config", "rockchip_backports"):
