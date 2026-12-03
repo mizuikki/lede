@@ -1,9 +1,93 @@
 # 上游同步实施与部署
 
 本仓库已实现上游候选同步流程，只允许人工 `workflow_dispatch` 启动，没有配置
-`schedule`。截至 2026-11-12，自动化工作流的 GitHub 端部署和正式发布流程仍待
-单独验证。下列 2026-11-03 与 2026-10-14 条目是历史记录，不代表当前 feeds
-锁或当前构建状态。
+`schedule`。截至 2026-12-03，自动化工作流的 GitHub 端部署和正式发布流程仍待
+单独验证。下列历史条目不代表当前 feeds 锁或当前构建状态。
+
+## 2026-12-03 本地 master 同步与验证
+
+本次开始时本地 `master` 为 `10f5f7640`，工作区只有一个 2026-11-12 09:32 遗留的
+`.github/feed-lock.json` 刷新。该锁与 `.cache/feed-sync/installed-lock.json`
+及 7 个已安装 feed 检出完全一致，锁摘要为 `fbdb1907…`。先把它作为独立提交
+`e40097eb4` 记录，再按授权直接在本地 `master` 合入上游，不创建候选分支、
+不重写历史，也没有在合并前推送远端。
+
+- 合并前 feed 锁提交：`e40097eb4d8f5953f5ed334d920d52453ea9c442`。
+- fetch 后 `upstream/master`：`cd2addbfd6380b053f1f0e7d0371bd8b644e1f08`。
+- merge-base：`80122feac…`。上游自上次合并后共 86 个提交、1181 个文件、
+  23050 行新增、11778 行删除。
+- 本地 merge 提交：`dce4a4b70`，父提交依次为 `e40097eb4`、`cd2addbfd`。
+- `.github/upstream-state.json` 记录提交：`261f25dfa`。
+
+冲突只有 `package/boot/uboot-airoha` 的 add/add：该目录在 merge-base 中不存在，
+fork 与上游各自新增了整套 AN7583 U-Boot 补丁。34 个同名补丁中 30 个内容完全
+相同，实际冲突为 `Makefile`、`300`、`307`、`520` 四项。处理方式：
+
+- `300`、`307`、`520` 采用上游 2026-07 重写系列；fork 旧 `301` 中的 init.c
+  内存映射与复位同步改动已包含在上游 `300` 中，因此删除 `301`。
+- 保留 fork 独有的 `400` Nokia Valyrian、`401` Nokia XG-040G-MD、
+  `999` Gemtek W1700K 板级补丁。
+- `Makefile` 以上游为骨架，加入 `HIDDEN:=1` 与 `DM_RNG`/`RNG_AIROHA`，同时
+  保留 fork 的 `UBOOT_TARGETS`、三个板级定义、预置 BL2/BL31 以及
+  `bl2.fip`/`bl31-u-boot.fip` 的生成与暂存流程。未采用上游的
+  `trusted-firmware-a-*` `DEPENDS`，因为 fork 的镜像规则仍消费 uboot 包生成的
+  FIP；上游新增的 ATF 拆分包保留在树中，本次未接入。
+- `README.md` 与 `include/image.mk` 自动合并；`Image/pad-to` 的
+  `iflag=fullblock` 修复保留，同时纳入上游 gzip 元数据与
+  `FILESYSTEMS/<image>` 改动。
+
+feeds 策略：继续使用已提交锁（`packages a25f30b`），没有为合并再次全量刷新。
+上游删除了核心 `package/libs/libdrm`，改由 packages feed 提供；锁定 feed 仍是
+单一 `libdrm 2.4.115`，x86 profile 未直接选中 libdrm，构建与产物正常。profile
+展开时出现 `gst1-plugins-base` 依赖 `libmesa`、`libwayland`、`libgraphene`
+的警告，这些包属于保持关闭的 video feed，不影响本次构建。
+
+本次实际使用的 feed：
+
+| Feed | Revision |
+| --- | --- |
+| passwall_packages | `4dad9be70a37343ad3ef88cd3722576e8e234edf` |
+| passwall_luci | `44e9a0295cd86bad7339d6a2730f72ebcde73656` |
+| packages | `a25f30bbfcdd3cc130dc7dc5c35b9ed54e0155e8` |
+| luci | `7f7c25ca97d31277d14d760abf37e606a3581131` |
+| routing | `2d0f967bd6bd95d4c0d3c330e4713e79d75b4c54` |
+| telephony | `d3bcb153813b1ff34b3dd0f1bf0dc913984f2921` |
+| helloworld | `e8efa31ae45ddf217863dced9068730bf24dd37a` |
+
+### 本次验证
+
+- `python3 -B -m unittest discover -s scripts/tests -v`：82 项通过，1 项跳过
+  （需要 `OPENWRT_KCONFIG_ROOT`）。
+- `scripts/verify-fork-contract.py --mode source`、`--mode build --config .config`
+  通过；`check-build-inputs.py --goal build` 通过；构建前后 feed 锁摘要均为
+  `fbdb1907…`。
+- `scripts/apply-profile.sh x86_64-passwall-docker --locked-feeds` 成功；在
+  `OPENWRT_KCONFIG_ROOT` 下运行的真实 Kconfig profile 回归通过。
+- `make -j12 download` 与完整 `make -j12` 成功。最终配置为 x86_64 generic、
+  Linux 6.18.66、ext4 根分区 4096 MiB、SquashFS 关闭；`luci-theme-design`
+  已安装，`luci.main.mediaurlbase=/luci-static/design`。
+- `scripts/check-build-artifacts.py --root bin` 通过：1 个 x86 固件 manifest、
+  479 个 IPK；Passwall、中文包和共享后端齐全，未发现 SSR Plus+ 应用或语言包。
+- 固件 `bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined-efi.img.gz`
+  的 SHA-256 为
+  `769630cd1fff5cd25682cf3cd514d3e54da58548e21f337de3889aee1cd277f1`。
+- QEMU/KVM + UEFI 启动该镜像：内核 6.18.66，根为可写 ext4（`/dev/vda2`），
+  LAN `192.168.5.1`，DHCP start/limit `110/145`。在隔离 netns 中移除 QEMU
+  用户网络的 DHCP 干扰后，dnsmasq 实际发放租约 `192.168.5.149`（服务器
+  `192.168.5.1`）。`dockerd` 运行，`docker0` 为 `172.17.0.1`，容器成功拉取
+  `alpine` 并通过 HTTP 访问外网。Docker 仍报告 memory/swap/cpuset 与 cgroup v1
+  限制不完整，与上次一致。
+- Airoha U-Boot 在独立 worktree 中验证：43 个补丁（40 个上游 + 3 个 fork 板级）
+  全部应用且无 reject；`an7581_gemtek_w1700k` 编译出 `u-boot.bin` 与
+  `u-boot.bin.lzma`，`an7581_nokia_xg-040g-md` 编译出 `bl2.fip`、
+  `u-boot.bin.lzma` 与 `u-boot.fip`。首次全新构建暴露 `tools/dwarves 1.27` 与
+  主机 CMake 4.2 的 `cmake_minimum_required` 不兼容；仅在验证 worktree 中临时
+  加入 `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` 后继续，没有修改本仓库提交内容。
+  该工具问题与本次上游合并无直接关系，但会影响任何全新工作区的
+  `tools/install`，需要单独处理。
+
+本次未刷写真实设备，未执行 Airoha、Qualcomm、Rockchip 的启动或升级验证；
+GitHub Actions 的远端部署和正式发布流程仍未验证。
 
 ## 2026-11-12 本地 master 同步与验证
 
