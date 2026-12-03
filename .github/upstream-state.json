@@ -2,6 +2,6 @@
   "schema_version": 1,
   "upstream_repository": "coolsnowwolf/lede",
   "upstream_branch": "master",
-  "upstream_sha": "8867669e23613233dde23cad3efe9d1f5de2cec8",
-  "fork_base_sha": "67a8eaf948a24752fad31bf5dfc472fdd94d3b1f"
+  "upstream_sha": "cd2addbfd6380b053f1f0e7d0371bd8b644e1f08",
+  "fork_base_sha": "e40097eb4d8f5953f5ed334d920d52453ea9c442"
 }
