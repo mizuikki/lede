@@ -14,6 +14,7 @@ include $(INCLUDE_DIR)/host-build.mk
 define U-Boot/Default
   BUILD_TARGET:=airoha
   LZMA_COMPRESS:=1
+  HIDDEN:=1
 endef
 
 define U-Boot/an7581_gemtek_w1700k
@@ -86,6 +87,8 @@ UBOOT_CUSTOMIZE_CONFIG := \
 	--disable TOOLS_KWBIMAGE \
 	--disable TOOLS_LIBCRYPTO \
 	--disable TOOLS_MKEFICAPSULE \
+	--enable DM_RNG \
+	--enable RNG_AIROHA \
 	--enable SERIAL_RX_BUFFER \
 	--set-val SERIAL_RX_BUFFER_SIZE 256
 
