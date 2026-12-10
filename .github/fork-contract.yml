@@ -19,6 +19,8 @@ fork_features:
         CONFIG_TARGET_x86: y
         CONFIG_TARGET_x86_64: y
         CONFIG_TARGET_x86_64_DEVICE_generic: y
+      package_manager:
+        CONFIG_PACKAGE_opkg: y
       passwall:
         CONFIG_PACKAGE_luci-app-passwall: y
         CONFIG_PACKAGE_luci-app-passwall_Iptables_Transparent_Proxy: y
@@ -53,10 +55,12 @@ fork_features:
         CONFIG_PACKAGE_luci-app-diskman: y
         CONFIG_PACKAGE_parted: y
     required_disabled_symbols:
+      - CONFIG_USE_APK
       - CONFIG_TARGET_ROOTFS_SQUASHFS
       - CONFIG_PACKAGE_luci-app-ssr-plus
       - CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn
     forbidden_symbols:
+      - CONFIG_USE_APK
       - CONFIG_TARGET_ROOTFS_SQUASHFS
       - CONFIG_PACKAGE_trojan-plus
       - CONFIG_PACKAGE_luci-app-ssr-plus

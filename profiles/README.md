@@ -27,6 +27,10 @@ this profile because Docker cannot use the system overlay as its upper directory
 On first boot, Docker's bridge is registered before the network service starts,
 so a later network configuration reload does not remove `docker0`.
 
+This profile explicitly uses OPKG and builds IPK packages, preserving the package
+format expected by the artifact and release checks when upstream enables APK by
+default.
+
 ## Refresh a profile
 
 After changing `.config` (e.g. via `make menuconfig`), regenerate the profile:

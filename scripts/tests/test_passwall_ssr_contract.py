@@ -81,6 +81,21 @@ class PasswallSsrContractTests(unittest.TestCase):
                 self.assertEqual(result["result"], "failure", result["detail"])
                 self.assertIn(symbol, result["detail"])
 
+    def test_package_manager_switch_or_missing_selection_fails(self):
+        variants = (
+            ("apk-enabled", self.profile.replace("# CONFIG_USE_APK is not set", "CONFIG_USE_APK=y")),
+            ("apk-unspecified", self.profile.replace("# CONFIG_USE_APK is not set\n", "")),
+            ("opkg-disabled", self.profile.replace("CONFIG_PACKAGE_opkg=y", "# CONFIG_PACKAGE_opkg is not set")),
+            ("opkg-unspecified", self.profile.replace("CONFIG_PACKAGE_opkg=y\n", "")),
+        )
+        for label, text in variants:
+            with self.subTest(case=label):
+                result = self.check_profile(text)
+                self.assertEqual(result["result"], "failure", result["detail"])
+                # Reject a candidate that changes both its profile and .config.
+                result = self.check_profile(text, text)
+                self.assertEqual(result["result"], "failure", result["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

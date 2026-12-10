@@ -130,8 +130,10 @@ class Contract:
         if self.config_path:
             actual = self.parse_config(self.config_path)
             for name, value in profile.items():
-                # Kconfig may omit disabled options whose dependencies are off.
-                if name in spec["forbidden_symbols"] and value == "n" and name not in actual:
+                # Kconfig may omit disabled package options whose dependencies
+                # are off; global build options must remain explicit.
+                if (name.startswith("CONFIG_PACKAGE_") and name in spec["forbidden_symbols"]
+                        and value == "n" and name not in actual):
                     continue
                 if actual.get(name) != value:
                     missing_or_changed.append(f"{name}: expected {value}, got {actual.get(name, '<missing>')}")
