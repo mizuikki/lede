@@ -6,7 +6,7 @@
       "url": "https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git",
       "branch": "main",
       "configured_branch": "main",
-      "revision": "f28b775478a55e041d4316f9298707988fdfe6d7",
+      "revision": "009e8168cbbe1262f6cb65a385a28c9b1d82ae66",
       "order": 1
     },
     {
@@ -14,7 +14,7 @@
       "url": "https://github.com/Openwrt-Passwall/openwrt-passwall.git",
       "branch": "main",
       "configured_branch": "main",
-      "revision": "74103b6b1f790a7afa64f8bf4bcd0a4030e4df0e",
+      "revision": "799bda6099787b38b7978e959b98128ef2695978",
       "order": 2
     },
     {
@@ -22,7 +22,7 @@
       "url": "https://github.com/coolsnowwolf/packages.git",
       "branch": "master",
       "configured_branch": null,
-      "revision": "961302074eae86ecd03766b1dbaa6e1d43f42f82",
+      "revision": "29b594d46b98411ab1c754b980013e03c1e73619",
       "order": 3
     },
     {
@@ -30,7 +30,7 @@
       "url": "https://github.com/coolsnowwolf/luci.git",
       "branch": "openwrt-25.12",
       "configured_branch": "openwrt-25.12",
-      "revision": "c288e6e0678f004b2314b5f3734ed53fa4bb5df2",
+      "revision": "bc0d6b867dd77779347dc4fc358ac33600031c0f",
       "order": 4
     },
     {
@@ -54,7 +54,7 @@
       "url": "https://github.com/fw876/helloworld.git",
       "branch": "dev",
       "configured_branch": null,
-      "revision": "f8fe30891bf6a1c0338c45c7e0c1bcdb5d81569f",
+      "revision": "82851899f9f67e565bac86017b6ca4b3fcaebeef",
       "order": 7
     }
   ],
@@ -62,10 +62,10 @@
     "official_perl": {
       "repository": "https://github.com/openwrt/packages",
       "branch": "openwrt-25.12",
-      "revision": "f98706a1e482aa1c1b12c25ffe567a58725e4cf8",
+      "revision": "9e2f5d8e57f12a79ca90cd40d38452047fcb4e40",
       "path": "feeds/packages/lang/perl",
-      "tree": "8a52429a125263c9841f4afd8359b79bdf269cc2",
-      "sha256": "0f944c2543ff7b85385f1edc04532746829ac2b083f81fc2569351ed40aaca1c"
+      "tree": "3f9c91c2df07263377010d5834640d26ce30a2e4",
+      "sha256": "cef13e1754ce2e1ea904ac51f8bc48e08f830c0a57ab1f8bc1a887f0bb3923aa"
     },
     "dockerd_patch": {
       "path": "patches/dockerd/100-skip-host-nested-binaries.patch",
@@ -81,9 +81,9 @@
       "go_version": "1.27"
     },
     "sing-box": {
-      "version": "1.14.7",
-      "source_sha256": "f8f226d3facdb90f93e6b1d5a134e5cdb495a201e92a35a5e30386c4eadd12be",
-      "go_mod_sha256": "7474d73a63c67cf73253f7d3bd771deecbc096d3fa939bd365480e4d04cb2c21",
+      "version": "1.14.8",
+      "source_sha256": "253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2",
+      "go_mod_sha256": "a2511018880bc787feb7ed1e1caa4fb91487c56ec502f98850b3d01e4a398917",
       "go_version": "1.26.0"
     }
   }
