@@ -1,0 +1,189 @@
+"""Tests for ordered feed installation and the EasyTier provider exception."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_module(name: str, relative: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / relative)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+installer = load_module("install_feeds", "scripts/install-feeds.py")
+patcher = load_module("stage_easytier_patch", "scripts/stage-easytier-patch.py")
+contract_module = load_module("verify_fork_contract", "scripts/verify-fork-contract.py")
+transaction = load_module("sync_feeds_transaction", "scripts/sync-feeds-transaction.py")
+
+
+class OrderedFeedInstallTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="lede-feed-install-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / "feeds.conf.default").write_text(
+            "\n".join((
+                "src-git passwall_packages https://example.invalid/passwall-packages.git;main",
+                "src-git passwall_luci https://example.invalid/passwall-luci.git;main",
+                "src-git packages https://example.invalid/packages.git;main",
+                "src-git easytier_official https://github.com/EasyTier/luci-app-easytier.git;main",
+            )) + "\n"
+        )
+
+    def test_full_install_visits_each_feed_in_config_order_and_limits_official_feed(self):
+        with mock.patch.object(installer.subprocess, "run") as run:
+            commands = installer.install_feeds(self.root)
+
+        self.assertEqual(commands, [call.args[0] for call in run.call_args_list])
+        self.assertEqual(commands, [
+            ["./scripts/feeds", "install", "-a", "-p", "passwall_packages"],
+            ["./scripts/feeds", "install", "-a", "-p", "passwall_luci"],
+            ["./scripts/feeds", "install", "-a", "-p", "packages"],
+            ["./scripts/feeds", "install", "-p", "easytier_official", "luci-app-easytier", "easytier-noweb"],
+        ])
+        self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+
+    def test_selective_install_uses_config_order_not_argument_order(self):
+        with mock.patch.object(installer.subprocess, "run") as run:
+            commands = installer.install_feeds(
+                self.root, ["packages", "easytier_official", "passwall_luci", "packages"],
+            )
+        self.assertEqual([command[-1] for command in commands[:2]], ["passwall_luci", "packages"])
+        self.assertEqual(commands[-1], [
+            "./scripts/feeds", "install", "-p", "easytier_official", "luci-app-easytier", "easytier-noweb",
+        ])
+        self.assertEqual(len(run.call_args_list), 3)
+
+    def test_unknown_selective_feed_is_rejected_before_install(self):
+        with mock.patch.object(installer.subprocess, "run") as run:
+            with self.assertRaisesRegex(installer.feed_lock.LockError, "unknown configured feed"):
+                installer.install_feeds(self.root, ["not-a-feed"])
+        run.assert_not_called()
+
+    def test_passwall_entrypoint_uses_the_shared_installer(self):
+        source = (ROOT / "scripts/update-passwall.sh").read_text()
+        self.assertIn("python3 scripts/install-feeds.py passwall_packages passwall_luci", source)
+        self.assertNotIn("./scripts/feeds install -a", source)
+
+
+class EasyTierPatchTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="lede-easytier-patch-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.feed = self.root / "feeds/easytier_official"
+        self.feed.mkdir(parents=True)
+        self.patch_path = self.root / "patches/easytier_official/100-fail-closed.patch"
+        self.patch_path.parent.mkdir(parents=True)
+        self._git("init", "--quiet", "--initial-branch=main")
+        (self.feed / "easytier-noweb").mkdir()
+        (self.feed / "easytier-noweb/Makefile").write_text("prepare: wget; unzip; rm\n")
+        (self.feed / "luci-app-easytier").mkdir()
+        (self.feed / "luci-app-easytier/root/etc/init.d").mkdir(parents=True)
+        (self.feed / "luci-app-easytier/root/etc/init.d/easytier").write_text("check_bin() { download; }\n")
+        self._git("add", ".")
+        self._git("-c", "user.name=Feed Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "fixture")
+        (self.feed / "easytier-noweb/Makefile").write_text("prepare: wget && unzip && rm\n")
+        (self.feed / "luci-app-easytier/root/etc/init.d/easytier").write_text("check_bin() { return 1; }\n")
+        self.patch_path.write_bytes(self._git_bytes("diff", "--binary", "HEAD"))
+        self._git("checkout", "--", ".")
+        self.lock = {
+            "overlays": {
+                "easytier_official_patch": {
+                    "feed": "easytier_official",
+                    "path": self.patch_path.relative_to(self.root).as_posix(),
+                    "sha256": hashlib.sha256(self.patch_path.read_bytes()).hexdigest(),
+                },
+            },
+        }
+
+    def _git(self, *args):
+        env = os.environ | {
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Feed Test",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "Feed Test",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+        subprocess.run(["git", "-C", str(self.feed), *args], env=env, check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def _git_bytes(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.feed), *args])
+
+    def test_patch_is_applied_and_staging_is_idempotent(self):
+        patcher.stage_patch(self.root, self.lock)
+        self.assertTrue(installer.feed_lock.easytier_patch_matches(self.feed, self.patch_path))
+        patcher.stage_patch(self.root, self.lock)
+
+    def test_unrecognized_feed_modification_is_preserved_and_rejected(self):
+        makefile = self.feed / "easytier-noweb/Makefile"
+        makefile.write_text("user modification\n")
+        with self.assertRaisesRegex(patcher.feed_lock.LockError, "outside the maintained patch"):
+            patcher.stage_patch(self.root, self.lock)
+        self.assertEqual(makefile.read_text(), "user modification\n")
+
+    def test_transaction_accepts_only_the_locked_official_feed_patch(self):
+        self._git("update-ref", "refs/remotes/origin/main", "HEAD")
+        with mock.patch.object(transaction.lock_api, "load_lock", return_value=self.lock):
+            transaction.check_existing(self.root)
+
+
+class EasyTierProviderContractTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="lede-easytier-provider-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / ".github").mkdir()
+        shutil.copy2(ROOT / ".github/fork-contract.yml", self.root / ".github/fork-contract.yml")
+        shutil.copy2(ROOT / "feeds.conf.default", self.root / "feeds.conf.default")
+        for provider, package in (
+            ("easytier_official", "luci-app-easytier"),
+            ("easytier_official", "easytier-noweb"),
+            ("packages", "easytier"),
+        ):
+            target = self.root / "feeds" / provider / package
+            target.mkdir(parents=True)
+            link = self.root / "package/feeds" / provider / package
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target)
+
+    def test_expected_provider_symlinks_and_feed_order_pass(self):
+        checker = contract_module.Contract(self.root, None, "build")
+        checker.check_easytier_provider()
+        self.assertEqual(checker.checks["easytier_feed_order"]["result"], "success")
+        self.assertEqual(checker.checks["installed_easytier_providers"]["result"], "success")
+
+    def test_same_name_easytier_from_the_wrong_feed_fails(self):
+        link = self.root / "package/feeds/packages/easytier"
+        link.unlink()
+        link.symlink_to(self.root / "feeds/easytier_official/easytier")
+        checker = contract_module.Contract(self.root, None, "build")
+        checker.check_easytier_provider()
+        self.assertEqual(checker.checks["installed_easytier_providers"]["result"], "failure")
+
+    def test_official_feed_must_remain_last(self):
+        with (self.root / "feeds.conf.default").open("a") as stream:
+            stream.write("src-git trailing https://example.invalid/trailing.git;main\n")
+        checker = contract_module.Contract(self.root, None, "source")
+        checker.check_easytier_provider()
+        self.assertEqual(checker.checks["easytier_feed_order"]["result"], "failure")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,6 +6,51 @@ configured. As of 2026-12-11, deployment of the automation on GitHub and the
 production release workflow still require separate validation. Historical entries
 below do not describe the current feed lock or build state.
 
+## 2026-12-11: Official EasyTier and Isolated Sing-box HTTP Proxy Integrated
+
+The locked feed set now includes `easytier_official` at order 8, pinned to
+`9c51d3f8d2bf` from the official EasyTier LuCI repository, while retaining the
+seven existing feed revisions and the Perl/dockerd overlays.
+`scripts/install-feeds.py` installs feeds in configuration order and installs
+only `luci-app-easytier` and `easytier-noweb` (2.7.0) from `easytier_official`,
+leaving `easytier` provided by `packages` and disabled in the x86_64 profile.
+Feed transactions automatically stage
+`patches/easytier_official/100-fail-closed.patch` to make `easytier-noweb`
+download/extraction failures fatal, disable runtime binary downloads in the
+LuCI init script, and stop startup after failed configuration validation. The
+local `package/et-route-a` package ships an isolated Sing-box HTTP proxy
+(`et-http-proxy`, bound only to `10.144.0.1:10809`, running as `etproxy`
+UID/GID 5567 with `CAP_NET_ADMIN` via `procd-ujail`, `0600` ownership/mode
+checks, `respawn 3600 5 0`, placeholder credentials/VLESS IP/UUID/TLS SNI, and
+private/reserved CIDR rejection before and after `action: resolve` via
+`safe-dns` detoured through `overseas`), along with a UID-scoped
+`/etc/nftables.d/` OUTPUT template, independent `ra_*` UCI references (omitting
+WAN transport input), and an EasyTier 2.7.0 TOML/ACL draft. EasyTier defaults
+remain disabled, and `et-http-proxy` has a startup symlink in the image but
+exits safely without listening while its configuration is missing, contains
+placeholders, or fails permission/structure checks.
+
+The x86_64 profile and fork contract now require `luci-app-easytier`,
+`easytier-noweb`, `et-route-a`, and `procd-ujail`, retain OPKG, disable APK and
+conflicting EasyTier packages, and check package provider links. Profile
+expansion (`--defconfig-only`), locked feed sync, feed-lock verification,
+build-mode fork-contract checks, targeted IPK builds, 93 unit tests (1 opt-in
+skipped), and the real Kconfig integration test passed. A subsequent full build
+(`make -j"$(nproc)" download` and `make -j"$(nproc)"`, ~41m33s) produced
+`bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined-efi.img.gz`
+(284,148,483 bytes, ~271 MiB), its manifest, and 481 IPKs; after moving three
+stale pre-build ZeroTier IPKs to an ignored temp directory and rebuilding the
+package index, `check-build-artifacts.py` passed, confirming the EasyTier and
+proxy packages are present while ZeroTier, `easytier` 2.6.4, `easytier-next`,
+`luci-app-easytier-next`, and `luci-app-ssr-plus` are absent. Read-only image
+inspection verified the extracted gzip member (whole-file `gzip -t` exited 2
+due to the appended `fwtool` signature trailer), `fwtool` signature extraction,
+`e2fsck -f -n` on the 4 GiB ext4 root partition, and `debugfs` checks of OPKG
+state, `etproxy`, `easytier-core`, init scripts, and `/usr/share/et-route-a/`
+templates. The inherited upstream PMBR/backup-GPT layout issue is unchanged;
+device boot, upgrade, authentication, one-way isolation, proxy-jump and
+DNS-rebinding defense, and restart lifecycle remain pending runtime verification.
+
 ## 2026-12-11: Full Feed Refresh, Profile Build, and Firmware Checks
 
 Following the subsequent request, `README.md` was read and its "Synchronize all

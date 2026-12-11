@@ -11,7 +11,9 @@ Full synchronization prepares an isolated snapshot and updates the feed lock.
 Existing user changes are preserved and stop the operation. Selective maintenance
 requires a subsequent successful full synchronization before building.
 
-By default, this script updates AND installs all feeds (-a).
+By default, this script updates all feeds and installs them one at a time
+in feeds.conf.default order. easytier_official installs only its two intended
+packages to avoid the colliding easytier package from feeds/packages.
 If one or more feed names are provided, only those feeds are synced.
 After feed update, this script refreshes feeds/packages/lang/perl from the
 official OpenWrt packages repository.
@@ -90,16 +92,10 @@ mkdir -p .cache/feed-sync
 echo "Selective feed maintenance requires a successful full synchronization before building." > .cache/feed-sync/FAILED
 
 update_args=()
-install_args=()
 if [[ "${#feeds[@]}" -eq 0 ]]; then
   update_args+=("-a")
-  install_args+=("-a")
 else
   update_args+=("${feeds[@]}")
-  install_args+=("-a")
-  for f in "${feeds[@]}"; do
-    install_args+=("-p" "$f")
-  done
 fi
 
 if [[ "$sync_perl" -eq 1 && "$do_update" -eq 1 && "${#feeds[@]}" -gt 0 ]]; then
@@ -149,11 +145,16 @@ else
   echo "[3/4] Skipping dockerd patch (packages feed is unavailable)"
 fi
 
+if [[ -d "$TOPDIR/feeds/easytier_official" ]]; then
+  echo "Staging the EasyTier official maintenance patch"
+  python3 scripts/stage-easytier-patch.py
+fi
+
 if [[ "$do_install" -eq 1 ]]; then
   echo "[4/4] Installing feed packages"
-  ./scripts/feeds install "${install_args[@]}"
+  python3 scripts/install-feeds.py "${feeds[@]}"
 else
   echo "[4/4] Skipping feeds install (--update-only)"
 fi
 
-echo "Selective maintenance complete. Run scripts/sync-feeds.sh or scripts/sync-feeds.sh --locked before building."
+  echo "Selective maintenance complete. Run scripts/sync-feeds.sh or scripts/sync-feeds.sh --locked before building."

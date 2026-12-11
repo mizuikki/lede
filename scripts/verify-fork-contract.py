@@ -94,6 +94,29 @@ class Contract:
                     provider_errors.append(f"{package} is not installed from {provider}")
             self.record("installed_passwall_providers", not provider_errors, "; ".join(provider_errors))
 
+    def check_easytier_provider(self) -> None:
+        spec = self.features["easytier_provider"]
+        active = [line.split("#", 1)[0].strip()
+                  for line in self.path_text("feeds.conf.default").splitlines()]
+        active = [line for line in active if line.startswith("src-git ")]
+        names = [line.split()[1] for line in active]
+        expected = f"src-git {spec['feed']} {spec['url']};{spec['branch']}"
+        feed_ok = bool(names and names[-1] == spec["feed"] and active[-1] == expected)
+        self.record("easytier_feed_order", feed_ok,
+                    f"{spec['feed']} must be the final configured feed at {spec['branch']}")
+
+        if self.mode == "build":
+            failures = []
+            for package, provider in spec["package_providers"].items():
+                link = self.root / "package/feeds" / provider / package
+                target = link.resolve(strict=False)
+                expected_feed = (self.root / "feeds" / provider).resolve(strict=False)
+                if (not link.is_symlink() or not target.exists() or target.name != package
+                        or expected_feed not in target.parents):
+                    failures.append(f"{package} is not installed from {provider}")
+            self.record("installed_easytier_providers", not failures,
+                        "; ".join(failures) or "EasyTier packages retain their intended feed providers")
+
     @staticmethod
     def parse_config_text(text: str) -> dict[str, str]:
         result: dict[str, str] = {}
@@ -379,6 +402,7 @@ class Contract:
 
     def run(self) -> dict:
         self.check_passwall()
+        self.check_easytier_provider()
         self.check_profile()
         self.check_network_defaults()
         self.check_perl_and_docker()

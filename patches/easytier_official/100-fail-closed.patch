@@ -1,0 +1,172 @@
+diff --git a/easytier-noweb/Makefile b/easytier-noweb/Makefile
+index c68957f..e856eeb 100644
+--- a/easytier-noweb/Makefile
++++ b/easytier-noweb/Makefile
+@@ -54,9 +54,9 @@ endef
+ define Build/Prepare
+ 	mkdir -p $(PKG_BUILD_DIR)
+ 	if [ ! -f $(PKG_BUILD_DIR)/easytier-core ]; then \
+-		wget https://github.com/EasyTier/EasyTier/releases/download/v$(PKG_VERSION)/easytier-linux-$(APP_ARCH)-v$(PKG_VERSION).zip -O $(PKG_BUILD_DIR)/easytier-$(PKG_VERSION).zip; \
+-		unzip -o -j $(PKG_BUILD_DIR)/easytier-$(PKG_VERSION).zip -d $(PKG_BUILD_DIR); \
+-		rm -f $(PKG_BUILD_DIR)/easytier-$(PKG_VERSION).zip; \
++		wget https://github.com/EasyTier/EasyTier/releases/download/v$(PKG_VERSION)/easytier-linux-$(APP_ARCH)-v$(PKG_VERSION).zip -O $(PKG_BUILD_DIR)/easytier-$(PKG_VERSION).zip && \
++		unzip -o -j $(PKG_BUILD_DIR)/easytier-$(PKG_VERSION).zip -d $(PKG_BUILD_DIR) && \
++		rm -f $(PKG_BUILD_DIR)/easytier-$(PKG_VERSION).zip || exit 1; \
+ 	fi
+ endef
+ 
+diff --git a/luci-app-easytier/root/etc/init.d/easytier b/luci-app-easytier/root/etc/init.d/easytier
+index c0a4ab6..d7ce1f3 100644
+--- a/luci-app-easytier/root/etc/init.d/easytier
++++ b/luci-app-easytier/root/etc/init.d/easytier
+@@ -76,79 +76,8 @@ shell_quote() {
+ }
+ 
+ check_bin() {
+-	# 优先使用 UCI 配置的代理列表（list 类型），否则使用默认值
+-	local proxys=""
+-	local proxy_list=$(uci -q get easytier.@easytier[0].github_proxys)
+-	
+-	# 判断是否有多个代理
+-	if [ ! -z "$proxy_list" ]; then
+-		if [[ "$(grep "list github_proxys" /etc/config/easytier | awk '{print $3}' | wc -l)" -eq 1 ]]; then
+-			proxys="$proxy_list"
+-		else
+-			proxys=$(cat /etc/config/easytier | grep 'list github_proxys' | awk -F 'list github_proxys' '{print $2}' | sed "s/'/\n/g" | tr -d " ' ")
+-		fi
+-	fi
+-	
+-	# 如果没有配置代理，使用默认值
+-	if [ -z "$proxys" ]; then
+-		proxys="https://ghproxy.net/ https://gh-proxy.com/ https://cdn.gh-proxy.com/ https://ghfast.top/"
+-	fi
+-	
+-	curltest=`which curl`
+-	user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+-	
+-	if [ -z "$curltest" ] || [ ! -s "`which curl`" ] ; then
+-       		tag="$( wget --no-check-certificate -T 5 -t 3 --user-agent "$user_agent" --max-redirect=0 --output-document=-  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
+-       		[ -z "$tag" ] && tag="$( wget --no-check-certificate -T 5 -t 3 --user-agent "$user_agent" --quiet --output-document=-  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
+-   	 else
+-       		tag="$( curl -k --connect-timeout 3 --user-agent "$user_agent"  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
+-       		[ -z "$tag" ] && tag="$( curl -Lk --connect-timeout 3 --user-agent "$user_agent" -s  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
+-   	fi
+-	# 如果获取失败，从 UCI 配置或使用默认版本
+-	if [ -z "$tag" ]; then
+-		tag=$(uci -q get easytier.@easytier[0].fallback_version)
+-		[ -z "$tag" ] && tag="v2.7.0"
+-	fi
+-	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始在线下载${tag}版本，${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip下载较慢耐心等候" >>/tmp/easytier.log
+-	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始在线下载${tag}版本，${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip下载较慢耐心等候" >>/tmp/easytierweb.log
+-	if ! command -v unzip >/dev/null 2>&1; then
+-		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 系统缺少 unzip，无法解压下载的 EasyTier 压缩包，请安装 unzip 后重试" >>/tmp/easytier.log
+-		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 系统缺少 unzip，无法解压下载的 EasyTier 压缩包，请安装 unzip 后重试" >>/tmp/easytierweb.log
+-		return 1
+-	fi
+-        mkdir -p "$path"
+-	for proxy in $proxys ; do
+-	        if curl -L -k -o /tmp/easytier.zip --connect-timeout 10 --retry 3 "${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip" || \
+-		wget --no-check-certificate --timeout=10 --tries=3 -O /tmp/easytier.zip "${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip" ; then
+-			unzip -j -q -o /tmp/easytier.zip -d /tmp
+-	         	chmod +x /tmp/easytier-core /tmp/easytier-cli /tmp/easytier-web /tmp/easytier-web-embed || true
+-	         	if [ "$(uci -q get easytier.@easytier[0].enabled)" = "1" ] ; then
+-	         		mv -f /tmp/easytier-core ${path}/
+-	         		mv -f /tmp/easytier-cli ${path}/
+-	         		chmod +x "$easytierbin"
+-	         		if [ "$($easytierbin -h 2>&1 | wc -l)" -gt 3 ] ; then
+-                   			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${easytierbin} 下载成功" >>/tmp/easytier.log
+-                 		else
+-                    			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载不完整，请手动下载上传程序" >>/tmp/easytier.log
+-                 		fi
+-	         	fi
+-	         	if [ "$(uci -q get easytier.@easytier[0].web_enabled)" = "1" ] ; then
+-	         		mv -f /tmp/easytier-web-embed ${webbin} || true
+-	         		chmod +x "$webbin"
+-	         		if [ "$($webbin -h 2>&1 | wc -l)" -gt 3 ] ; then
+-					echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${webbin} 下载成功" >>/tmp/easytierweb.log
+-                 		else
+-					echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载不完整，请手动下载上传程序" >>/tmp/easytierweb.log
+-                 		fi
+-	         	fi
+-                 	
+-                	rm -rf /tmp/easytier.zip 
+-			break
+- 		 else
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载失败，请手动下载上传程序" >>/tmp/easytier.log
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载失败，请手动下载上传程序" >>/tmp/easytierweb.log
+-		fi
+-	done
++	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 自动下载已禁用，请安装与固件匹配的 EasyTier 包或手动部署二进制" >>/tmp/easytier.log
++	return 1
+ }
+ 
+ check_config() {
+@@ -170,6 +99,7 @@ check_config() {
+                    ${easytierbin} --check-config --config-file ${config_file} >> /tmp/easytier.log 2>&1
+                    if [ "$?" != "0" ] ; then
+                    echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 配置文件 ${config_file} 校验失败，请查看上方 easytier-core 的报错。EasyTier 2.7.0 起配置校验更严格：旧的 [vpn_portal_config] client_cidr 写法与 [flags] 中的未知键都会导致解析失败" >>/tmp/easytier.log
++                   return 1
+                    fi
+                    
+ 		   echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始运行 ${easytierbin} -c ${config_file}" >>/tmp/easytier.log
+@@ -433,22 +363,18 @@ start_et() {
+ 		[ -z "$easytierbin" ] && easytierbin="/usr/bin/easytier-core" && uci -q set easytier.@easytier[0].easytierbin=/usr/bin/easytier-core
+                 etcmd="$(uci -q get easytier.@easytier[0].etcmd)"
+                 echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : easytier-core_${cpucore}开始启动" >>/tmp/easytier.log
+-                path=$(dirname "$easytierbin")
+-                
+-                if [ ! -f "$easytierbin" ] && [ "$size" -lt 5000 ] && [ ! -z "$size" ] ; then
+-                    echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 自定义程序路径的可用空间不足，当前可用空间剩余${size}kb,自动切换为内存/tmp/easytier-core" >>/tmp/easytier.log
+-                    sed -i "/easytierbin/c option easytierbin '/tmp/easytier-core' " /etc/config/easytier 
+-                    easytierbin=/tmp/easytier-core
+-                fi
+-                if [ -f "$easytierbin" ] ; then
+-			if [ ! -x "$easytierbin" ] ; then
+-				chmod +x "$easytierbin" 
+-                		chmod +x ${path}/easytier-cli
+-			fi
++                if [ ! -x "$easytierbin" ] ; then
++			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : $easytierbin 缺失或不可执行，拒绝启动；请安装与固件匹配的 EasyTier 包" >>/tmp/easytier.log
++			return 1
+ 		fi
+-		if [ ! -f "$easytierbin" ] || [ "$(($($easytierbin -h 2>&1 | wc -l)))" -lt 3 ] ; then
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : $easytierbin 不存在或程序不完整，开始在线下载..." >>/tmp/easytier.log
+-                	check_bin
++                web_enabled="$(uci -q get easytier.@easytier[0].web_enabled)"
++                if [ "$web_enabled" = "1" ] ; then
++			webbin="$(uci -q get easytier.@easytier[0].webbin)"
++			[ -z "$webbin" ] && webbin="/usr/bin/easytier-web"
++			if [ ! -x "$webbin" ] ; then
++				echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : web_enabled=1 但 $webbin 缺失或不可执行，拒绝启动" >>/tmp/easytierweb.log
++				return 1
++			fi
+ 		fi
+                 
+                 ver="$($easytierbin -V | awk {'print $2'} | tr -d '~')"
+@@ -460,7 +386,7 @@ start_et() {
+ 			get_etconfig
+           	if [ "$etcmd" = "config" ] ; then 
+ 			#配置文件启动方式
+-                	check_config  
++				check_config || return 1
+          	else
+ 			procd_open_instance "easytier_core"
+ 			get_tz
+@@ -748,15 +674,8 @@ start_web() {
+ 		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 找到上传的easytier-web程序，替换${webbin} " >>/tmp/easytierweb.log
+ 		mv -f /tmp/easytier-web-embed "$webbin"
+ 	fi
+-	if [ ! -f "$webbin" ] || [ "$(($($webbin -h 2>&1 | wc -l)))" -lt 3 ] ; then
+-		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : $webbin 不存在或程序不完整，开始在线下载..." >>/tmp/easytierweb.log
+-        	check_bin
+-	fi
+-	if [ -f "$webbin" ] ; then
+-		[ ! -x "$webbin" ] && chmod +x "$webbin"
+-	fi
+-	if [ ! -f "$webbin" ] || [ "$($webbin -h 2>&1 | wc -l)" -lt 3 ] ; then
+-		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 未找到${webbin}程序或程序不适配当前架构，请上传安装后再启动！ " >>/tmp/easytierweb.log
++	if [ ! -x "$webbin" ] ; then
++		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : web_enabled=1 但未找到可执行的 ${webbin}，拒绝启动；请安装与固件匹配的 EasyTier Web 二进制" >>/tmp/easytierweb.log
+ 		return 1
+ 	fi
+ 	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始启动${webbin} " >>/tmp/easytierweb.log

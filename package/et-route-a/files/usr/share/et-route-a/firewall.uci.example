@@ -1,0 +1,33 @@
+# Merge these sections into /etc/config/firewall manually after reviewing the
+# existing zones, forwarding rules, and conntrack state.
+config zone 'ra_overlay_zone'
+	option name 'etisolated'
+	list network 'ra_overlay'
+	list device 'easytier0'
+	option input 'REJECT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+	option masq '1'
+	option mtu_fix '1'
+
+config forwarding 'ra_lan_out'
+	option src 'lan'
+	option dest 'etisolated'
+
+config rule 'ra_http_input'
+	option src 'etisolated'
+	option src_ip '10.144.0.0/24'
+	option dest_ip '10.144.0.1'
+	option dest_port '10809'
+	option proto 'tcp'
+	option family 'ipv4'
+	option target 'ACCEPT'
+
+config rule 'ra_wan_http_deny'
+	option src 'wan'
+	option dest_port '10809'
+	option proto 'tcp'
+	option target 'REJECT'
+
+# No ra_transport_input section is enabled by default. Add one only if a future
+# topology requires public IPv6 peer ingress, and limit its source and port.

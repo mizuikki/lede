@@ -75,8 +75,7 @@ echo "[1/3] Updating feeds: passwall_packages passwall_luci"
 
 if [[ "$do_install" -eq 1 ]]; then
   echo "[2/3] Installing packages from feeds (may take a while)"
-  ./scripts/feeds install -a -p passwall_packages
-  ./scripts/feeds install -a -p passwall_luci
+  python3 scripts/install-feeds.py passwall_packages passwall_luci
 else
   echo "[2/3] Skipping feeds install (--no-install)"
 fi

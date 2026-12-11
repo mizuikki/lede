@@ -1,0 +1,9 @@
+# fw4 reads /etc/nftables.d/*.nft inside table inet fw4. Keep this file in
+# /usr/share until the endpoint placeholders have been replaced with the one
+# fixed public VLESS IPv4 address and TCP port.
+chain et_http_proxy_output_guard {
+	type filter hook output priority -1; policy accept;
+	meta skuid 5567 ct direction reply ct state { established, related } accept
+	meta skuid 5567 ip daddr __FIXED_PUBLIC_VLESS_IPV4__ tcp dport __VLESS_PORT__ ct direction original ct state { new, established } accept
+	meta skuid 5567 reject
+}

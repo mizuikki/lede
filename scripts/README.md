@@ -20,9 +20,8 @@ Updates the Passwall feeds and optionally installs all packages from them.
 ### What it does
 
 - Runs `./scripts/feeds update passwall_packages passwall_luci` (use `--force` to pass `-f`)
-- Optionally runs:
-  - `./scripts/feeds install -a -p passwall_packages`
-  - `./scripts/feeds install -a -p passwall_luci`
+- Optionally runs `scripts/install-feeds.py passwall_packages passwall_luci`,
+  which installs each selected feed in configured order.
 - Optionally runs `make defconfig`
 - Prints the current revisions for both feeds
 
@@ -58,7 +57,11 @@ Synchronizes feeds using `./scripts/feeds update` and `./scripts/feeds install`.
 
 ### What it does
 
-- By default: `./scripts/feeds update -a` and `./scripts/feeds install -a`
+- By default: `./scripts/feeds update -a`, then install each feed in
+  `feeds.conf.default` order.
+- `easytier_official` is installed selectively with only `luci-app-easytier`
+  and `easytier-noweb`, so its same-named package cannot replace
+  `feeds/packages/easytier`.
 - When feed names are provided: updates those feeds and installs packages from those feeds
 - Refreshes `feeds/packages/lang/perl` from official OpenWrt before installing
 - Rebuilds the `packages` feed index after the Perl tree is refreshed

@@ -1,0 +1,82 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+STOP=10
+USE_PROCD=1
+
+CONFIG=/etc/et-http-proxy/config.json
+SING_BOX=/usr/bin/sing-box
+CAPABILITIES=/etc/capabilities/et-http-proxy.json
+ETPROXY_USER=etproxy
+
+log_notice() {
+	logger -t et-http-proxy "$1"
+}
+
+start_service() {
+	[ -x "$SING_BOX" ] || {
+		log_notice "sing-box is missing or not executable; service remains stopped"
+		return 0
+	}
+	[ -f "$CONFIG" ] || {
+		log_notice "configuration is absent; copy and complete config.json.example before enabling the service"
+		return 0
+	}
+	if grep -Eq '<[^>]+>' "$CONFIG"; then
+		log_notice "configuration still contains placeholders; service remains stopped"
+		return 0
+	fi
+
+	mode="$(stat -c '%a' "$CONFIG" 2>/dev/null)"
+	owner="$(stat -c '%u' "$CONFIG" 2>/dev/null)"
+	proxy_uid="$(id -u "$ETPROXY_USER" 2>/dev/null)"
+	if [ "$mode" != "600" ] || [ -z "$proxy_uid" ] || [ "$owner" != "$proxy_uid" ]; then
+		log_notice "configuration must be owned by etproxy and have mode 0600; service remains stopped"
+		return 0
+	fi
+	[ -r "$CAPABILITIES" ] && [ -x /sbin/ujail ] || {
+		log_notice "procd ujail capability support is unavailable; service remains stopped"
+		return 0
+	}
+
+	listen="$(jsonfilter -i "$CONFIG" -e '@.inbounds[*].listen' 2>/dev/null)"
+	listen_port="$(jsonfilter -i "$CONFIG" -e '@.inbounds[*].listen_port' 2>/dev/null)"
+	inbound_type="$(jsonfilter -i "$CONFIG" -e '@.inbounds[*].type' 2>/dev/null)"
+	usernames="$(jsonfilter -i "$CONFIG" -e '@.inbounds[*].users[*].username' 2>/dev/null)"
+	passwords="$(jsonfilter -i "$CONFIG" -e '@.inbounds[*].users[*].password' 2>/dev/null)"
+	outbound_types="$(jsonfilter -i "$CONFIG" -e '@.outbounds[*].type' 2>/dev/null)"
+	outbound_tags="$(jsonfilter -i "$CONFIG" -e '@.outbounds[*].tag' 2>/dev/null)"
+	routing_marks="$(jsonfilter -i "$CONFIG" -e '@.outbounds[*].routing_mark' 2>/dev/null)"
+	final_outbound="$(jsonfilter -i "$CONFIG" -e '@.route.final' 2>/dev/null)"
+	route_actions="$(jsonfilter -i "$CONFIG" -e '@.route.rules[*].action' 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')"
+	dns_tags="$(jsonfilter -i "$CONFIG" -e '@.dns.servers[*].tag' 2>/dev/null)"
+	dns_detours="$(jsonfilter -i "$CONFIG" -e '@.dns.servers[*].detour' 2>/dev/null)"
+	resolve_servers="$(jsonfilter -i "$CONFIG" -e '@.route.rules[*].server' 2>/dev/null)"
+	default_resolver="$(jsonfilter -i "$CONFIG" -e '@.route.default_domain_resolver' 2>/dev/null)"
+	if [ "$listen" != "10.144.0.1" ] || [ "$listen_port" != "10809" ] || [ "$inbound_type" != "http" ] || \
+		[ -z "$usernames" ] || [ -z "$passwords" ] || \
+		[ "$outbound_types" != "vless" ] || [ "$outbound_tags" != "overseas" ] || \
+		[ "$routing_marks" != "255" ] || [ "$final_outbound" != "overseas" ] || \
+		[ "$route_actions" != "reject resolve reject reject route" ] || \
+		[ "$dns_tags" != "safe-dns" ] || [ "$dns_detours" != "overseas" ] || \
+		[ "$resolve_servers" != "safe-dns" ] || [ "$default_resolver" != "safe-dns" ]; then
+		log_notice "only one authenticated HTTP inbound at 10.144.0.1:10809 with the fixed VLESS route is allowed; service remains stopped"
+		return 0
+	fi
+
+	if ! "$SING_BOX" check -c "$CONFIG" >/dev/null 2>&1; then
+		log_notice "sing-box rejected the configuration; service remains stopped"
+		return 0
+	fi
+
+	procd_open_instance
+	procd_set_param command "$SING_BOX" run -c "$CONFIG"
+	procd_set_param user "$ETPROXY_USER"
+	procd_set_param group "$ETPROXY_USER"
+	procd_add_jail et-http-proxy requirejail
+	procd_set_param capabilities "$CAPABILITIES"
+	procd_set_param no_new_privs 1
+	procd_set_param stderr 1
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}

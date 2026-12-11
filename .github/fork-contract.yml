@@ -11,6 +11,14 @@ fork_features:
       xray-core: passwall_packages
       chinadns-ng: passwall_packages
     luci_branch: openwrt-25.12
+  easytier_provider:
+    feed: easytier_official
+    url: https://github.com/EasyTier/luci-app-easytier.git
+    branch: main
+    package_providers:
+      luci-app-easytier: easytier_official
+      easytier-noweb: easytier_official
+      easytier: packages
   x86_profile:
     path: profiles/x86_64-passwall-docker.diffconfig
     compare_every_diffconfig_value: true
@@ -27,6 +35,13 @@ fork_features:
         CONFIG_PACKAGE_luci-app-passwall_Nftables_Transparent_Proxy: y
         CONFIG_PACKAGE_sing-box: y
         CONFIG_PACKAGE_xray-core: y
+      easytier:
+        CONFIG_PACKAGE_luci-app-easytier: y
+        CONFIG_PACKAGE_easytier-noweb: y
+        CONFIG_PACKAGE_et-route-a: y
+        CONFIG_PACKAGE_kmod-tun: y
+        CONFIG_PACKAGE_luci-compat: y
+        CONFIG_PACKAGE_procd-ujail: y
       docker:
         CONFIG_PACKAGE_cgroupfs-mount: y
         CONFIG_PACKAGE_containerd: y
@@ -64,6 +79,11 @@ fork_features:
       - CONFIG_PACKAGE_luci-i18n-zerotier-zh-cn
       - CONFIG_PACKAGE_luci-i18n-zerotier-ru
       - CONFIG_PACKAGE_luci-i18n-zerotier-zh-tw
+      - CONFIG_PACKAGE_easytier
+      - CONFIG_PACKAGE_easytier-next
+      - CONFIG_PACKAGE_luci-app-easytier-next
+      - CONFIG_PACKAGE_luci-i18n-easytier-next-zh-cn
+      - CONFIG_PACKAGE_luci-i18n-easytier-next-zh-tw
     forbidden_symbols:
       - CONFIG_USE_APK
       - CONFIG_TARGET_ROOTFS_SQUASHFS
@@ -75,6 +95,11 @@ fork_features:
       - CONFIG_PACKAGE_luci-i18n-zerotier-zh-cn
       - CONFIG_PACKAGE_luci-i18n-zerotier-ru
       - CONFIG_PACKAGE_luci-i18n-zerotier-zh-tw
+      - CONFIG_PACKAGE_easytier
+      - CONFIG_PACKAGE_easytier-next
+      - CONFIG_PACKAGE_luci-app-easytier-next
+      - CONFIG_PACKAGE_luci-i18n-easytier-next-zh-cn
+      - CONFIG_PACKAGE_luci-i18n-easytier-next-zh-tw
   artifact_validation:
     required_packages:
       - luci-app-passwall
@@ -93,13 +118,20 @@ fork_features:
       - sing-box
       - v2ray-plugin
       - xray-core
+      - luci-app-easytier
+      - easytier-noweb
+      - et-route-a
     forbidden_package_names:
       - luci-app-ssr-plus
       - zerotier
       - luci-app-zerotier
+      - easytier
+      - easytier-next
+      - luci-app-easytier-next
     forbidden_package_prefixes:
       - luci-i18n-ssr-plus-
       - luci-i18n-zerotier-
+      - luci-i18n-easytier-next-
   network_defaults:
     lan_config_files:
       - package/base-files/files/bin/config_generate

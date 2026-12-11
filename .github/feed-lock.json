@@ -56,6 +56,14 @@
       "configured_branch": null,
       "revision": "82851899f9f67e565bac86017b6ca4b3fcaebeef",
       "order": 7
+    },
+    {
+      "name": "easytier_official",
+      "url": "https://github.com/EasyTier/luci-app-easytier.git",
+      "branch": "main",
+      "configured_branch": "main",
+      "revision": "9c51d3f8d2bfcefd039f2ff2354c6a7674293a06",
+      "order": 8
     }
   ],
   "overlays": {
@@ -71,6 +79,11 @@
       "path": "patches/dockerd/100-skip-host-nested-binaries.patch",
       "staged_path": "feeds/packages/utils/dockerd/patches/999-openwrt-skip-host-nested-binaries.patch",
       "sha256": "324f61d01039d723085619229d592f4a6ce456e9556e873bdb3228c00b061325"
+    },
+    "easytier_official_patch": {
+      "feed": "easytier_official",
+      "path": "patches/easytier_official/100-fail-closed.patch",
+      "sha256": "fbfce4207449493350f20d3f543716163d836f01dd9c537b5729aebd9ac6e7ab"
     }
   },
   "go_packages": {

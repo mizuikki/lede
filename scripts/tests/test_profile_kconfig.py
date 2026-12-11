@@ -52,14 +52,19 @@ class ProfileKconfigTests(unittest.TestCase):
         ):
             self.assertNotIn(values.get(f"CONFIG_PACKAGE_{package}"), ("y", "m"), package)
         for package in (
-            "kmod-tun", "ip-full", "libstdcpp", "libminiupnpc", "libnatpmp", "libatomic",
+            "kmod-tun", "luci-compat", "procd-ujail", "ip-full", "libstdcpp", "libminiupnpc", "libnatpmp", "libatomic",
         ):
             self.assertEqual(values.get(f"CONFIG_PACKAGE_{package}"), "y", package)
         for package in (
             "luci-app-passwall", "luci-i18n-passwall-zh-cn", "shadowsocksr-libev-ssr-local",
-            "sing-box", "xray-core",
+            "sing-box", "xray-core", "luci-app-easytier", "easytier-noweb", "et-route-a",
         ):
             self.assertEqual(values.get(f"CONFIG_PACKAGE_{package}"), "y", package)
+        for package in (
+            "easytier", "easytier-next", "luci-app-easytier-next",
+            "luci-i18n-easytier-next-zh-cn", "luci-i18n-easytier-next-zh-tw",
+        ):
+            self.assertNotIn(values.get(f"CONFIG_PACKAGE_{package}"), ("y", "m"), package)
 
 
 if __name__ == "__main__":

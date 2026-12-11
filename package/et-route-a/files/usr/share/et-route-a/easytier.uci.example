@@ -1,0 +1,11 @@
+# Review the official /etc/config/easytier first, then add this named section.
+# It must be the only or first section of type 'easytier' because the upstream
+# init script reads easytier.@easytier[0].
+config easytier 'ra_core'
+	option enabled '1'
+	option easytierbin '/usr/bin/easytier-core'
+	option etcmd 'config'
+	option auto_config_firewall '0'
+	option auto_config_interface '0'
+	option web_enabled '0'
+	option log 'error'

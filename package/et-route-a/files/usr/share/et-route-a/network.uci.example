@@ -1,0 +1,5 @@
+# Merge this section into /etc/config/network manually.
+# EasyTier owns the tunnel addresses; the interface only names its device.
+config interface 'ra_overlay'
+	option proto 'none'
+	option device 'easytier0'

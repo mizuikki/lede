@@ -25,6 +25,8 @@ PERL_PATH = "lang/perl"
 PERL_DESTINATION = "feeds/packages/lang/perl"
 DOCKER_PATCH = "patches/dockerd/100-skip-host-nested-binaries.patch"
 DOCKER_STAGED = "feeds/packages/utils/dockerd/patches/999-openwrt-skip-host-nested-binaries.patch"
+EASYTIER_FEED = "easytier_official"
+EASYTIER_PATCH = "patches/easytier_official/100-fail-closed.patch"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -177,25 +179,58 @@ def create_lock(root: Path, feeds_config: Path) -> dict:
     docker_file = root / DOCKER_PATCH
     if not docker_file.is_file():
         raise LockError(f"dockerd overlay is missing: {docker_file}")
+    overlays = {
+        "official_perl": {
+            "repository": PERL_URL,
+            "branch": PERL_BRANCH,
+            "revision": perl_revision,
+            "path": PERL_DESTINATION,
+            "tree": perl_tree,
+            "sha256": perl_digest,
+        },
+        "dockerd_patch": {
+            "path": DOCKER_PATCH,
+            "staged_path": DOCKER_STAGED,
+            "sha256": hashlib.sha256(docker_file.read_bytes()).hexdigest(),
+        },
+    }
+    if any(feed["name"] == EASYTIER_FEED for feed in feeds):
+        easytier_patch = root / EASYTIER_PATCH
+        if not easytier_patch.is_file():
+            raise LockError(f"EasyTier maintenance patch is missing: {easytier_patch}")
+        overlays["easytier_official_patch"] = {
+            "feed": EASYTIER_FEED,
+            "path": EASYTIER_PATCH,
+            "sha256": hashlib.sha256(easytier_patch.read_bytes()).hexdigest(),
+        }
     return {
         "schema_version": 1,
         "feeds": feeds,
-        "overlays": {
-            "official_perl": {
-                "repository": PERL_URL,
-                "branch": PERL_BRANCH,
-                "revision": perl_revision,
-                "path": PERL_DESTINATION,
-                "tree": perl_tree,
-                "sha256": perl_digest,
-            },
-            "dockerd_patch": {
-                "path": DOCKER_PATCH,
-                "staged_path": DOCKER_STAGED,
-                "sha256": hashlib.sha256(docker_file.read_bytes()).hexdigest(),
-            },
-        },
+        "overlays": overlays,
     }
+
+
+def easytier_patch_spec(lock: dict) -> dict | None:
+    return lock.get("overlays", {}).get("easytier_official_patch")
+
+
+def easytier_patch_paths(patch_path: Path) -> set[str]:
+    paths = set()
+    if not patch_path.is_file():
+        return paths
+    for line in patch_path.read_text(errors="replace").splitlines():
+        if line.startswith("diff --git a/"):
+            fields = line.split()
+            if len(fields) == 4 and fields[2].startswith("a/") and fields[3].startswith("b/"):
+                paths.add(fields[2][2:])
+    return paths
+
+
+def easytier_patch_matches(feed_path: Path, patch_path: Path) -> bool:
+    if not patch_path.is_file() or not (feed_path / ".git").exists():
+        return False
+    result = run(["git", "-C", str(feed_path), "diff", "--no-ext-diff", "--binary", "HEAD"], check=False)
+    return result.returncode == 0 and result.stdout == patch_path.read_bytes()
 
 
 def load_lock(path: Path) -> dict:
@@ -216,6 +251,16 @@ def load_lock(path: Path) -> dict:
         orders.append(feed.get("order"))
     if orders != list(range(1, len(orders) + 1)):
         raise LockError("feed lock order must be contiguous and preserve feeds.conf.default")
+    easytier_patch = lock.get("overlays", {}).get("easytier_official_patch")
+    if EASYTIER_FEED in names:
+        if not isinstance(easytier_patch, dict):
+            raise LockError("EasyTier official feed requires a locked maintenance patch")
+        if easytier_patch.get("feed") != EASYTIER_FEED or not easytier_patch.get("path"):
+            raise LockError("invalid EasyTier official patch lock")
+        if not re.fullmatch(r"[0-9a-f]{64}", str(easytier_patch.get("sha256", ""))):
+            raise LockError("EasyTier official patch lock must contain a full SHA-256 digest")
+    elif easytier_patch is not None:
+        raise LockError("EasyTier official patch lock exists without the feed")
     perl = lock.get("overlays", {}).get("official_perl", {})
     patch = lock.get("overlays", {}).get("dockerd_patch", {})
     for name, value in (("Perl", perl.get("revision")), ("Perl tree", perl.get("tree"))):
@@ -298,6 +343,14 @@ def verify_installed(root: Path, lock: dict, feeds_config: Path) -> list[str]:
                     feed["name"] == "packages"
                     and any(relative == item or relative.startswith(item) for item in allowed_dirty)
                 )
+                if feed["name"] == EASYTIER_FEED:
+                    easytier_patch = easytier_patch_spec(lock)
+                    patch_path = root / easytier_patch["path"] if easytier_patch else Path()
+                    patch_paths = easytier_patch_paths(patch_path) if easytier_patch else set()
+                    allowed_overlay = (
+                        relative in patch_paths
+                        and easytier_patch_matches(path, patch_path)
+                    )
                 if not allowed_overlay:
                     errors.append(f"unexpected feed working tree modification: {feed['name']}:{relative}")
 
@@ -315,6 +368,16 @@ def verify_installed(root: Path, lock: dict, feeds_config: Path) -> list[str]:
         errors.append("dockerd source patch digest drift")
     if not staged.is_file() or hashlib.sha256(staged.read_bytes()).hexdigest() != patch["sha256"]:
         errors.append("dockerd staged patch is missing or differs from the lock")
+
+    easytier_patch = easytier_patch_spec(lock)
+    if easytier_patch:
+        source_patch = root / easytier_patch["path"]
+        if (not source_patch.is_file()
+                or hashlib.sha256(source_patch.read_bytes()).hexdigest() != easytier_patch["sha256"]):
+            errors.append("EasyTier official source patch digest drift")
+        feed_path = root / "feeds" / easytier_patch["feed"]
+        if not easytier_patch_matches(feed_path, source_patch):
+            errors.append("EasyTier official feed patch is missing or differs from the lock")
 
     return errors
 

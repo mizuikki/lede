@@ -1,0 +1,60 @@
+instance_name = "home-route-a"
+hostname = "home-openwrt"
+ipv4 = "10.144.0.1"
+dhcp = false
+listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]
+exit_nodes = []
+proxy_network = []
+port_forward = []
+
+[network_identity]
+network_name = "<DEVICE_PRIVATE_NETWORK_NAME>"
+network_secret = "<DEVICE_PRIVATE_NETWORK_SECRET>"
+
+[[peer]]
+uri = "tcp://<DOMESTIC_RELAY_PUBLIC_ADDRESS>:11010"
+
+[flags]
+dev_name = "easytier0"
+socket_mark = 255
+proxy_forward_by_system = true
+enable_exit_node = false
+no_tun = false
+use_smoltcp = false
+accept_dns = false
+disable_upnp = true
+enable_kcp_proxy = false
+enable_quic_proxy = false
+
+# No socks5_proxy or vpn_portal_config is defined. The core will not publish a
+# LAN/default route or a built-in proxy service from this template.
+# ACL enum numbers follow the EasyTier 2.7.0 proto: TCP=1, Allow=1, Drop=2,
+# Inbound=1, Outbound=2, Forward=3.
+[[acl.acl_v1.chains]]
+name = "inbound"
+chain_type = 1
+enabled = true
+default_action = 2
+
+[[acl.acl_v1.chains.rules]]
+name = "allow-http"
+priority = 1000
+enabled = true
+protocol = 1
+source_ips = ["10.144.0.0/24"]
+destination_ips = ["10.144.0.1/32"]
+ports = ["10809"]
+action = 1
+stateful = true
+
+[[acl.acl_v1.chains]]
+name = "outbound"
+chain_type = 2
+enabled = true
+default_action = 1
+
+[[acl.acl_v1.chains]]
+name = "forward"
+chain_type = 3
+enabled = true
+default_action = 2
