@@ -6,7 +6,7 @@
       "url": "https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git",
       "branch": "main",
       "configured_branch": "main",
-      "revision": "009e8168cbbe1262f6cb65a385a28c9b1d82ae66",
+      "revision": "21737c8705fee0f8deaf95acc024fce5038b68cd",
       "order": 1
     },
     {
@@ -22,7 +22,7 @@
       "url": "https://github.com/coolsnowwolf/packages.git",
       "branch": "master",
       "configured_branch": null,
-      "revision": "29b594d46b98411ab1c754b980013e03c1e73619",
+      "revision": "4b544593f6a21f09b6343dc3585506a02ff34772",
       "order": 3
     },
     {
@@ -30,7 +30,7 @@
       "url": "https://github.com/coolsnowwolf/luci.git",
       "branch": "openwrt-25.12",
       "configured_branch": "openwrt-25.12",
-      "revision": "bc0d6b867dd77779347dc4fc358ac33600031c0f",
+      "revision": "5ffdc33cb359454173975ce3934175ec475d14e3",
       "order": 4
     },
     {
@@ -94,9 +94,9 @@
       "go_version": "1.27"
     },
     "sing-box": {
-      "version": "1.14.8",
-      "source_sha256": "253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2",
-      "go_mod_sha256": "a2511018880bc787feb7ed1e1caa4fb91487c56ec502f98850b3d01e4a398917",
+      "version": "1.14.9",
+      "source_sha256": "0ab5b568826632ee4e38354b269bf30d6737ac20639c48da03d4bc8c191beef3",
+      "go_mod_sha256": "a8183e1cd4bdb3e141750f1c0ea51984301e53b2c260310a5ffe1c74a20c16f9",
       "go_version": "1.26.0"
     }
   }

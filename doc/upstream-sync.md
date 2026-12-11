@@ -6,6 +6,44 @@ configured. As of 2026-12-11, deployment of the automation on GitHub and the
 production release workflow still require separate validation. Historical entries
 below do not describe the current feed lock or build state.
 
+## 2026-12-11 — Feed Refresh and x86_64 Firmware Acceptance
+
+`scripts/apply-profile.sh x86_64-passwall-docker --sync-all-feeds` synchronized
+all eight enabled feeds, and `make -j"$(nproc)"` completed successfully.
+`passwall_packages` advanced to `21737c8705fe`, `packages` to `4b544593f6a2`,
+and `luci` to `5ffdc33cb359`. The other five feed revisions and the Perl and
+dockerd overlays retained their pins. The refresh moved Sing-box from 1.14.8
+to 1.14.9. [Feed lock](../.github/feed-lock.json)
+
+The build-mode fork contract, feed-lock verification, and artifact package
+checks passed. The build produced one firmware manifest and 481 IPKs. The 474
+installed package names and versions in the image matched the manifest, and
+all ten signed IPK repository indexes passed verification. The generated
+checksums and firmware signature verified successfully. Removing the appended
+signature for validation exposed a complete gzip stream. The standalone rootfs
+matched the combined image's 4 GiB ext4 partition byte for byte and passed
+read-only `e2fsck`.
+
+The tested firmware was `openwrt-x86-64-generic-ext4-combined-efi.img.gz` from
+`bin/targets/x86/64`. OpenWrt 24.10.5 with Linux 6.18.67 booted under QEMU/KVM
+with UEFI. A same-version `sysupgrade` on a disposable disk snapshot wrote the
+image and rebooted successfully. The test hostname and LAN address
+`192.168.5.1` persisted, and Docker restarted. The default DHCP configuration
+used start `110` and limit `145`. After LuCI login, the Passwall, Dockerman,
+and EasyTier pages returned HTTP 200. Docker 29.6.1 and Compose 5.5.0 ran a local
+test image, and a bridge container reached an isolated HTTP endpoint through
+the VM's WAN interface. Sing-box 1.14.9, Xray 26.11.9, and EasyTier Core 2.7.0
+reported their versions in the VM.
+
+GRUB reported `can't find command 'search'` on initial boot and after upgrade,
+then continued booting. The combined image still has a readable primary GPT,
+a missing backup GPT, and a protective MBR size mismatch. `sysupgrade` also
+reported `Image metadata not present` and completed successfully. Physical
+UEFI boot and upgrade, live Passwall forwarding, EasyTier peer connectivity,
+and the isolated HTTP proxy's runtime behavior remain unverified.
+[GRUB configuration](../target/linux/x86/image/grub-efi.cfg)
+[Disk image generation](../scripts/gen_image_generic.sh)
+
 ## 2026-12-11: Official EasyTier and Isolated Sing-box HTTP Proxy Integrated
 
 The locked feed set now includes `easytier_official` at order 8, pinned to
