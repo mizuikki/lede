@@ -99,6 +99,26 @@ No QEMU or hardware boot, container egress, or proxy forwarding test was perform
 Nothing was pushed or released. The same-day source synchronization entry below
 used the feed lock and firmware from before this refresh and is historical only.
 
+## 2026-12-11: ZeroTier Removed from the x86_64 Profile
+
+After the firmware build above, the x86_64 profile was changed to explicitly
+disable the ZeroTier core package, LuCI application, and the `zh-cn`, `ru`, and
+`zh-tw` language packages. The fork contract now requires those Kconfig symbols
+to remain disabled and rejects the corresponding package names and language
+package prefix in build artifacts. The real Kconfig regression also checks that
+the shared `kmod-tun`, `ip-full`, `libstdcpp`, `libminiupnpc`, `libnatpmp`, and
+`libatomic` packages remain selected.
+
+Profile expansion, the build-mode fork contract, and feed-lock verification
+passed. The full unit suite ran 83 tests: 82 passed and the opt-in Kconfig test
+was skipped without its environment setting. Running that real Kconfig test with
+`OPENWRT_KCONFIG_ROOT` set passed separately. Feed-lock verification used
+`feeds.conf.default`, since this checkout has no `feeds.conf`. No full firmware
+build was run after the profile change. The firmware and package artifacts
+described above therefore reflect the earlier profile and do not yet verify
+ZeroTier's removal from generated images. The ZeroTier profile change did not
+modify the ZeroTier package sources or feed lock.
+
 ## 2026-12-11: Local master Synchronization and Validation
 
 As requested, upstream was merged directly into the current `master`. Compilation
