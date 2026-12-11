@@ -59,12 +59,22 @@ fork_features:
       - CONFIG_TARGET_ROOTFS_SQUASHFS
       - CONFIG_PACKAGE_luci-app-ssr-plus
       - CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn
+      - CONFIG_PACKAGE_zerotier
+      - CONFIG_PACKAGE_luci-app-zerotier
+      - CONFIG_PACKAGE_luci-i18n-zerotier-zh-cn
+      - CONFIG_PACKAGE_luci-i18n-zerotier-ru
+      - CONFIG_PACKAGE_luci-i18n-zerotier-zh-tw
     forbidden_symbols:
       - CONFIG_USE_APK
       - CONFIG_TARGET_ROOTFS_SQUASHFS
       - CONFIG_PACKAGE_trojan-plus
       - CONFIG_PACKAGE_luci-app-ssr-plus
       - CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn
+      - CONFIG_PACKAGE_zerotier
+      - CONFIG_PACKAGE_luci-app-zerotier
+      - CONFIG_PACKAGE_luci-i18n-zerotier-zh-cn
+      - CONFIG_PACKAGE_luci-i18n-zerotier-ru
+      - CONFIG_PACKAGE_luci-i18n-zerotier-zh-tw
   artifact_validation:
     required_packages:
       - luci-app-passwall
@@ -85,8 +95,11 @@ fork_features:
       - xray-core
     forbidden_package_names:
       - luci-app-ssr-plus
+      - zerotier
+      - luci-app-zerotier
     forbidden_package_prefixes:
       - luci-i18n-ssr-plus-
+      - luci-i18n-zerotier-
   network_defaults:
     lan_config_files:
       - package/base-files/files/bin/config_generate

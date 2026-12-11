@@ -47,6 +47,15 @@ class ProfileKconfigTests(unittest.TestCase):
         self.assertNotIn(values.get("CONFIG_PACKAGE_luci-app-ssr-plus"), ("y", "m"))
         self.assertNotIn(values.get("CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn"), ("y", "m"))
         for package in (
+            "zerotier", "luci-app-zerotier", "luci-i18n-zerotier-zh-cn",
+            "luci-i18n-zerotier-ru", "luci-i18n-zerotier-zh-tw",
+        ):
+            self.assertNotIn(values.get(f"CONFIG_PACKAGE_{package}"), ("y", "m"), package)
+        for package in (
+            "kmod-tun", "ip-full", "libstdcpp", "libminiupnpc", "libnatpmp", "libatomic",
+        ):
+            self.assertEqual(values.get(f"CONFIG_PACKAGE_{package}"), "y", package)
+        for package in (
             "luci-app-passwall", "luci-i18n-passwall-zh-cn", "shadowsocksr-libev-ssr-local",
             "sing-box", "xray-core",
         ):
