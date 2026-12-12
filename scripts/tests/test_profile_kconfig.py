@@ -57,7 +57,7 @@ class ProfileKconfigTests(unittest.TestCase):
             self.assertEqual(values.get(f"CONFIG_PACKAGE_{package}"), "y", package)
         for package in (
             "luci-app-passwall", "luci-i18n-passwall-zh-cn", "shadowsocksr-libev-ssr-local",
-            "sing-box", "xray-core", "luci-app-easytier", "easytier-noweb", "et-route-a",
+            "docker-fw4-bridge", "sing-box", "xray-core", "luci-app-easytier", "easytier-noweb", "et-route-a",
         ):
             self.assertEqual(values.get(f"CONFIG_PACKAGE_{package}"), "y", package)
         for package in (

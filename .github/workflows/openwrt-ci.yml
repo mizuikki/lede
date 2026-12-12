@@ -271,6 +271,9 @@ jobs:
           du -h --max-depth=1 ./build_dir
           du -h --max-depth=1 ./bin
 
+      - name: Run lightweight Docker fw4 bridge policy tests
+        run: python3 -B -m unittest discover -s scripts/tests -p test_docker_fw4_bridge.py -v
+
       - name: Recheck locked inputs after the build
         run: |
           set -euo pipefail

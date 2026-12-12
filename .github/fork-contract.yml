@@ -48,6 +48,7 @@ fork_features:
         CONFIG_PACKAGE_docker: y
         CONFIG_PACKAGE_docker-compose: y
         CONFIG_PACKAGE_dockerd: y
+        CONFIG_PACKAGE_docker-fw4-bridge: y
         CONFIG_PACKAGE_runc: y
       firewall:
         CONFIG_PACKAGE_firewall4: y
@@ -102,6 +103,7 @@ fork_features:
       - CONFIG_PACKAGE_luci-i18n-easytier-next-zh-tw
   artifact_validation:
     required_packages:
+      - docker-fw4-bridge
       - luci-app-passwall
       - luci-i18n-passwall-zh-cn
       - chinadns-ng

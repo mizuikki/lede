@@ -1,0 +1,21 @@
+#!/bin/sh
+# Own named includes only; never alter zones or forwarding defaults.
+for entry in 'definitions table-prepend' 'forward chain-prepend' 'allow chain-append' 'input chain-prepend' 'guard ruleset-append'; do
+	set -- $entry
+	name="dfb_$1"
+	uci -q get "firewall.$name" >/dev/null && continue
+	uci set "firewall.$name=include"
+	uci set "firewall.$name.type=nftables"
+	uci set "firewall.$name.path=/var/run/docker-fw4-bridge/$1.nft"
+	uci set "firewall.$name.position=$2"
+	case "$1" in forward|input|allow) if [ "$1" = allow ]; then uci set "firewall.$name.chain=forward"; else uci set "firewall.$name.chain=$1"; fi;; esac
+done
+if ! uci -q get firewall.dfb_wake >/dev/null; then
+	uci set firewall.dfb_wake=include
+	uci set firewall.dfb_wake.type=script
+	uci set firewall.dfb_wake.path=/usr/share/docker-fw4-bridge/firewall.include
+	uci set firewall.dfb_wake.fw4_compatible=1
+fi
+uci commit firewall
+/etc/init.d/docker-fw4-bridge enable
+/usr/libexec/docker-fw4-bridge start

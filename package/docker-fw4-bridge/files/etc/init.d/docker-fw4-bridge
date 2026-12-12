@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+START=18
+STOP=89
+USE_PROCD=1
+start_service() { /usr/libexec/docker-fw4-bridge start; }
+boot() { /usr/libexec/docker-fw4-bridge boot; }
+reload_service() { /usr/libexec/docker-fw4-bridge reload; }
+stop_service() { /usr/libexec/docker-fw4-bridge stop; }
+service_triggers() { procd_add_reload_trigger docker-fw4-bridge; }
