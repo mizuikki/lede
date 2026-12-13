@@ -81,7 +81,7 @@ class BuildArtifactTests(unittest.TestCase):
                                     for error in result["errors"]))
 
     def test_missing_required_application_or_backend_fails_manifest_and_ipk_validation(self):
-        for package in ("luci-app-passwall", "xray-core", "luci-app-easytier", "easytier-noweb", "et-route-a"):
+        for package in ("docker-fw4-bridge", "luci-app-passwall", "xray-core", "luci-app-easytier", "easytier-noweb", "et-route-a"):
             with self.subTest(package=package):
                 build = self.make_build_tree()
                 manifest = next((build / "targets").rglob("*.manifest"))

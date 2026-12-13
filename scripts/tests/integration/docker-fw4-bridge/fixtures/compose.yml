@@ -1,0 +1,46 @@
+services:
+  controller:
+    image: alpine:3.23
+    pull_policy: never
+    command: [busybox, nc, -lk, -p, "5001", -e, /respond]
+    volumes: ["/root/dfw-fixtures/response.sh:/respond:ro"]
+    environment: {TEST_MARKER: ADMIN_UI}
+    ports: ["192.0.2.1:5001:5001"]
+    networks: [management]
+    restart: unless-stopped
+  metrics:
+    image: alpine:3.23
+    pull_policy: never
+    command: [busybox, nc, -lk, -p, "9100", -e, /respond]
+    volumes: ["/root/dfw-fixtures/response.sh:/respond:ro"]
+    environment: {TEST_MARKER: METRICS_UI}
+    ports: ["192.0.2.1:9100:9100"]
+    networks: [metrics]
+    restart: unless-stopped
+  ordinary:
+    image: alpine:3.23
+    pull_policy: never
+    command: [sleep, "86400"]
+    networks: [ordinary]
+networks:
+  management:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: dbr-admin
+      com.docker.network.bridge.trusted_host_interfaces: br-lan
+    ipam:
+      config:
+        - subnet: 172.30.20.0/24
+  metrics:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: dbr-metrics
+      com.docker.network.bridge.trusted_host_interfaces: br-lan
+    ipam:
+      config:
+        - subnet: 172.30.21.0/24
+  ordinary:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.42.0/24

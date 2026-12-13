@@ -1,0 +1,13 @@
+config globals 'main'
+	option enabled '0'
+	option auto_internet '0'
+	option startup_gate '0'
+	option external_guard '0'
+	option permission_ttl '180'
+	option reconcile_seconds '60'
+	list reserved_device 'docker0'
+	list reserved_device 'dproxy0'
+	list reserved_device 'easytier0'
+
+config ingress_guard 'site'
+	option enabled '0'
