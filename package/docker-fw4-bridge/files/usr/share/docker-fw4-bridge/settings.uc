@@ -27,10 +27,9 @@ function same(a,b) {
  for(let k in keys(a)) if(sprintf('%J',a[k])!=sprintf('%J',b[k])) return false;
  return true;
 }
-function owned(s,entry) {
+function owned(s) {
  if(!s || s['.type']!='include') return false;
- let want=entry=='wake'?{type:'script',path:'/usr/share/docker-fw4-bridge/firewall.include',fw4_compatible:'1'}:{type:'nftables',path:'/var/run/docker-fw4-bridge/'+entry+'.nft',position:entry=='definitions'?'table-prepend':entry=='guard'?'ruleset-append':entry=='allow'?'chain-append':'chain-prepend'};
- if(index(['forward','input','allow'],entry)>=0) want.chain=entry=='allow'?'forward':entry;
+ let want={type:'script',path:'/usr/share/docker-fw4-bridge/firewall.include',fw4_compatible:'1'};
  // UCI .type and the option named type are distinct.
  for(let k in keys(want)) if(s[k]!=want[k]) return false;
  for(let k in keys(s)) if(substr(k,0,1)!='.' && want[k]==null) return false;
@@ -55,20 +54,19 @@ if(action=='disable') {
  if(u.get(alias,'main')!='globals') fail('main UCI section is not owned');
  if(u.get(alias,'main','enabled')!='0') { plan.main=u.get_all(alias,'main'); if(!u.set(alias,'main','enabled','0')) fail('UCI disable failed'); changed=true; }
 } else if(action=='ensure' || action=='remove') {
- for(let entry in ['definitions','forward','input','allow','guard','wake']) {
-  let name='dfb_'+entry, disk=u.get_all(alias,name), current=shared.get_all(package,name);
-  if(!same(disk,current)) fail('pending changes overlap package include: '+name+'; save or revert them explicitly');
-  if(entry=='wake' && action=='ensure') {
-   if(disk && !owned(disk,entry)) fail('include section belongs to another component: '+name);
-   if(!disk) {
-    plan[name]=null;
-    if(!u.set(alias,name,'include') || !u.set(alias,name,'type','script') || !u.set(alias,name,'path','/usr/share/docker-fw4-bridge/firewall.include') || !u.set(alias,name,'fw4_compatible','1')) fail('UCI include creation failed');
-    changed=true;
-   }
-  } else if(disk) {
-   if(owned(disk,entry)) { plan[name]=disk; if(!u.delete(alias,name)) fail('UCI include removal failed'); changed=true; }
-   else if(action=='ensure' && entry!='wake') fail('legacy include section belongs to another component: '+name);
+ let name='dfb_wake', disk=u.get_all(alias,name), current=shared.get_all(package,name);
+ if(!same(disk,current)) fail('pending changes overlap package include: '+name+'; save or revert them explicitly');
+ if(action=='ensure') {
+  if(disk && !owned(disk)) fail('include section belongs to another component: '+name);
+  if(!disk) {
+   plan[name]=null;
+   if(!u.set(alias,name,'include') || !u.set(alias,name,'type','script') || !u.set(alias,name,'path','/usr/share/docker-fw4-bridge/firewall.include') || !u.set(alias,name,'fw4_compatible','1')) fail('UCI include creation failed');
+   changed=true;
   }
+ } else if(owned(disk)) {
+  plan[name]=disk;
+  if(!u.delete(alias,name)) fail('UCI include removal failed');
+  changed=true;
  }
 } else fail('unknown settings operation');
 if(changed) {

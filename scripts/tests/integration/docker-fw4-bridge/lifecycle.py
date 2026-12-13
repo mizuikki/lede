@@ -1,6 +1,7 @@
 """Disposable-guest lifecycle, whole-firewall-stop bypass and owned uninstall."""
 import json
 import time
+import uuid
 from driver import request,ROOT
 
 def test(work):
@@ -26,11 +27,11 @@ def test(work):
     try:
         guest('fw4 stop && nft list chain inet docker_site_guard forward_guard >/dev/null')
         probe(18090,False)
-        record('plain fw4 stop preserves WAN publishing boundary','live legacy TCP publisher refused')
+        record('plain fw4 stop preserves WAN publishing boundary','live TCP publisher refused')
         guest('fw4 start && /usr/libexec/docker-fw4-bridge sync')
         guest('/etc/init.d/firewall stop; ! nft list table inet docker_site_guard >/dev/null 2>&1')
         probe(18090,True)
-        record('whole firewall init stop is an explicitly observed unprotected bypass','real init invokes global flush; legacy publisher reachable')
+        record('whole firewall init stop is an explicitly observed unprotected bypass','real init invokes global flush; publisher reachable')
     finally:
         guest('/etc/init.d/firewall start && /usr/libexec/docker-fw4-bridge reload && /usr/libexec/docker-fw4-bridge sync')
     probe(18090,False)
@@ -48,9 +49,32 @@ def test(work):
     if r['rc']: raise AssertionError(r['output'])
     from upgrade import prepare
     upgrade_command,upgrade_version=prepare(work)
-    guest(upgrade_command+' && opkg status docker-fw4-bridge | grep -q \'Version: '+upgrade_version+'\' && cmp /tmp/dfw-lifecycle.config /etc/config/docker-fw4-bridge && /usr/libexec/docker-fw4-bridge reload && /usr/libexec/docker-fw4-bridge sync')
-    probe(18090,False)
-    record('actual local-feed opkg upgrade preserves site conffile and WAN guard','metadata-only newer test release; same package payload')
+    token=uuid.uuid4().hex
+    probe_code="import socket,time,json\nwhile True:\n t=time.monotonic()\n try:\n  with socket.create_connection(('198.51.100.2',18090),timeout=.1): accepted=True\n except OSError: accepted=False\n print(json.dumps({'tag':'"+token+"','time':t,'accepted':accepted}),flush=True)\n time.sleep(.05)\n"
+    handle=request(work,{'action':'peer','role':'outside','argv':['python3','-u','-c',probe_code],'background':True})
+    guest("docker exec dfw-basic-client sh -c 'rm -f /tmp/upgrade-stop /tmp/upgrade-probes'; docker exec -d dfw-basic-client sh -c 'while test ! -f /tmp/upgrade-stop; do if wget -T 1 -qO- http://192.0.2.80:18082/ | grep -q DFW_PUBLIC_CONTROL; then echo ACCEPT >>/tmp/upgrade-probes; else echo REFUSE >>/tmp/upgrade-probes; fi; sleep .05; done'")
+    try:
+        guest(upgrade_command+' && opkg status docker-fw4-bridge | grep -q \'Version: '+upgrade_version+'\' && cmp /tmp/dfw-lifecycle.config /etc/config/docker-fw4-bridge && /usr/libexec/docker-fw4-bridge sync')
+        windows=[]
+        for command in ('fw4 reload','fw4 restart','/usr/libexec/docker-fw4-bridge reload'):
+            begin=time.monotonic(); guest(command+' && /usr/libexec/docker-fw4-bridge sync'); windows.append({'command':command,'begin':begin,'end':time.monotonic()})
+            probe(18090,False)
+        guest('docker exec dfw-basic-client wget -T 3 -qO- http://1.1.1.1:18081/ | grep -q DFW_PUBLIC_CONTROL')
+    finally:
+        guest('docker exec dfw-basic-client touch /tmp/upgrade-stop')
+        request(work,{'action':'service-stop','pid':handle['pid']})
+    samples=[]
+    for line in (work/'logs/outside-service.log').read_text().splitlines():
+        try: item=json.loads(line)
+        except ValueError: continue
+        if item.get('tag')==token: samples.append(item)
+    counts=guest("docker exec dfw-basic-client sh -c 'test -s /tmp/upgrade-probes && ! grep -q ACCEPT /tmp/upgrade-probes && grep -c REFUSE /tmp/upgrade-probes'")['output']
+    if not samples or any(item['accepted'] for item in samples): raise AssertionError('upgrade WAN probe mismatch')
+    for window in windows:
+        if not any(window['begin']<=item['time']<=window['end'] for item in samples): raise AssertionError('reload window has no WAN samples: '+window['command'])
+    record('actual local-feed upgrade preserves conffile and sampled LAN/WAN boundaries',{'WAN_accepted':0,'WAN_refused':len(samples),'WAN_samples':samples,'reload_windows':windows,'LAN_refusals':counts,'scope':'sampled connections, not every packet'})
+    # Reinstalling the installed release is safe only after preparation with
+    # publishers isolated or a real equivalent boundary; opkg uses removal.
     # Explicitly isolate all Docker publishers in this guest before uninstall.
     guest('docker stop $(docker ps -q) >/dev/null; docker start dfw-basic-client >/dev/null; /usr/libexec/docker-fw4-bridge stop')
     refused=guest('opkg remove docker-fw4-bridge',False)
@@ -140,7 +164,10 @@ uci export firewall >/tmp/dfw-firewall.after-uninstall
 docker exec dfw-basic-client wget -T 3 -qO- http://192.0.2.80:18082/ | grep -q DFW_PUBLIC_CONTROL
 ''')
     record('prepared uninstall cleans owned objects and retains unrelated firewall/cron objects','publishing isolated first; actual opkg removal')
-    guest('uci delete firewall.dfw_replacement; uci delete firewall.dfw_replacement_allow; uci commit firewall; opkg install /tmp/dfw-upgrade.ipk; cp /tmp/dfw-lifecycle.config /etc/config/docker-fw4-bridge; /usr/libexec/docker-fw4-bridge reload; /usr/libexec/docker-fw4-bridge sync; docker start dfw-basic-client dfw-publish >/dev/null; nft delete table inet dfw_unrelated; sed -i "/^# dfw-unrelated-cron$/d" /etc/crontabs/root')
+    guest('set -eu; opkg install /tmp/docker-fw4-bridge_'+upgrade_version+'_all.ipk; cp /tmp/dfw-lifecycle.config /etc/config/docker-fw4-bridge; /usr/libexec/docker-fw4-bridge reload; /usr/libexec/docker-fw4-bridge sync; /usr/libexec/docker-fw4-bridge prepare-uninstall --isolated-or-equivalent-protection; opkg install --force-reinstall /tmp/docker-fw4-bridge_'+upgrade_version+'_all.ipk; cmp /tmp/dfw-lifecycle.config /etc/config/docker-fw4-bridge; /usr/libexec/docker-fw4-bridge reload; /usr/libexec/docker-fw4-bridge sync')
+    record('enabled same-version reinstall retains configuration under equivalent protection','actual prepare plus force-reinstall of the installed release, protection restored')
+    guest('set -eu; uci delete firewall.dfw_replacement; uci delete firewall.dfw_replacement_allow; uci commit firewall; opkg install --force-downgrade /tmp/dfw-upgrade.ipk; cp /tmp/dfw-lifecycle.config /etc/config/docker-fw4-bridge; /usr/libexec/docker-fw4-bridge reload; /usr/libexec/docker-fw4-bridge sync; docker start dfw-basic-client dfw-publish >/dev/null; nft delete table inet dfw_unrelated; sed -i "/^# dfw-unrelated-cron$/d" /etc/crontabs/root')
+    guest("opkg status docker-fw4-bridge | grep -q 'Version: "+__import__('upgrade').package()[1]+"'")
     probe(18090,False)
     guest('docker exec dfw-basic-client wget -T 3 -qO- http://1.1.1.1:18081/ | grep -q DFW_PUBLIC_CONTROL')
     record('local reinstall/rollback restores previous site policy and ordinary egress','original native zones retained, actual rollback')

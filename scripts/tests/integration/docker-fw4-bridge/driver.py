@@ -378,10 +378,7 @@ def main():
         elif a.suite=='offload':
             from offload import test
             print(test(work))
-        elif a.suite=='migration':
-            from migration import test
-            test(work)
-        elif a.suite in ('config-matrix','coverage','ownership','state','readiness','uci-isolation','migration-owner','migration-conflicts','migration-named','migration-wan'):
+        elif a.suite in ('config-matrix','coverage','ownership','state','readiness','uci-isolation','ownership-rules'):
             from importlib import import_module
             import_module(a.suite.replace('-','_')).test(work)
         elif a.suite == 'limits':

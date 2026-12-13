@@ -41,19 +41,15 @@ cron_install() {
 }
 load_guard() {
  snapshot_table inet docker_site_guard "$RAM/guard.json" || return 1
- if [ "${2:-}" = migrate ]; then
-  ucode /usr/share/docker-fw4-bridge/legacy.uc "$1" || return 1
- else
-  ucode "$KERNEL" guard-owned "$RAM/" || return 1
-  ucode -e 'import {readfile,writefile} from "fs"; let p="/var/run/docker-fw4-bridge/", n=json(readfile(p+"guard.json",8388609)).nftables, s=readfile(ARGV[0],1048577); if(s==null || length(s)>1048576 || !length(s)) die("guard transaction unavailable"); if(!length(filter(n,o=>o.table))) s=replace(s,"add table inet docker_site_guard","create table inet docker_site_guard"); for(let chain in ["forward_guard","input_guard"]) if(!length(filter(n,o=>o.chain?.name==chain))) s=replace(s,"add chain inet docker_site_guard "+chain,"create chain inet docker_site_guard "+chain); writefile(p+"guard.nft.apply",s);' "$1" || return 1
- fi
+ ucode "$KERNEL" guard-owned "$RAM/" || return 1
+ ucode -e 'import {readfile,writefile} from "fs"; let p="/var/run/docker-fw4-bridge/", n=json(readfile(p+"guard.json",8388609)).nftables, s=readfile(ARGV[0],1048577); if(s==null || length(s)>1048576 || !length(s)) die("guard transaction unavailable"); if(!length(filter(n,o=>o.table))) s=replace(s,"add table inet docker_site_guard","create table inet docker_site_guard"); for(let chain in ["forward_guard","input_guard"]) if(!length(filter(n,o=>o.chain?.name==chain))) s=replace(s,"add chain inet docker_site_guard "+chain,"create chain inet docker_site_guard "+chain); writefile(p+"guard.nft.apply",s);' "$1" || return 1
  nft -c -f "$RAM/guard.nft.apply" && nft -f "$RAM/guard.nft.apply" || return 1
  snapshot_table inet docker_site_guard "$RAM/guard.json" && ucode "$KERNEL" guard-owned "$RAM/"
 }
-bootstrap_barrier() {
+restore_barrier() {
  withdraw || return 1
- snapshot_table inet fw4 "$RAM/fw4.json" && snapshot_table inet docker_bridge_guard "$RAM/bridge.json" && ucode "$KERNEL" bootstrap-barrier "$RAM/" || return 1
- [ ! -s "$RAM/bootstrap-barrier.nft" ] || { nft -c -f "$RAM/bootstrap-barrier.nft" && nft -f "$RAM/bootstrap-barrier.nft"; }
+ snapshot_table inet fw4 "$RAM/fw4.json" && snapshot_table inet docker_bridge_guard "$RAM/bridge.json" && ucode "$KERNEL" restore-barrier "$RAM/" || return 1
+ [ ! -s "$RAM/restore-barrier.nft" ] || { nft -c -f "$RAM/restore-barrier.nft" && nft -f "$RAM/restore-barrier.nft"; }
 }
 guard_refresh() {
 	[ "$(get site.enabled)" = 1 ] || return 0
@@ -95,7 +91,7 @@ settings() (
  timeout -s KILL 10 ucode /usr/share/docker-fw4-bridge/settings.uc "$1" "$dir" "$alias" commit "$commit_dir"
 )
 ensure_include() { settings ensure "${1:-}"; }
-remove_includes() { settings remove "${1:-}"; }
+remove_include() { settings remove "${1:-}"; }
 pending_config() {
  timeout -s KILL 5 uci -q changes docker-fw4-bridge > "$RAM/own.pending" || return 1
  [ ! -s "$RAM/own.pending" ] || { echo 'Save or revert pending docker-fw4-bridge changes before uninstall preparation or removal.' >&2; return 1; }
@@ -223,10 +219,10 @@ worker)
 	[ ! -f "$RAM/pending" ] || "$SELF" firewall-wake 9>&-
 	exit "$result"
 	;;
-start|boot|reload|migrate)
+start|boot|reload)
 	lock
 	ensure_include check || exit 1
- bootstrap_barrier || { [ "$1" != boot ] || echo bootstrap-protection-failed > "$RAM/gate_state"; failure "previous dynamic boundary could not be preserved before reload"; exit 1; }
+ restore_barrier || { [ "$1" != boot ] || echo bootstrap-protection-failed > "$RAM/gate_state"; failure "previous dynamic boundary could not be preserved before reload"; exit 1; }
  ensure_include || exit 1
 	rm -f "$RAM/uninstall-safe"
 	ucode "$CORE" generation > "$RAM/render.before" || { failure "configuration invalid before rendering"; [ "$1" != boot ] || echo config-invalid > "$RAM/gate_state"; exit 1; }
@@ -240,14 +236,14 @@ start|boot|reload|migrate)
   mv "$RAM/guard.nft.new" "$RAM/guard.nft"
   mv "$RAM/guard.config.new" "$RAM/guard.config"
   if [ "$ready" = 1 ]; then
-   load_guard "$RAM/guard.nft" "$1" || { [ "$1" != boot ] || echo static-protection-failed > "$RAM/gate_state"; failure 'static guard load failed or foreign object'; exit 1; }
+   load_guard "$RAM/guard.nft" || { [ "$1" != boot ] || echo static-protection-failed > "$RAM/gate_state"; failure 'static guard load failed or foreign object'; exit 1; }
    ucode "$CORE" generation > "$RAM/render.after" && cmp -s "$RAM/render.before" "$RAM/render.after" || { failure 'configuration changed during static loading'; exit 1; }
    snapshot_table inet docker_site_guard "$RAM/guard.json"
    ucode "$KERNEL" guard-signature "$RAM/" > "$RAM/guard.expected"
    cp "$RAM/guard.config" "$RAM/guard.actual_config"
   fi
  fi
-	bootstrap_barrier || { [ "$1" != boot ] || echo bootstrap-protection-failed > "$RAM/gate_state"; failure "previous dynamic boundary could not be preserved before reload"; exit 1; }
+	restore_barrier || { [ "$1" != boot ] || echo bootstrap-protection-failed > "$RAM/gate_state"; failure "previous dynamic boundary could not be preserved before reload"; exit 1; }
 	rm -f "$RAM/stopped"
 	ucode "$CORE" generation > "$RAM/render.after" && cmp -s "$RAM/render.before" "$RAM/render.after" || { failure "configuration changed before activation"; exit 1; }
 	cp "$RAM/render.before" "$RAM/running_config"
@@ -296,11 +292,11 @@ disable|stop)
 	;;
 prepare-uninstall)
 	[ "${2:-}" = --isolated-or-equivalent-protection ] || { echo 'isolate publishing or install equivalent protection first' >&2; exit 1; }
-	lock; pending_config && remove_includes check || exit 1
+	lock; pending_config && remove_include check || exit 1
 	ucode "$CORE" generation > "$RAM/uninstall.before" || exit 1
  # Persist only owned include removal before touching live protection; a UCI
  # failure must leave the current kernel guard and authorization intact.
- remove_includes || exit 1
+ remove_include || exit 1
  : > "$RAM/stopped"; rm -f "$RAM/uninstall-safe"
 	withdraw && cleanup_dynamic && remove_guard || {
   ensure_include || echo 'include restoration failed; resolve UCI conflict and reload before resuming' >&2
@@ -318,7 +314,7 @@ remove-guard)
 uninstall-check)
 	lock
  pending_config || exit 1
- remove_includes check || exit 1
+ remove_include check || exit 1
 	if [ -f "$RAM/uninstall-safe" ]; then
 		ucode "$CORE" generation > "$RAM/uninstall-current" || exit 1
 		cmp -s "$RAM/uninstall-safe" "$RAM/uninstall-current" || { echo 'Uninstall preparation is stale; repeat prepare-uninstall.' >&2; exit 1; }
@@ -333,7 +329,7 @@ uninstall-check)
  ucode -e 'import {readfile} from "fs"; let n=json(readfile("/var/run/docker-fw4-bridge/guard.json")).nftables; if(length(filter(n,o=>o.table && o.table.comment!="docker-fw4-bridge")) || length(filter(n,o=>o.chain && index(["forward_guard","input_guard"],o.chain.name)>=0))) die("Static protection changed after preparation; repeat prepare-uninstall.\n");'
  [ "$(get main.enabled)" != 1 ] || [ -f "$RAM/stopped" ] || { echo 'Preparation no longer stopped authorization.' >&2; exit 1; }
 	cleanup_dynamic || { echo 'Dynamic cleanup failed; package must remain installed.' >&2; exit 1; }
-	cron_remove; remove_includes || exit 1
+	cron_remove; remove_include || exit 1
 	;;
 upgrade)
 	: > "$RAM/stopped"; lock; rm -f "$RAM/uninstall-safe"; withdraw; cron_remove

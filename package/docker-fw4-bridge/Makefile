@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=docker-fw4-bridge
-PKG_VERSION:=0.1.2
+PKG_VERSION:=0.1.3
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-only
 
@@ -25,7 +25,7 @@ endef
 define Package/docker-fw4-bridge/postinst
 #!/bin/sh
 if [ -z "$${IPKG_INSTROOT}" ]; then
-  /usr/libexec/docker-fw4-bridge migrate || exit 1
+  /usr/libexec/docker-fw4-bridge start || exit 1
   /etc/init.d/docker-fw4-bridge enable
 fi
 endef

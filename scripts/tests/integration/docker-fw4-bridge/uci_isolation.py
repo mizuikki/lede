@@ -29,14 +29,14 @@ def test(work):
                 for name in names:
                     guest(work,'uci set firewall.'+name+'=rule; uci set firewall.'+name+'.enabled=0')
                 baseline()
-                for action in ('reload','start','migrate'):
+                for action in ('reload','start'):
                     guest(work,SELF+action)
                     unchanged(stat=True)
-                record(work,'uci-isolation',rows,('enabled' if enabled else 'disabled')+' reload/start/install preserves '+str(names),'disk bytes, inode/mtime and exact shared deltas unchanged')
+                record(work,'uci-isolation',rows,('enabled' if enabled else 'disabled')+' reload/start preserves '+str(names),'disk bytes, inode/mtime and exact shared deltas unchanged')
                 clear()
         guest(work,'uci set firewall.review_unrelated=rule; uci set firewall.review_unrelated.enabled=0; uci delete firewall.dfb_wake; uci commit firewall; uci delete firewall.review_unrelated; uci commit firewall; uci set firewall.review_unrelated=rule; uci set firewall.review_unrelated.enabled=0')
         baseline()
-        for action in ('reload','start','migrate'):
+        for action in ('reload','start'):
             r=guest(work,SELF+action,False)
             if r['rc']==0: raise AssertionError('pending include persistence must refuse: '+action)
             unchanged(stat=True)
@@ -58,12 +58,18 @@ def test(work):
         if guest(work,SELF+'reload',False)['rc']==0: raise AssertionError('pending foreign type accepted')
         unchanged(stat=True);guest(work,'uci revert firewall.dfb_wake')
         record(work,'uci-isolation',rows,'pending same-name include content conflict is preserved','option type remains pending, no write')
-        # Valid historical includes are removed only when the shared package is clean.
-        guest(work,"uci set firewall.dfb_guard=include; uci set firewall.dfb_guard.type=nftables; uci set firewall.dfb_guard.path=/var/run/docker-fw4-bridge/guard.nft; uci set firewall.dfb_guard.position=ruleset-append; uci commit firewall; uci set firewall.dfb_review=rule; uci set firewall.dfb_review.enabled=0")
-        baseline()
-        if guest(work,SELF+'reload',False)['rc']==0: raise AssertionError('legacy migration committed unrelated delta')
-        unchanged(stat=True);clear();guest(work,SELF+'reload; ! uci -q get firewall.dfb_guard || exit 1')
-        record(work,'uci-isolation',rows,'legacy include migration preserves pending changes and safely retries','owned raw include removed only after explicit delta resolution')
+        # Retired raw include names are unknown external sections, even when
+        # they resemble former package paths. No compatibility cleanup owns them.
+        for entry in ('definitions','forward','input','allow','guard'):
+            guest(work,"uci set firewall.dfb_"+entry+"=include; uci set firewall.dfb_"+entry+".type=nftables; uci set firewall.dfb_"+entry+".path=/var/run/docker-fw4-bridge/"+entry+".nft; uci set firewall.dfb_"+entry+".enabled=0; uci commit firewall")
+        guest(work,'uci set firewall.dfb_review=rule; uci set firewall.dfb_review.enabled=0')
+        baseline();guest(work,SELF+'reload');unchanged(stat=True)
+        record(work,'uci-isolation',rows,'unknown raw include names and pending changes are untouched','all five disabled external sections preserved byte-for-byte')
+        clear();guest(work,SELF+'prepare-uninstall --isolated-or-equivalent-protection')
+        for entry in ('definitions','forward','input','allow','guard'):
+            guest(work,'test "$(uci get firewall.dfb_'+entry+'.path)" = /var/run/docker-fw4-bridge/'+entry+'.nft')
+        record(work,'uci-isolation',rows,'preparation cleans only the current wake include','all five unknown raw include sections retained')
+        guest(work,'cp /root/dfw-uci-firewall /etc/config/firewall; '+SELF+'reload; '+SELF+'sync')
         # Stop never persists configuration; disable changes only its own main option.
         guest(work,'uci set firewall.review_unrelated=rule; uci set firewall.review_unrelated.enabled=0');baseline()
         guest(work,SELF+'stop');unchanged(stat=True)

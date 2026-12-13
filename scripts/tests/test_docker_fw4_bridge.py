@@ -107,14 +107,14 @@ class DockerBridgePolicyTests(unittest.TestCase):
         self.assertEqual(json.loads(out),[{'value':{'concat':[8,'172.30.40.0/24']},'expires_seconds':0}])
 
     def test_all_shipped_ucode_entrypoints_compile(self):
-        for name in ('kernel.uc','reconcile.uc','legacy.uc','settings.uc'):
+        for name in ('kernel.uc','reconcile.uc','settings.uc'):
             with self.subTest(name=name):
                 r=subprocess.run(interpreter()+['-c','-o','/dev/null',str(MODULES/name)],capture_output=True,text=True)
                 self.assertEqual(r.returncode,0,r.stderr)
 
     def test_normal_ownership_requires_actual_chain_and_rule_marks(self):
         table={'table':{'family':'inet','name':'docker_site_guard','comment':'docker-fw4-bridge'}}
-        chain={'chain':{'family':'inet','table':'docker_site_guard','name':'input_guard','comment':'docker-fw4-bridge'}}
+        chain={'chain':{'family':'inet','table':'docker_site_guard','name':'input_guard','comment':'docker-fw4-bridge','type':'filter','hook':'input','prio':-5,'policy':'accept'}}
         rule={'rule':{'family':'inet','table':'docker_site_guard','chain':'input_guard','comment':'docker-fw4-bridge','expr':[{'counter':{'packets':0,'bytes':0}}]}}
         for chain_mark,rule_mark,valid in [('docker-fw4-bridge','docker-fw4-bridge',True),(None,None,False),(None,'docker-fw4-bridge',False),('docker-fw4-bridge',None,False),('docker-fw4-bridge','foreign',False)]:
             with self.subTest(chain=chain_mark,rule=rule_mark), tempfile.TemporaryDirectory() as directory:

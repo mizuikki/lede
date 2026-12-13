@@ -134,10 +134,9 @@ waits for the writer lock. Static WAN protection has one owner and stays in
 restrictions while native fw4 rules are being rebuilt. The same atomic transaction
 renews both its sets and the native fw4 sets. Positive internet allowance is
 inserted after native rules and before fw4's final rejection. No raw nft include
-defines or mutates package sets inside fw4. Before clearing native rules on an
-old-package migration, reload withdraws prior grants and initializes an empty
-finite barrier from the old owned interface set. It never renews those old leases;
-this preserves already managed INPUT/LAN restrictions until fresh discovery.
+defines or mutates package sets inside fw4. Before clearing native rules, reload withdraws grants and restores a missing or
+incomplete independent barrier from the current owned interface set. It grants
+no permissions; managed INPUT/LAN restrictions remain until fresh discovery.
 Absent objects use exclusive creation so a newly appearing same-named object
 causes an atomic failure. An independent dynamic restriction
 is necessary because an asynchronous post-reload worker alone would leave a gap
@@ -149,37 +148,26 @@ by this operation. Existing conflicting/disabled include declarations are reject
 The tree's BusyBox crond reads `/etc/crontabs/root`. User cron lines are preserved.
 Disabled/unavailable cron is reported as degradation; finite leases still expire.
 
-## Upgrade ownership and UCI persistence
+## Installation, ownership and UCI persistence
 
-Version 0.1.2 supports genuine upgrades from 0.1.0 and 0.1.1, including an
-unrebooted 0.1.0 → 0.1.1 → 0.1.2 installation. The live post-install hook runs
-`/usr/libexec/docker-fw4-bridge migrate`. Normal start, boot, reload, sync and
-cleanup require actual ownership comments on both static chains and their rules.
-They never infer ownership from an unmarked chain or a remembered RAM flag.
+Version 0.1.3 is the first deployment and future compatibility starting point.
+Unreleased development versions have no special migration path. Live installation
+runs the normal `start` entry and enables the native service; firmware installation
+uses the native offline init hook, and first boot registers the owned wake include.
+No uci-defaults payload is shipped because this tree's generic post-install handler
+would commit all shared UCI changes.
 
-Explicit migration accepts an unmarked chain only when its base-chain structure
-and complete ordered rule expressions match the current site policy, ignoring
-anonymous counter values. Named-counter references retain their identity and
-cannot be accepted as old anonymous statistics. It accepts old unmarked rules and the mixed marked rules produced
-by 0.1.1, and rejects any unknown extra rule or foreign comment. Verified old
-chains are flushed, deleted and recreated with comments in the same atomic nft
-transaction. The table and all other chains, sets and stateful objects remain.
-Marked chains are retained, so repeated migration does not replace their handles.
-Both actual chain comments are checked after the transaction. The independent
-finite barrier is established before removing old raw fw4 includes.
+Every normal update and cleanup requires actual ownership comments on tables,
+chains, rules and sets. Missing comments, familiar names or similar expressions
+never confer ownership. Unknown objects are retained and conflicting operations
+refuse with a diagnostic. Resolve the precise conflict using its actual owner,
+then use `opkg configure docker-fw4-bridge` if installation is unpacked, followed
+by `reload` and `sync`. Do not delete the entire table to resolve a conflict.
+Comments identify cooperative ownership, not a malicious privileged writer.
 
-If the old rule bodies no longer match the current configuration, or a foreign
-rule prevents migration, the installed code retains the old WAN protection and
-refuses new authorization. Resolve the exact conflicting object or restore the
-matching site configuration, then run `migrate`, `opkg configure docker-fw4-bridge`
-if needed, and `sync`. A reboot is unnecessary. Do not delete the whole table to
-repair a conflict. Ownership comments and identical policy expressions cannot
-identify a malicious privileged writer impersonating this package.
-
-The package no longer ships a uci-defaults script: this tree's generic post-install
-handler would otherwise execute a global `uci commit`. Offline image installation
-uses the native init hook; first boot creates the owned include through the same
-management path. The live hook only migrates and enables this package's service.
+Only `firewall.dfb_wake` is managed. Other same-named sections, including retired
+raw nft includes, are external configuration and are never adopted or removed.
+RAM guard and transaction files remain private runtime inputs, not fw4 includes.
 
 Include creation/removal and persistent disable use isolated libuci changes.
 An unchanged configuration needs no persistent write. If a required write meets
@@ -291,9 +279,8 @@ generation rejection. Object comments identify owned tables, chains, rules and s
 lifecycle update checks ownership; an unowned same-named object is preserved and
 blocks its management. Static updates flush only owned chains, retaining unrelated
 chains/sets/stateful objects in an owned table. Foreign rules in an owned
-chain block its flush/removal. Only explicit migration may accept a complete
-known legacy rule sequence under its marked table; normal operation always
-requires actual chain and rule comments. Native rule removal uses owned rule handles. Unknown
+chain block its flush/removal. All operations
+require actual chain and rule comments. Native rule removal uses owned rule handles. Unknown
 or failed observations never authorize taking over an object. Native fw4 itself
 deletes its whole table on restart; the package cannot preserve unrelated objects
 inside that table against that native operation. A changed authorization configuration requires `reload`;
@@ -325,8 +312,7 @@ an explicit isolation/equivalent-protection assertion, stops renewal and removes
 only the owned WAN guard chains; dynamic restrictions are still present.
 
 A genuine newer-version `opkg upgrade` withdraws dynamics while retaining the WAN
-guard, preserves the conffile and recreates the owned script registration. Package
-0.1.1 migrates only the older package's raw include paths. A same-version
+guard, preserves the conffile and recreates the owned script registration. A same-version
 `--force-reinstall` uses opkg's removal path and can be refused by the guard; it is
 not an equivalent upgrade test. Use a genuine newer package, or safely prepare
 removal before reinstalling in an isolated environment.

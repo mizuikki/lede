@@ -17,11 +17,20 @@ function objects(path) {
 	}
 	return n.nftables;
 }
+function chains_owned(n, priority) {
+ for(let name in ['forward_guard','input_guard']) {
+  let found=filter(n,o=>o.chain?.name==name);
+  if(!length(found)) continue;
+  let c=found[0].chain;
+  if(length(found)!=1 || c.comment!=owner) fail('chain is unmarked or foreign: '+name+'; preserve it and resolve the conflict explicitly');
+  if(c.type!='filter' || c.hook!=(name=='input_guard'?'input':'forward') || c.prio!=priority || c.policy!='accept') fail('unexpected owned chain structure: '+name);
+ }
+}
 function guard_owned(n) {
  let t=filter(n,o=>o.table?.family=='inet' && o.table?.name=='docker_site_guard');
  if (!length(t)) return false;
  if (length(t)!=1 || t[0].table.comment!=owner) fail('static table belongs to another component');
- for(let o in n) if(o.chain && index(['forward_guard','input_guard'],o.chain.name)>=0 && o.chain.comment!=owner) fail('static chain is unmarked or foreign; explicit migrate required for verified legacy rules');
+ chains_owned(n,-5);
  for(let o in n) if(o.rule && index(['forward_guard','input_guard'],o.rule.chain)>=0 && o.rule.comment!=owner) fail('static chain contains a foreign rule');
  return true;
 }
@@ -59,7 +68,7 @@ function bridge_owned(n) {
  let t=filter(n,o=>o.table?.name=='docker_bridge_guard' && o.table.family=='inet');
  if (!length(t)) return false;
  if (length(t)!=1 || t[0].table.comment!=owner) fail('dynamic barrier table belongs to another component');
- for(let o in n) if(o.chain && index(['forward_guard','input_guard'],o.chain.name)>=0 && o.chain.comment!=owner) fail('dynamic barrier chain belongs to another component');
+ chains_owned(n,-4);
  for(let o in n) if(o.set && index(['dfb_sources','dfb_interfaces','dfb_protected'],o.set.name)>=0 && o.set.comment!=owner) fail('dynamic barrier set belongs to another component');
  for(let o in n) if(o.rule && index(['forward_guard','input_guard'],o.rule.chain)>=0 && o.rule.comment!=owner) fail('dynamic barrier contains a foreign rule');
  return true;
@@ -101,20 +110,23 @@ function dynamic(c,n,bridge) {
 	return s;
 }
 let action=ARGV[0], dir=ARGV[1] || ram;
-if(action=='bootstrap-barrier') {
+if(action=='restore-barrier') {
  let c=configuration().c, n=objects(dir+'fw4.json'), b=objects(dir+'bridge.json');
  let set=filter(n,o=>o.set?.name=='dfb_interfaces' && o.set.comment==owner)[0]?.set;
- writefile(ram+'bootstrap-barrier.nft','');
+ writefile(ram+'restore-barrier.nft','');
  if(c.main.enabled!='1' && !length(set?.elem || [])) exit(0);
  dynamic_owned(n);
- if(bridge_owned(b) || !length(set?.elem || [])) exit(0);
+ bridge_owned(b);
+ let complete=length(filter(b,o=>o.chain && index(['forward_guard','input_guard'],o.chain.name)>=0))==2 && length(filter(b,o=>o.set && index(['dfb_sources','dfb_interfaces','dfb_protected'],o.set.name)>=0))==3;
+ let expected=readfile(ram+'bridge.expected');
+ if((complete && expected!=null && trim(expected)==trim(signature(b,true))) || !length(set?.elem || [])) exit(0);
  let transaction='flush set inet fw4 dfb_sources\nflush set inet fw4 dfb_interfaces\n';
  for(let value in interface_values(set.elem)) {
   if(type(value)=='string' && device(value)) transaction+='add element inet fw4 dfb_interfaces { "'+value+'" }\n';
   else if(type(value)=='int' && value>0 && value<=2147483647) transaction+=sprintf('add element inet fw4 dfb_interfaces { %d }\n',value);
   else fail('invalid previous managed interface');
  }
- writefile(ram+'bootstrap-barrier.nft',barrier(c,b,transaction)); exit(0);
+ writefile(ram+'restore-barrier.nft',barrier(c,b,transaction)); exit(0);
 }
 if (action=='bridge-owned') { bridge_owned(objects(dir+'bridge.json')); exit(0); }
 if (action=='bridge-signature') { print(signature(objects(dir+'bridge.json'),true)); exit(0); }

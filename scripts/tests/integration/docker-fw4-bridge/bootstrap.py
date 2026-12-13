@@ -32,6 +32,8 @@ def test(work):
     record('default-disabled direct uninstall leaves no include, RAM state or owned kernel set','actual opkg remove before first activation')
     guest('opkg install /tmp/dfw-default.ipk && test "$(uci -q get docker-fw4-bridge.main.enabled)" = 0')
     record('default-disabled reinstall preserves the disabled conffile','actual opkg install')
+    guest('opkg install --force-reinstall /tmp/dfw-default.ipk && test "$(uci get docker-fw4-bridge.main.enabled)" = 0 && /etc/init.d/docker-fw4-bridge enabled && ! nft list table inet docker_site_guard >/dev/null 2>&1')
+    record('same-version default-off reinstall initializes the native service','actual force-reinstall while no protection is active')
     source=ROOT/'tmp/dfw-development/transfer/alpine.tar'
     if not source.is_file():
         raise RuntimeError('export verified public alpine:3.23 image into tmp/dfw-development/transfer/alpine.tar first')
