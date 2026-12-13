@@ -67,8 +67,8 @@ def test(work):
         current=re.findall(r'[0-9a-f]{8}-[0-9a-f-]{27,}',guest('cat /proc/sys/kernel/random/boot_id')['output'])[-1]
         if current==old: raise AssertionError('boot ID unchanged')
         old=current
-        public=work/'transfer/public'
-        request(work,{'action':'peer','role':'upstream','background':True,'argv':['python3','-m','http.server','18081','--bind','1.1.1.1','--directory',str(public)]})
+        from services import http_control
+        http_control(work,'upstream','1.1.1.1',18081)
         deadline=time.monotonic()+90
         while True:
             r=guest('docker exec dfw-basic-client wget -T 2 -qO- http://1.1.1.1:18081/ | grep -q DFW_PUBLIC_CONTROL',False)

@@ -1,14 +1,9 @@
 #!/bin/sh
-# Own named includes only; never alter zones or forwarding defaults.
-for entry in 'definitions table-prepend' 'forward chain-prepend' 'allow chain-append' 'input chain-prepend' 'guard ruleset-append'; do
-	set -- $entry
-	name="dfb_$1"
-	uci -q get "firewall.$name" >/dev/null && continue
-	uci set "firewall.$name=include"
-	uci set "firewall.$name.type=nftables"
-	uci set "firewall.$name.path=/var/run/docker-fw4-bridge/$1.nft"
-	uci set "firewall.$name.position=$2"
-	case "$1" in forward|input|allow) if [ "$1" = allow ]; then uci set "firewall.$name.chain=forward"; else uci set "firewall.$name.chain=$1"; fi;; esac
+set -eu
+# Migrate our old raw nft includes. No guard/set definitions are delegated to fw4.
+for entry in definitions forward input allow guard; do
+	path=$(uci -q get "firewall.dfb_$entry.path" || true)
+	[ "$path" != "/var/run/docker-fw4-bridge/$entry.nft" ] || uci -q delete "firewall.dfb_$entry"
 done
 if ! uci -q get firewall.dfb_wake >/dev/null; then
 	uci set firewall.dfb_wake=include

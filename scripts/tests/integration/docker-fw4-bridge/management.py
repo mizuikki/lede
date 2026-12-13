@@ -46,7 +46,8 @@ class H(BaseHTTPRequestHandler):
   self.wfile.write(b)
 HTTPServer(('10.203.0.2',{port}),H).serve_forever()
 """
-        request(work, {'action': 'peer', 'role': 'overlay', 'background': True, 'argv': ['python3', '-c', code]})
+        from services import start,http_probe
+        start(work,'overlay',['python3','-c',code],'10.203.0.2',port,http_probe('10.203.0.2',port),'10.203.0.2')
     # Actual listening positive controls, before all firewall negative cases.
     for port in (5001, 5002, 9100):
         deadline = time.monotonic() + 5
@@ -84,6 +85,9 @@ HTTPServer(('10.203.0.2',{port}),H).serve_forever()
             raise AssertionError('early management fallback rules missing')
         record(zone + ' native global deny precedes zone DNAT', counter)
     ordinary = 'dfw-management-ordinary-1'
+    from services import container_control
+    for container in (ordinary,'dfw-management-controller-1','dfw-management-metrics-1'):
+        container_control(work,container)
     guest(f'! docker exec {ordinary} nc -z -w 2 10.203.0.2 5001')
     record('ordinary Compose bridge does not inherit management relay permission', 'live relay positive controls')
     guest('docker run --pull=never --rm --network dfw-management_management alpine:3.23 wget -T 2 -qO- http://10.203.0.2:5001/')

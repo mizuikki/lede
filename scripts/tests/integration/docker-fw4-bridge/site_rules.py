@@ -9,6 +9,8 @@ def test(work):
         r=request(work,{'action':'guest','command':cmd})
         if ok and r['rc']: raise AssertionError(r['output'])
         return r
+    from services import container_control
+    container_control(work,'dfw-basic-client')
     out=guest('docker network inspect --format "{{.Id}}" dfw-basic')['output']
     identity=next(s for s in out.split() if re.fullmatch('[0-9a-f]{64}',s))
     bridge='br-'+identity[:12]

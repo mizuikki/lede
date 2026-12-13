@@ -16,6 +16,9 @@ def test(work):
     run('basic',lambda w:basic(w,'basic'))
     for name,module in [('management',management),('publishing',publishing),('transport',transport),('udp-fullcone',udp_fullcone),('upnp',upnp),('passwall',passwall),('site-rules',site_rules),('events',events),('faults',faults),('advanced',advanced)]:
         run(name,module.test)
+    from importlib import import_module
+    for name in ('readiness','config-matrix','coverage','ownership','state'):
+        run(name,import_module(name.replace('-','_')).test)
     run('ipv6',ipv6.test)
     run('limits',limits.test)
     run('luci',luci.test)

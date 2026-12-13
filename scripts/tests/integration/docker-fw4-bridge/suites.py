@@ -21,21 +21,8 @@ def test(work, suite):
         results.append({'name': name, 'result': 'PASS', 'output': output})
 
     # Preparing the site belongs to the caller; default-install validation is a separate suite.
-    public = work / 'transfer/public'
-    public.mkdir(exist_ok=True)
-    (public / 'index.html').write_text('DFW_PUBLIC_CONTROL\n')
-    request(work, {'action': 'peer', 'role': 'upstream', 'background': True,
-                   'argv': ['python3', '-m', 'http.server', '18081', '--bind', '1.1.1.1',
-                            '--directory', str(public)]})
-    deadline = time.monotonic() + 10
-    while True:
-        r = request(work, {'action': 'peer', 'role': 'upstream',
-                          'argv': ['python3', '-c', 'import urllib.request; print(urllib.request.urlopen("http://1.1.1.1:18081",timeout=1).read().decode())']})
-        if r['rc'] == 0 and 'DFW_PUBLIC_CONTROL' in r['output']:
-            break
-        if time.monotonic() > deadline:
-            raise AssertionError('public control service unavailable: ' + r['output'])
-        time.sleep(.1)
+    from services import http_control, container_control
+    http_control(work,'upstream','1.1.1.1',18081)
     check('fw4 syntax on guest kernel', 'fw4 check')
     check('ordinary bridge discovery and atomic set update',
           '/usr/libexec/docker-fw4-bridge sync && nft list set inet fw4 dfb_sources | grep -q 172.30.40.0/24')
@@ -43,15 +30,14 @@ def test(work, suite):
     guest('docker start dfw-basic-client >/dev/null')
     check('real container HTTP public egress',
           'docker exec dfw-basic-client wget -T 3 -qO- http://1.1.1.1:18081/ | grep -q DFW_PUBLIC_CONTROL')
-    request(work, {'action': 'peer', 'role': 'server', 'background': True,
-                   'argv': ['python3', '-m', 'http.server', '18082', '--bind', '192.0.2.80', '--directory', str(public)]})
-    # Confirm LAN target works from the permitted management peer before negative probing.
+    http_control(work,'server','192.0.2.80',18082,directory='legal')
     r = request(work, {'action': 'peer', 'role': 'admin',
-                      'argv': ['python3', '-c', 'import urllib.request; print(urllib.request.urlopen("http://192.0.2.80:18082",timeout=3).read().decode())']})
-    if r['rc'] != 0 or 'DFW_PUBLIC_CONTROL' not in r['output']:
-        raise AssertionError('LAN positive control failed: ' + r['output'])
+                      'argv': ['python3', '-c', 'import urllib.request; print(urllib.request.urlopen("http://192.0.2.80:18082/",timeout=3).read().decode())']})
+    if r['rc'] or 'DFW_PUBLIC_CONTROL' not in r['output']:
+        raise AssertionError('LAN positive control failed: '+r['output'])
+    container_control(work,'dfw-basic-client')
     check('container to live LAN target refused',
-          '! docker exec dfw-basic-client wget -T 2 -qO- http://192.0.2.80:18082/')
+          '! docker exec dfw-basic-client nc -z -w 2 192.0.2.80 18082 && ! docker exec dfw-basic-client wget -T 2 -qO- http://192.0.2.80:18082/')
     check('static guard survives plain fw4 stop',
           'fw4 stop && nft list chain inet docker_site_guard forward_guard && fw4 start')
     (work / 'results/basic.json').write_text(json.dumps(results, indent=2))

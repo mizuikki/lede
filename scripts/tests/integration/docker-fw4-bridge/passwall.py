@@ -16,8 +16,10 @@ def test(work):
     def record(name,evidence):
         results.append({'name':name,'result':'PASS','evidence':evidence})
         (work/'results/passwall.json').write_text(json.dumps(results,indent=2))
-    request(work,{'action':'peer','role':'upstream','background':True,'argv':['python3',str(HERE/'fixtures/services.py'),'http','--port','18096']})
-    request(work,{'action':'peer','role':'upstream','background':True,'argv':['python3','-u',str(HERE/'fixtures/socks.py')]})
+    from services import protocol,start,container_control
+    protocol(work,'http',18096)
+    container_control(work,'dfw-basic-client')
+    start(work,'upstream',['python3','-u',str(HERE/'fixtures/socks.py')],'1.1.1.1',1080,'import socket; s=socket.create_connection(("1.1.1.1",1080),timeout=.5); s.sendall(b"\\x05\\x01\\x00"); assert s.recv(2)==b"\\x05\\x00"; print("DFW_SOCKS_READY")','DFW_SOCKS_READY')
     guest('cp /etc/config/passwall /tmp/dfw-passwall.saved')
     try:
         guest('''set -eu
@@ -31,6 +33,7 @@ uci set passwall.@global[0].node=dfw
 uci set passwall.@global[0].udp_node=nil
 uci set passwall.@global[0].client_proxy=1
 uci set passwall.@global[0].localhost_proxy=0
+uci set passwall.@global[0].node_socks_bind_local=0
 uci set passwall.@global[0].dns_redirect=0
 uci set passwall.@global[0].tcp_proxy_mode=proxy
 uci set passwall.@global[0].udp_proxy_mode=disable
@@ -52,7 +55,9 @@ uci commit passwall
         logs=(work/'logs/upstream-service.log').read_text()
         if 'DFW_SOCKS source=198.51.100.2' not in logs: raise AssertionError('LAN HTTP bypassed actual SOCKS node')
         record('native Passwall and Xray proxy legitimate LAN HTTP through isolated SOCKS node',r['output'])
-        guest('nft list ruleset | grep -q PSW; /usr/libexec/docker-fw4-bridge sync; ! docker exec dfw-basic-client wget -T 2 -qO- http://192.0.2.1:1070/')
+        socks_control=request(work,{'action':'peer','role':'admin','argv':['python3','-c','import socket; s=socket.create_connection(("192.0.2.1",1070),timeout=2); s.sendall(b"\\x05\\x01\\x00"); assert s.recv(2)==b"\\x05\\x00"; print("DFW_LOCAL_SOCKS_READY")']})
+        if socks_control['rc'] or 'DFW_LOCAL_SOCKS_READY' not in socks_control['output']: raise AssertionError('real LAN SOCKS positive control failed: '+socks_control['output'])
+        guest('nft list ruleset | grep -q PSW && /usr/libexec/docker-fw4-bridge sync && ! docker exec dfw-basic-client nc -z -w 2 192.0.2.1 1070 && nft list chain inet docker_bridge_guard input_guard | grep -E "counter packets [1-9]"')
         record('ordinary bridge cannot use router proxy INPUT to bypass isolation','actual managed INPUT negative')
         guest('docker network create --subnet 172.30.52.0/24 -o com.docker.network.bridge.name=dproxy0 dfw-proxy-test; /usr/libexec/docker-fw4-bridge sync; ! nft list set inet fw4 dfb_sources | grep -q 172.30.52.0/24')
         record('reserved proxy bridge is excluded while Passwall is running','kernel device and finite set observation')

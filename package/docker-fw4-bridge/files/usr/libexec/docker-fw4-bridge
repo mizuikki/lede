@@ -1,26 +1,32 @@
 #!/bin/sh
-# Integration only; parsing and nft string construction live in ucode.
+# All policy mutations share one writer lock. fw4 owns only its native lifecycle.
 set -eu
 umask 077
 RAM=/var/run/docker-fw4-bridge
 CORE=/usr/share/docker-fw4-bridge/reconcile.uc
+KERNEL=/usr/share/docker-fw4-bridge/kernel.uc
 SELF=/usr/libexec/docker-fw4-bridge
 mkdir -p "$RAM"
 get() { uci -q get "docker-fw4-bridge.$1" || true; }
 enabled() { [ "$(get main.enabled)" = 1 ] && [ ! -f "$RAM/stopped" ]; }
-guard_owned() {
-	nft -j list table inet docker_site_guard > "$RAM/guard-owner.json" 2>/dev/null || return 0
-	ucode -e 'import {readfile} from "fs"; let n=json(readfile("/var/run/docker-fw4-bridge/guard-owner.json",1048576)); exit(length(filter(n.nftables || [],o=>o.table?.comment=="docker-fw4-bridge")) ? 0 : 1);'
+lock() { exec 9>"$RAM/lock"; flock -w 90 9; }
+snapshot_table() {
+ family=$1; table=$2; target=$3
+ if ( ulimit -f 8192; exec timeout -s KILL 5 nft -j list table "$family" "$table" ) > "$target" 2>/dev/null; then return 0; fi
+ # Failed query is absence only if a fresh successful table listing proves it.
+ ( ulimit -f 8192; exec timeout -s KILL 5 nft -j list tables ) > "$target.tables" 2>/dev/null || return 1
+ if ucode -e 'import {readfile} from "fs"; let n=json(readfile(ARGV[0],8388609)); if(type(n.nftables)!="array") exit(2); exit(length(filter(n.nftables,o=>o.table?.family==ARGV[1] && o.table?.name==ARGV[2]))?0:1);' "$target.tables" "$family" "$table"; then return 1; else rc=$?; fi
+ [ "$rc" = 1 ] || return 1
+ printf '%s\n' '{"nftables":[]}' > "$target"
 }
+
 withdraw() {
-	# A disabled installation must never flush another component's same-named set.
-	nft -j list set inet fw4 dfb_sources > "$RAM/set-owner.json" 2>/dev/null || return 0
-	ucode -e 'import {readfile} from "fs"; let n=json(readfile("/var/run/docker-fw4-bridge/set-owner.json",1048576)); exit(length(filter(n.nftables || [],o=>o.set?.comment=="docker-fw4-bridge")) ? 0 : 1);' || return 0
-	printf '%s\n' 'flush set inet fw4 dfb_sources' > "$RAM/withdraw.nft"
-	nft -f "$RAM/withdraw.nft" 2>/dev/null || true
+	snapshot_table inet fw4 "$RAM/fw4.json" && snapshot_table inet docker_bridge_guard "$RAM/bridge.json" || return 1
+	ucode "$KERNEL" withdraw "$RAM/" > "$RAM/withdraw.nft" || return 1
+	[ ! -s "$RAM/withdraw.nft" ] || nft -f "$RAM/withdraw.nft"
 }
 failure() {
-	withdraw
+	withdraw || printf '%s\n' 'active withdrawal failed; previous finite leases may remain' > "$RAM/withdrawal_failure"
 	printf '%s\n' "$1" > "$RAM/last_failure"
 	date +%s > "$RAM/last_failure_time"
 }
@@ -29,178 +35,291 @@ cron_remove() {
 	sed '\|^\* \* \* \* \* /usr/libexec/docker-fw4-bridge wake # docker-fw4-bridge$|d' /etc/crontabs/root > "$RAM/cron"
 	cmp -s "$RAM/cron" /etc/crontabs/root || cat "$RAM/cron" > /etc/crontabs/root
 }
+cron_install() {
+	cron_remove
+	printf '%s\n' '* * * * * /usr/libexec/docker-fw4-bridge wake # docker-fw4-bridge' >> /etc/crontabs/root
+}
+load_guard() {
+ snapshot_table inet docker_site_guard "$RAM/guard.json" && ucode "$KERNEL" guard-owned "$RAM/" || return 1
+ ucode -e 'import {readfile,writefile} from "fs"; let p="/var/run/docker-fw4-bridge/", n=json(readfile(p+"guard.json",8388609)).nftables, s=readfile(ARGV[0],1048577); if(s==null || length(s)>1048576 || !length(s)) die("guard transaction unavailable"); if(!length(filter(n,o=>o.table))) s=replace(s,"add table inet docker_site_guard","create table inet docker_site_guard"); for(let chain in ["forward_guard","input_guard"]) if(!length(filter(n,o=>o.chain?.name==chain))) s=replace(s,"add chain inet docker_site_guard "+chain,"create chain inet docker_site_guard "+chain); writefile(p+"guard.nft.apply",s);' "$1" || return 1
+ nft -c -f "$RAM/guard.nft.apply" && nft -f "$RAM/guard.nft.apply"
+}
+bootstrap_barrier() {
+ withdraw || return 1
+ snapshot_table inet fw4 "$RAM/fw4.json" && snapshot_table inet docker_bridge_guard "$RAM/bridge.json" && ucode "$KERNEL" bootstrap-barrier "$RAM/" || return 1
+ [ ! -s "$RAM/bootstrap-barrier.nft" ] || { nft -c -f "$RAM/bootstrap-barrier.nft" && nft -f "$RAM/bootstrap-barrier.nft"; }
+}
+guard_refresh() {
+	[ "$(get site.enabled)" = 1 ] || return 0
+	ucode "$CORE" own-config > "$RAM/guard.config.current" || return 1
+	cmp -s "$RAM/guard.config.current" "$RAM/guard.config" || return 1
+	snapshot_table inet docker_site_guard "$RAM/guard.json" || return 1
+	ucode "$KERNEL" guard-owned "$RAM/" || return 1
+	ucode "$KERNEL" guard-signature "$RAM/" > "$RAM/guard.actual" || return 1
+ if ! cmp -s "$RAM/guard.config" "$RAM/guard.actual_config"; then
+  # A new configuration cannot replace the last WAN guard before its devices cover the exits.
+  runtime_coverage || return 1
+ fi
+	if [ ! -s "$RAM/guard.expected" ] || ! cmp -s "$RAM/guard.actual" "$RAM/guard.expected" || ! cmp -s "$RAM/guard.config" "$RAM/guard.actual_config"; then
+		load_guard "$RAM/guard.nft" || return 1
+		snapshot_table inet docker_site_guard "$RAM/guard.json" || return 1
+		ucode "$KERNEL" guard-owned "$RAM/" || return 1
+		ucode "$KERNEL" guard-signature "$RAM/" > "$RAM/guard.expected" || return 1
+		cp "$RAM/guard.config" "$RAM/guard.actual_config"
+	fi
+}
+runtime_coverage() {
+	ip -j -4 address show > "$RAM/addresses.json" || return 1
+	ucode "$KERNEL" coverage "$RAM/" > "$RAM/coverage.json"
+}
+ensure_include() {
+ if ! uci -q get firewall.dfb_wake >/dev/null; then
+  uci set firewall.dfb_wake=include
+  uci set firewall.dfb_wake.type=script
+  uci set firewall.dfb_wake.path=/usr/share/docker-fw4-bridge/firewall.include
+  uci set firewall.dfb_wake.fw4_compatible=1
+  uci commit firewall
+ fi
+}
+remove_includes() {
+	for entry in definitions forward input allow guard wake; do
+		path=$(uci -q get "firewall.dfb_$entry.path" || true)
+		case "$path" in "$RAM/$entry.nft"|/usr/share/docker-fw4-bridge/firewall.include) uci -q delete "firewall.dfb_$entry";; esac
+	done
+	uci commit firewall
+}
+cleanup_dynamic() {
+	snapshot_table inet fw4 "$RAM/fw4.json" || return 1
+	ucode "$KERNEL" cleanup "$RAM/" || return 1
+	[ ! -s "$RAM/cleanup.nft" ] || nft -c -f "$RAM/cleanup.nft" && nft -f "$RAM/cleanup.nft" || return 1
+	snapshot_table inet fw4 "$RAM/fw4.json" || return 1
+	ucode "$KERNEL" cleanup "$RAM/" || return 1
+	[ ! -s "$RAM/cleanup.nft" ] || return 1
+ snapshot_table inet docker_bridge_guard "$RAM/bridge.json" && ucode "$KERNEL" cleanup-bridge "$RAM/" || return 1
+ [ ! -s "$RAM/cleanup-bridge.nft" ] || { nft -c -f "$RAM/cleanup-bridge.nft" && nft -f "$RAM/cleanup-bridge.nft"; } || return 1
+ snapshot_table inet docker_bridge_guard "$RAM/bridge.json" && ucode "$KERNEL" cleanup-bridge "$RAM/" || return 1
+ [ ! -s "$RAM/cleanup-bridge.nft" ]
+}
+remove_guard() {
+	snapshot_table inet docker_site_guard "$RAM/guard.json" || return 1
+	ucode "$KERNEL" guard-owned "$RAM/" || return 1
+	ucode -e 'import {readfile,writefile} from "fs"; let n=json(readfile("/var/run/docker-fw4-bridge/guard.json",8388609)).nftables, s=""; for(let name in ["forward_guard","input_guard"]) if(length(filter(n,o=>o.chain?.name==name))) s+="flush chain inet docker_site_guard "+name+"\ndelete chain inet docker_site_guard "+name+"\n"; let other=filter(n,o=>!(o.metainfo || o.table || o.rule || (o.chain && index(["forward_guard","input_guard"],o.chain.name)>=0))); if(length(filter(n,o=>o.table)) && !length(other)) s+="delete table inet docker_site_guard\n"; writefile("/var/run/docker-fw4-bridge/remove-guard.nft",s);'
+	[ ! -s "$RAM/remove-guard.nft" ] || nft -c -f "$RAM/remove-guard.nft" && nft -f "$RAM/remove-guard.nft" || return 1
+	: > "$RAM/guard.nft"
+	rm -f "$RAM/guard.expected" "$RAM/guard.config" "$RAM/guard.actual_config"
+}
+reconcile() {
+	enabled || { withdraw; return; }
+	rm -f "$RAM/uninstall-safe"
+	ucode "$CORE" generation > "$RAM/config.before" || { failure 'configuration invalid before discovery'; return 1; }
+	cmp -s "$RAM/config.before" "$RAM/running_config" || { failure 'configuration generation changed; reload required'; return 1; }
+	guard_refresh || { failure 'static guard missing, stale, foreign or load failed'; return 1; }
+	runtime_coverage || { failure 'WAN coverage incomplete; see coverage.json'; return 1; }
+	# Fixed local endpoint, empty private CLI config and bounded output/elapsed time.
+	mkdir -p "$RAM/docker-config"
+	docker_query() (
+		exec 9>&-; exec 8>&-; exec 1000>&-
+		ulimit -f 2048
+		exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$RAM/docker-config" timeout -s KILL 8 docker --config "$RAM/docker-config" --host unix:///var/run/docker.sock "$@"
+	)
+	docker_query network ls --no-trunc -q > "$RAM/ids.before" 2>/dev/null || { failure 'Docker list failed'; return 1; }
+	[ "$(wc -l < "$RAM/ids.before")" -le 128 ] || { failure 'network limit exceeded'; return 1; }
+	: > "$RAM/inspect.parts"
+	count=0
+	batch=''
+	while IFS= read -r id; do
+		case "$id" in ''|*[!0-9a-f]*) failure 'invalid network ID'; return 1;; esac
+		[ "${#id}" = 64 ] || { failure 'truncated network ID'; return 1; }
+		batch="$batch $id"; count=$((count + 1))
+		if [ "$count" = 16 ]; then
+			# IDs were validated as hex; intentional splitting supplies separate argv.
+			docker_query network inspect $batch > "$RAM/part.json" 2>/dev/null || { failure 'incomplete Docker snapshot'; return 1; }
+			ucode -e 'import {readfile} from "fs"; let s=readfile("/var/run/docker-fw4-bridge/part.json",1048577); if(length(s)>1048576) die("oversize"); let a=json(s); if(type(a)!="array") die("not array"); printf("%J\n",a);' >> "$RAM/inspect.parts" || { failure 'invalid inspect response'; return 1; }
+			batch=''; count=0
+		fi
+	done < "$RAM/ids.before"
+	if [ -n "$batch" ]; then
+		docker_query network inspect $batch > "$RAM/part.json" 2>/dev/null || { failure 'incomplete Docker snapshot'; return 1; }
+		ucode -e 'import {readfile} from "fs"; let s=readfile("/var/run/docker-fw4-bridge/part.json",1048577); if(length(s)>1048576) die("oversize"); let a=json(s); if(type(a)!="array") die("not array"); printf("%J\n",a);' >> "$RAM/inspect.parts" || { failure 'invalid inspect response'; return 1; }
+	fi
+	# Merge bounded arrays and verify exact membership, including successful empty list.
+	ucode -e 'import { readfile, writefile } from "fs"; let p="/var/run/docker-fw4-bridge/"; let s=readfile(p+"inspect.parts",1048577); if(length(s)>1048576) die("oversize"); let a=[]; for(let line in split(trim(s),"\n")) { if(!length(line)) continue; let part=json(line); if(type(part)!="array") die("not array"); a=[...a,...part]; } let ids=filter(split(trim(readfile(p+"ids.before")),"\n"),s=>length(s)); if(length(a)!=length(ids)) die("incomplete"); for(let id in ids) if(length(filter(a,n=>n.Id==id))!=1) die("identity mismatch"); writefile(p+"networks.json",sprintf("%J",a));' || { failure 'invalid Docker snapshot'; return 1; }
+	docker_query network ls --no-trunc -q > "$RAM/ids.after" 2>/dev/null || { failure 'Docker confirmation failed'; return 1; }
+	cmp -s "$RAM/ids.before" "$RAM/ids.after" || { : > "$RAM/pending"; failure 'Docker snapshot changed'; return 1; }
+	timeout -s KILL 5 ubus call network.interface dump > "$RAM/interfaces.json" || { failure "netifd observation unavailable"; return 1; }
+	ip -j -4 address show > "$RAM/addresses.json" || { failure "kernel observation unavailable"; return 1; }
+	ucode "$CORE" > "$RAM/core.log" 2>&1 || { failure 'policy discovery failed; see check and core.log'; return 1; }
+	ucode "$CORE" generation > "$RAM/config.after" || { failure 'configuration invalid after discovery'; return 1; }
+	cmp -s "$RAM/config.before" "$RAM/config.after" || { : > "$RAM/pending"; failure 'configuration changed'; return 1; }
+	enabled || { withdraw; return 1; }
+	guard_refresh && runtime_coverage || { failure 'protection changed during discovery'; return 1; }
+	snapshot_table inet fw4 "$RAM/fw4.json" && snapshot_table inet docker_bridge_guard "$RAM/bridge.json" && ucode "$KERNEL" dynamic "$RAM/" || { failure 'dynamic objects unavailable or foreign'; return 1; }
+	nft -f "$RAM/transaction.nft" || { failure 'nft transaction failed'; return 1; }
+	mv "$RAM/status.new" "$RAM/status"
+	snapshot_table inet fw4 "$RAM/fw4.json" || { failure 'post-transaction kernel observation failed'; return 1; }
+	ucode "$KERNEL" dynamic-signature "$RAM/" > "$RAM/dynamic.expected"
+	snapshot_table inet docker_bridge_guard "$RAM/bridge.json" && ucode "$KERNEL" bridge-signature "$RAM/" > "$RAM/bridge.expected" || { failure "dynamic barrier observation failed"; return 1; }
+	date +%s > "$RAM/last_success"
+	rm -f "$RAM/withdrawal_failure" "$RAM/networks.json" "$RAM/inspect.parts" "$RAM/part.json"
+}
 case "${1:-status}" in
 check) exec ucode "$CORE" check ;;
 status)
-	[ ! -f "$RAM/status" ] || cat "$RAM/status"
-	for f in last_failure last_failure_time last_success gate_state; do
-		[ ! -f "$RAM/$f" ] || { printf '%s: ' "$f"; cat "$RAM/$f"; }
-	done
-	nft list chain inet docker_site_guard forward_guard >/dev/null 2>&1 && echo 'static_table=present' || echo 'static_table=absent'
-	pidof crond >/dev/null && echo 'cron=running' || echo 'cron=unavailable'
+	dir=$(mktemp -d "$RAM/status.XXXXXX")
+	trap 'rm -rf "$dir"' EXIT
+ : > "$dir/errors"
+ for spec in 'docker_site_guard guard' 'fw4 fw4' 'docker_bridge_guard bridge'; do
+  set -- $spec
+  if ! snapshot_table inet "$1" "$dir/$2.json"; then echo "$2" >> "$dir/errors"; printf '%s\n' '{"nftables":[]}' > "$dir/$2.json"; fi
+ done
+ if ! ip -j -4 address show > "$dir/addresses.json"; then echo devices >> "$dir/errors"; echo '[]' > "$dir/addresses.json"; fi
+	pidof crond >/dev/null && echo 1 > "$dir/cron.running" || echo 0 > "$dir/cron.running"
+	/etc/init.d/cron enabled && echo 1 > "$dir/cron.enabled" || echo 0 > "$dir/cron.enabled"
+	ucode "$KERNEL" status "$dir/"
 	;;
-wake)
-	enabled || exit 0
+wake|firewall-wake)
+	if [ "$1" = wake ]; then enabled || exit 0; else [ "$(get site.enabled)" = 1 ] || enabled || exit 0; fi
 	: > "$RAM/pending"
 	[ "${2:-}" != --retry ] || : > "$RAM/retry"
-	# Parent drops all inherited lock descriptors; worker opens its own fd.
 	( exec 1000>&-; exec 9>&-; exec 8>&-; "$SELF" worker </dev/null >/dev/null 2>&1 ) &
 	;;
 sync)
-	enabled || { withdraw; exit 0; }
 	: > "$RAM/pending"
 	exec "$SELF" worker --wait
 	;;
 worker)
 	exec 9>"$RAM/lock"
-	if [ "${2:-}" = --wait ]; then flock -w 90 9; else flock -n 9 || exit 0; fi
-	result=0
-	retries=1
+	if [ "${2:-}" = --wait ]; then flock -w 90 9; : > "$RAM/pending"; else flock -n 9 || exit 0; fi
+	[ -d "$RAM" ] && [ -r "$CORE" ] && [ -x "$SELF" ] || exit 0
+	trap 'rm -f "$RAM/networks.json" "$RAM/inspect.parts" "$RAM/part.json"' EXIT
+	result=0; retries=1
 	[ ! -f "$RAM/retry" ] || retries=3
 	rm -f "$RAM/retry"
-	# Bounded drain. A final pending marker is also covered by minute correction.
 	for round in 1 2 3; do
 		[ -f "$RAM/pending" ] || break
 		rm -f "$RAM/pending"
 		sleep 1
-		if "$SELF" reconcile 9>&-; then result=0; else withdraw; [ -s "$RAM/last_failure" ] || failure 'reconcile failed; authorization withdrawn'; result=1; [ "$round" = 3 ] || : > "$RAM/pending"; fi
+		if ! ucode "$CORE" check > "$RAM/check.log" 2>&1; then failure "configuration invalid; see check.log"; result=1; break; fi
+		if enabled; then
+			if reconcile; then result=0; else result=1; [ "$round" = 3 ] || : > "$RAM/pending"; fi
+		else
+			if guard_refresh && withdraw; then result=0; else failure 'static protection refresh failed while stopped or disabled'; result=1; fi
+		fi
 		[ "$round" -ge "$retries" ] || : > "$RAM/pending"
 	done
 	flock -u 9
-	if [ -f "$RAM/pending" ]; then
-		"$SELF" wake 9>&-
-	fi
+	[ ! -f "$RAM/pending" ] || "$SELF" firewall-wake 9>&-
 	exit "$result"
 	;;
-reconcile)
-	enabled || { withdraw; exit 0; }
-	trap 'rm -f "$RAM/networks.json" "$RAM/inspect.parts" "$RAM/part.json"' EXIT
-	ucode "$CORE" generation > "$RAM/config.before" || { failure 'configuration invalid before discovery'; exit 1; }
-	cmp -s "$RAM/config.before" "$RAM/running_config" || { failure "configuration generation changed; reload required"; exit 1; }
-	ucode "$CORE" check > "$RAM/check.log" 2>&1 || { failure 'configuration invalid; see check command'; exit 1; }
-	if [ "$(get site.enabled)" = 1 ]; then
-		guard_owned && nft -f "$RAM/guard.nft" && nft list chain inet docker_site_guard forward_guard >/dev/null 2>&1 || { failure 'static guard missing'; exit 1; }
-	fi
-	# Fixed local endpoint, empty private CLI config and bounded output/elapsed time.
-	mkdir -p "$RAM/docker-config"
-	docker_query() (
-		ulimit -f 2048
-		exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$RAM/docker-config" timeout -s KILL 8 docker --config "$RAM/docker-config" --host unix:///var/run/docker.sock "$@"
-	)
-	docker_query network ls --no-trunc -q > "$RAM/ids.before" 2>/dev/null || { failure 'Docker list failed'; exit 1; }
-	[ "$(wc -l < "$RAM/ids.before")" -le 128 ] || { failure 'network limit exceeded'; exit 1; }
-	: > "$RAM/inspect.parts"
-	count=0
-	batch=''
-	while IFS= read -r id; do
-		case "$id" in ''|*[!0-9a-f]*) failure 'invalid network ID'; exit 1;; esac
-		[ "${#id}" = 64 ] || { failure 'truncated network ID'; exit 1; }
-		batch="$batch $id"; count=$((count + 1))
-		if [ "$count" = 16 ]; then
-			# IDs were validated as hex; intentional splitting supplies separate argv.
-			docker_query network inspect $batch > "$RAM/part.json" 2>/dev/null || { failure 'incomplete Docker snapshot'; exit 1; }
-			ucode -e 'import {readfile} from "fs"; let s=readfile("/var/run/docker-fw4-bridge/part.json",1048577); if(length(s)>1048576) die("oversize"); let a=json(s); if(type(a)!="array") die("not array"); printf("%J\n",a);' >> "$RAM/inspect.parts" || { failure 'invalid inspect response'; exit 1; }
-			batch=''; count=0
-		fi
-	done < "$RAM/ids.before"
-	if [ -n "$batch" ]; then
-		docker_query network inspect $batch > "$RAM/part.json" 2>/dev/null || { failure 'incomplete Docker snapshot'; exit 1; }
-		ucode -e 'import {readfile} from "fs"; let s=readfile("/var/run/docker-fw4-bridge/part.json",1048577); if(length(s)>1048576) die("oversize"); let a=json(s); if(type(a)!="array") die("not array"); printf("%J\n",a);' >> "$RAM/inspect.parts" || { failure 'invalid inspect response'; exit 1; }
-	fi
-	# Merge bounded arrays and verify exact membership, including successful empty list.
-	ucode -e 'import { readfile, writefile } from "fs"; let p="/var/run/docker-fw4-bridge/"; let s=readfile(p+"inspect.parts",1048577); if(length(s)>1048576) die("oversize"); let a=[]; for(let line in split(trim(s),"\n")) { if(!length(line)) continue; let part=json(line); if(type(part)!="array") die("not array"); a=[...a,...part]; } let ids=filter(split(trim(readfile(p+"ids.before")),"\n"),s=>length(s)); if(length(a)!=length(ids)) die("incomplete"); for(let id in ids) if(length(filter(a,n=>n.Id==id))!=1) die("identity mismatch"); writefile(p+"networks.json",sprintf("%J",a));' || { failure 'invalid Docker snapshot'; exit 1; }
-	docker_query network ls --no-trunc -q > "$RAM/ids.after" 2>/dev/null || { failure 'Docker confirmation failed'; exit 1; }
-	cmp -s "$RAM/ids.before" "$RAM/ids.after" || { : > "$RAM/pending"; failure 'Docker snapshot changed'; exit 1; }
-	timeout -s KILL 5 ubus call network.interface dump > "$RAM/interfaces.json" || { failure "netifd observation unavailable"; exit 1; }
-	ip -j -4 address show > "$RAM/addresses.json" || { failure "kernel observation unavailable"; exit 1; }
-	ucode "$CORE" > "$RAM/core.log" 2>&1 || { failure 'policy discovery failed; see check and core.log'; exit 1; }
-	ucode "$CORE" generation > "$RAM/config.after" || { failure 'configuration invalid after discovery'; exit 1; }
-	cmp -s "$RAM/config.before" "$RAM/config.after" || { : > "$RAM/pending"; failure 'configuration changed'; exit 1; }
-	enabled || { withdraw; exit 1; }
-	nft -f "$RAM/transaction.nft" || { failure 'nft transaction failed'; exit 1; }
-	mv "$RAM/status.new" "$RAM/status"
-	date +%s > "$RAM/last_success"
-	# Do not retain full API responses, even network-only responses.
-	rm -f "$RAM"/networks.json "$RAM"/inspect.parts "$RAM"/part.json
-	;;
 start|boot|reload)
-	exec 8>"$RAM/config.lock"; flock -w 90 8
-	ucode "$CORE" render || { [ "$1" != boot ] || printf '%s\n' config-invalid > "$RAM/gate_state"; failure 'invalid configuration; previous static protection retained'; exit 1; }
-	if [ "$(get site.enabled)" = 1 ]; then
-		guard_owned && nft -c -f "$RAM/guard.nft.new" && nft -f "$RAM/guard.nft.new" || { [ "$1" != boot ] || printf '%s\n' static-protection-failed > "$RAM/gate_state"; failure 'static guard load failed'; exit 1; }
-	fi
-	# Disabling dynamics keeps the last local guard; removing it is an explicit operation.
-	for f in guard definitions forward input allow; do
-		if [ "$f" = guard ] && [ "$(get site.enabled)" != 1 ] && [ -s "$RAM/guard.nft" ]; then continue; fi
-		mv "$RAM/$f.nft.new" "$RAM/$f.nft"
+	lock
+	ensure_include
+	rm -f "$RAM/uninstall-safe"
+	ucode "$CORE" generation > "$RAM/render.before" || { failure "configuration invalid before rendering"; [ "$1" != boot ] || echo config-invalid > "$RAM/gate_state"; exit 1; }
+	ucode "$CORE" render || { [ "$1" != boot ] || echo config-invalid > "$RAM/gate_state"; failure 'invalid configuration; previous static protection retained'; exit 1; }
+	ucode "$CORE" generation > "$RAM/render.after" && cmp -s "$RAM/render.before" "$RAM/render.after" || { failure "configuration changed during rendering"; exit 1; }
+	# Migration removes only legacy owned paths. fw4 never executes a guard transaction.
+	for entry in definitions forward input allow guard; do
+		path=$(uci -q get "firewall.dfb_$entry.path" || true)
+		[ "$path" != "$RAM/$entry.nft" ] || uci -q delete "firewall.dfb_$entry"
 	done
+	uci changes firewall | grep -q '^firewall.dfb_' && uci commit firewall || true
+ ready=1
+ if [ "$1" != boot ]; then runtime_coverage || ready=0; fi
+ if [ "$(get site.enabled)" = 1 ]; then
+  ucode "$CORE" own-config > "$RAM/guard.config.new"
+  ucode "$CORE" generation > "$RAM/render.after" && cmp -s "$RAM/render.before" "$RAM/render.after" || { failure 'configuration changed while staging guard'; exit 1; }
+  mv "$RAM/guard.nft.new" "$RAM/guard.nft"
+  mv "$RAM/guard.config.new" "$RAM/guard.config"
+  if [ "$ready" = 1 ]; then
+   load_guard "$RAM/guard.nft" || { [ "$1" != boot ] || echo static-protection-failed > "$RAM/gate_state"; failure 'static guard load failed or foreign object'; exit 1; }
+   ucode "$CORE" generation > "$RAM/render.after" && cmp -s "$RAM/render.before" "$RAM/render.after" || { failure 'configuration changed during static loading'; exit 1; }
+   snapshot_table inet docker_site_guard "$RAM/guard.json"
+   ucode "$KERNEL" guard-signature "$RAM/" > "$RAM/guard.expected"
+   cp "$RAM/guard.config" "$RAM/guard.actual_config"
+  fi
+ fi
+	bootstrap_barrier || { failure "previous dynamic boundary could not be preserved before reload"; exit 1; }
 	rm -f "$RAM/stopped"
-	ucode "$CORE" generation > "$RAM/running_config"
+	ucode "$CORE" generation > "$RAM/render.after" && cmp -s "$RAM/render.before" "$RAM/render.after" || { failure "configuration changed before activation"; exit 1; }
+	cp "$RAM/render.before" "$RAM/running_config"
 	if enabled; then
-		cron_remove
-		printf '%s\n' '* * * * * /usr/libexec/docker-fw4-bridge wake # docker-fw4-bridge' >> /etc/crontabs/root
+		cron_install
 		/etc/init.d/cron enabled || { failure 'cron disabled'; exit 1; }
-		if [ "$1" != boot ]; then
-		/etc/init.d/cron restart
-		fw4 reload || { failure 'fw4 reload failed'; exit 1; }
-		fi
-		"$SELF" wake 8>&-
-	else withdraw; cron_remove; fi
-	if [ "${1}" = boot ] && [ "$(get main.startup_gate)" = 1 ]; then
+		if [ "$1" != boot ]; then /etc/init.d/cron restart; fw4 reload || { failure 'fw4 reload failed'; exit 1; }; runtime_coverage || ready=0; fi
+		if [ "$ready" != 1 ]; then failure 'WAN coverage incomplete; previous static guard retained; recovery remains scheduled'; exit 1; fi
+		"$SELF" wake 9>&-
+	else withdraw; cron_remove; [ "$ready" = 1 ] || { failure "static guard coverage incomplete; previous guard retained"; exit 1; }; fi
+	if [ "$1" = boot ] && [ "$(get main.startup_gate)" = 1 ]; then
 		/etc/init.d/dockerd enabled && { failure 'strict mode requires dockerd independent autostart disabled'; exit 1; }
-		nft list chain inet docker_site_guard forward_guard >/dev/null || exit 1
-		( exec 8>&-; exec 9>&-; exec 1000>&-; "$SELF" gate </dev/null >"$RAM/gate.log" 2>&1 ) &
+		( exec 9>&-; exec 8>&-; exec 1000>&-; "$SELF" gate </dev/null >"$RAM/gate.log" 2>&1 ) &
 	fi
 	;;
 gate)
 	exec 8>"$RAM/gate.lock"; flock -n 8 || exit 0
 	for attempt in $(seq 1 90); do
 		[ "$(get main.startup_gate)" = 1 ] || exit 0
-		ucode "$CORE" check >/dev/null || { failure 'startup gate configuration invalid'; exit 1; }
+		ucode "$CORE" check >/dev/null || { lock; failure 'startup gate configuration invalid'; exit 1; }
 		ready=1
-		for dev in $(ucode "$CORE" gate-devices); do
-			ip -4 address show dev "$dev" 2>/dev/null | grep -q 'inet ' || ready=0
-		done
+		for dev in $(ucode "$CORE" gate-devices); do ip -4 address show dev "$dev" 2>/dev/null | grep -q 'inet ' || ready=0; done
 		if [ "$ready" = 1 ]; then
-			guard_owned && nft -c -f "$RAM/guard.nft" && nft -f "$RAM/guard.nft" || { failure 'startup gate static protection failed'; exit 1; }
-			fw4 reload || { failure 'startup gate fw4 reload failed'; exit 1; }
-			/etc/init.d/dockerd running || /etc/init.d/dockerd start
-			printf '%s\n' 'docker-start-requested' > "$RAM/gate_state"
-			"$SELF" wake 8>&-
-			exit 0
+			"$SELF" gate-open 8>&-
+			exit $?
 		fi
-		printf '%s\n' 'waiting-for-network' > "$RAM/gate_state"
-		sleep 1
+		echo waiting-for-network > "$RAM/gate_state"; sleep 1
 	done
-	failure 'startup gate network readiness timed out'
-	printf '%s\n' 'failed' > "$RAM/gate_state"
-	exit 1
+	lock; failure 'startup gate network readiness timed out'; echo failed > "$RAM/gate_state"; exit 1
+	;;
+gate-open)
+	lock
+	[ "$(get main.startup_gate)" = 1 ] || exit 1
+	ucode "$CORE" generation > "$RAM/config.after" && cmp -s "$RAM/config.after" "$RAM/running_config" && guard_refresh && runtime_coverage || { failure 'startup gate protection or configuration invalid'; exit 1; }
+	fw4 reload || { failure 'startup gate fw4 reload failed'; exit 1; }
+	/etc/init.d/dockerd running || /etc/init.d/dockerd start
+	echo docker-start-requested > "$RAM/gate_state"
+	"$SELF" wake 9>&-
 	;;
 disable|stop)
 	: > "$RAM/stopped"
-	exec 9>"$RAM/lock"; flock -w 90 9
-	withdraw
+	lock
+	if [ "$1" = disable ]; then rm -f "$RAM/uninstall-safe"; uci set docker-fw4-bridge.main.enabled=0; uci commit docker-fw4-bridge; fi
 	cron_remove
-	# stop is temporary; disable persists and keeps static guard enabled.
-	if [ "$1" = disable ]; then uci set docker-fw4-bridge.main.enabled=0; uci commit docker-fw4-bridge; fi
+	withdraw || { failure 'active withdrawal failed'; exit 1; }
 	;;
 prepare-uninstall)
-	[ "${2:-}" = --isolated-or-equivalent-protection ] || { echo "isolate publishing or install equivalent protection first" >&2; exit 1; }
-	"$SELF" stop
-	"$SELF" remove-guard --isolated-or-equivalent-protection
-	for entry in definitions forward input allow guard wake; do
-		path=$(uci -q get "firewall.dfb_$entry.path" || true)
-		case "$path" in "$RAM/$entry.nft"|/usr/share/docker-fw4-bridge/firewall.include) uci -q delete "firewall.dfb_$entry";; esac
-	done
-	uci commit firewall
-	: > "$RAM/uninstall-safe"
+	[ "${2:-}" = --isolated-or-equivalent-protection ] || { echo 'isolate publishing or install equivalent protection first' >&2; exit 1; }
+	: > "$RAM/stopped"; lock; rm -f "$RAM/uninstall-safe"
+	ucode "$CORE" generation > "$RAM/uninstall.before" || exit 1
+	withdraw && cleanup_dynamic && remove_guard || { failure 'uninstall cleanup incomplete; owned includes retained for recovery'; exit 1; }
+	cron_remove; remove_includes
+	ucode "$CORE" generation > "$RAM/uninstall-current" && cmp -s "$RAM/uninstall.before" "$RAM/uninstall-current" || { echo "configuration changed during uninstall preparation" >&2; exit 1; }
+	cp "$RAM/uninstall.before" "$RAM/uninstall-safe"
 	;;
 remove-guard)
-	[ "${2:-}" = --isolated-or-equivalent-protection ] || { echo 'isolate published services or install equivalent protection first' >&2; exit 1; }
-	withdraw
-	guard_owned || { echo "static table belongs to another component" >&2; exit 1; }
-	nft list table inet docker_site_guard >/dev/null 2>&1 && nft delete table inet docker_site_guard || true
-	: > "$RAM/guard.nft"
+	[ "${2:-}" = --isolated-or-equivalent-protection ] || { echo 'isolate publishing or install equivalent protection first' >&2; exit 1; }
+	: > "$RAM/stopped"; lock; rm -f "$RAM/uninstall-safe"
+	withdraw && remove_guard
 	;;
-*) echo 'usage: docker-fw4-bridge check|status|sync|wake|start|reload|disable|stop|remove-guard' >&2; exit 2 ;;
+uninstall-check)
+	lock
+	if [ -f "$RAM/uninstall-safe" ]; then
+		ucode "$CORE" generation > "$RAM/uninstall-current" || exit 1
+		cmp -s "$RAM/uninstall-safe" "$RAM/uninstall-current" || { echo 'Uninstall preparation is stale; repeat prepare-uninstall.' >&2; exit 1; }
+	else
+		snapshot_table inet docker_site_guard "$RAM/guard.json" || exit 1
+		if ucode -e 'import {readfile} from "fs"; exit(length(json(readfile("/var/run/docker-fw4-bridge/guard.json")).nftables)?0:1);'; then
+			echo 'Keep protection in place: run prepare-uninstall after isolating publishing or installing equivalent protection.' >&2; exit 1
+		fi
+		[ "$(get main.enabled)" != 1 ] || { echo 'Prepare uninstall before removing enabled authorization.' >&2; exit 1; }
+	fi
+ snapshot_table inet docker_site_guard "$RAM/guard.json" || exit 1
+ ucode -e 'import {readfile} from "fs"; let n=json(readfile("/var/run/docker-fw4-bridge/guard.json")).nftables; if(length(filter(n,o=>o.table && o.table.comment!="docker-fw4-bridge")) || length(filter(n,o=>o.chain && index(["forward_guard","input_guard"],o.chain.name)>=0))) die("Static protection changed after preparation; repeat prepare-uninstall.\n");'
+ [ "$(get main.enabled)" != 1 ] || [ -f "$RAM/stopped" ] || { echo 'Preparation no longer stopped authorization.' >&2; exit 1; }
+	cleanup_dynamic || { echo 'Dynamic cleanup failed; package must remain installed.' >&2; exit 1; }
+	cron_remove; remove_includes
+	;;
+upgrade)
+	: > "$RAM/stopped"; lock; rm -f "$RAM/uninstall-safe"; withdraw; cron_remove
+	;;
+*) echo 'usage: docker-fw4-bridge check|status|sync|wake|start|reload|disable|stop|prepare-uninstall|remove-guard' >&2; exit 2 ;;
 esac

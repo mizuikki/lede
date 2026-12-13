@@ -15,9 +15,8 @@ def test(work):
         (work/'results/upnp.json').write_text(json.dumps(results,indent=2))
     # The isolated WAN uses RFC 5737 addresses; this daemon otherwise refuses all mappings.
     guest('uci set upnpd.config.ext_allow_private_ipv4=1; uci set upnpd.config.enabled=1; uci set upnpd.config.external_iface=wan; uci set upnpd.config.internal_iface=lan; uci commit upnpd; /etc/init.d/miniupnpd restart')
-    folder=work/'transfer/legal'
-    folder.mkdir(exist_ok=True);(folder/'index.html').write_text('DFW_PUBLIC_CONTROL')
-    request(work,{'action':'peer','role':'server','background':True,'argv':['python3','-m','http.server','18082','--bind','192.0.2.80','--directory',str(folder)]})
+    from services import http_control
+    http_control(work,'server','192.0.2.80',18082,directory='legal')
     template='''import urllib.request,urllib.error,xml.etree.ElementTree as ET
 root=ET.fromstring(urllib.request.urlopen('http://192.0.2.1:5000/rootDesc.xml',timeout=3).read())
 ns={'u':'urn:schemas-upnp-org:device-1-0'}

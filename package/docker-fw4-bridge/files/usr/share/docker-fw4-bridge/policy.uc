@@ -4,6 +4,23 @@ export function device(s) {
 	return type(s) == 'string' && length(s) <= 15 && match(s, /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/) && s != 'lo';
 }
 export function array(v) { return v == null ? [] : type(v) == 'array' ? v : [v]; }
+// nft represents untimed iface_index elements as scalar IDs or device names.
+export function interface_values(values) {
+	if (type(values) != 'array') fail('invalid previous interface elements');
+	return map(values, entry => {
+		let value = type(entry) == 'object' ? entry.elem?.val || entry.val : entry;
+		if ((type(value) == 'string' && device(value)) || (type(value) == 'int' && value > 0 && value <= 2147483647)) return value;
+		fail('invalid previous managed interface');
+	});
+}
+export function lease_elements(values) {
+	return map(values, entry => {
+		let e = type(entry) == 'object' && type(entry.elem) == 'object' ? entry.elem : entry;
+		// Dumped elements are live; JSON expires=0 is the remaining fraction of a second.
+		return { value: type(e) == 'object' ? e.val || e : e,
+			expires_seconds: type(e) == 'object' ? e.expires : null };
+	});
+}
 export function cidr(s) {
 	if (type(s) != 'string') return null;
 	let m = match(s, /^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/);
@@ -58,11 +75,32 @@ export const blocked = ['0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8',
 	'169.254.0.0/16','172.16.0.0/12','192.0.0.0/24','192.0.2.0/24',
 	'192.88.99.0/24','192.168.0.0/16','198.18.0.0/15','198.51.100.0/24',
 	'203.0.113.0/24','224.0.0.0/4','240.0.0.0/4'];
+export function modes(c) {
+	let g = c.main || {}, s = c.site || {}, on = s.enabled == '1';
+	let local = { forward: on && s.forward_guard != '0', host: on && s.host_guard == '1', ipv6: on && s.ipv6_guard == '1' };
+	let external = { forward: g.external_guard == '1', host: g.external_host_guard == '1', ipv6: g.external_ipv6_guard == '1' };
+	let result = {};
+	for (let k in ['forward','host','ipv6']) result[k] = local[k] ? 'local' : external[k] ? 'external-unverified' : 'disabled';
+	return { local, external, result };
+}
+// Syntax is checked before devices exist. Runtime coverage is a separate check.
+export function coverage(c, devices) {
+	let m = modes(c), sources = array(c.site.source_device), internet = array(c.main.internet_device);
+	let missing = [], uncovered = [], local = m.local.forward || m.local.host || m.local.ipv6;
+	for (let d in [...internet, ...(local ? sources : [])]) if (!devices[d] && index(missing,d)<0) push(missing,d);
+	if (local) for (let d in internet) {
+		let mapping = filter(c.coverage || [], v => v.internet_device == d);
+		let incoming = length(mapping) ? array(mapping[0].source_device) : [d];
+		if (!length(incoming) || length(filter(incoming, s => index(sources,s)<0 || !devices[s]))) push(uncovered,d);
+	}
+	return { valid: !length(missing) && !length(uncovered), missing_devices: missing, uncovered_exits: uncovered,
+		mode: local ? 'local-device-coverage' : 'external-unverified' };
+}
 export function validate(c) {
 	let g = c.main || {}, guard = c.site || {};
 	for (let k in ['enabled','auto_internet','startup_gate','external_guard','external_host_guard','external_ipv6_guard'])
 		if (!(g[k] == null || g[k] == '0' || g[k] == '1')) fail('invalid boolean: ' + k);
-	for (let k in ['enabled','host_guard','ipv6_guard']) if (!(guard[k] == null || guard[k] == '0' || guard[k] == '1')) fail('invalid guard boolean');
+	for (let k in ['enabled','forward_guard','host_guard','ipv6_guard']) if (!(guard[k] == null || guard[k] == '0' || guard[k] == '1')) fail('invalid guard boolean');
 	for (let k in ['host_tcp_port','host_udp_port']) for (let p in array(guard[k])) if (!port(p)) fail('invalid host port');
 	let ttl = int(g.permission_ttl || '180');
 	if (ttl < 120 || ttl > 600 || sprintf('%d', ttl) != (g.permission_ttl || '180')) fail('TTL must be 120..600 seconds');
@@ -72,14 +110,21 @@ export function validate(c) {
 	for (let d in array(guard.source_device)) if (!device(d)) fail('invalid WAN device');
 	for (let n in array(g.protected_net)) if (!cidr(n)) fail('invalid protected prefix');
 	if (g.enabled == '1' && !length(array(g.internet_device))) fail('internet_device required');
-	if (g.enabled == '1' && guard.enabled != '1' && g.external_guard != '1') fail('static or explicit external guard required');
-	if (g.enabled == '1' && guard.host_guard != '1' && g.external_host_guard != '1') fail('local host guard or explicit external host guard required');
-	if (g.enabled == '1' && guard.ipv6_guard != '1' && g.external_ipv6_guard != '1') fail('IPv6 guard or explicit external IPv6 guard required');
-	if (g.external_host_guard == '1' && guard.host_guard == '1') fail('mutually exclusive host guard modes');
-	if (g.external_ipv6_guard == '1' && guard.ipv6_guard == '1') fail('mutually exclusive IPv6 guard modes');
-	if (g.external_guard == '1' && guard.enabled == '1') fail('mutually exclusive guard modes');
+	let protection = modes({ main:g, site:guard });
+	for (let k in ['forward','host','ipv6']) {
+		if (protection.local[k] && protection.external[k]) fail('mutually exclusive ' + k + ' guard modes');
+		if (g.enabled == '1' && protection.result[k] == 'disabled') fail(k + ' guard required: enable local site protection or explicitly declare external protection');
+	}
 	if (guard.enabled == '1' && !length(array(guard.source_device))) fail('static WAN device required');
-	if (g.startup_gate == '1' && guard.enabled != '1') fail('startup gate requires local static guard');
+	if (g.startup_gate == '1' && length(filter(['forward','host','ipv6'],k=>!protection.local[k]))) fail('startup gate requires all three local guards');
+	let mappings = [], seen = {};
+	for (let v in c.coverage || []) {
+		if (!device(v.internet_device) || index(array(g.internet_device),v.internet_device)<0 || seen[v.internet_device]) fail('invalid or duplicate coverage exit');
+		seen[v.internet_device] = true;
+		if (!length(array(v.source_device))) fail('coverage sources required');
+		for (let d in array(v.source_device)) if (!device(d) || index(array(guard.source_device),d)<0) fail('coverage source must be a declared site source');
+		push(mappings,v);
+	}
 	let targets = [], targets6 = [];
 	for (let t in c.targets || []) {
 		if (!device(t.device)) fail('invalid ingress target device');
@@ -100,33 +145,36 @@ export function validate(c) {
 	for (let n in c.networks || [])
 		if (!match(n.name || '', /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/) || index(['internet','unmanaged'], n.policy) < 0)
 			fail('invalid network policy');
-	return { main: g, site: guard, targets, raw_targets: c.targets || [], ttl, networks: c.networks || [] };
+	return { main: g, site: guard, targets, raw_targets: c.targets || [], ttl, networks: c.networks || [], coverage:mappings, protection };
 }
 export function guard_rules(c) {
-	let s = 'table inet docker_site_guard { comment "docker-fw4-bridge"; }\nflush table inet docker_site_guard\ntable inet docker_site_guard {\ncomment "docker-fw4-bridge"\nchain forward_guard { type filter hook forward priority -5; policy accept;\n';
-	for (let d in array(c.site.source_device)) {
-		s += sprintf('meta nfproto ipv4 iifname "%s" ct state established,related ct direction reply accept\n', d);
-		for (let t in c.targets) s += sprintf('meta nfproto ipv4 iifname "%s" oifname "%s" ip daddr %s accept\n', d, t.device, t.net.text);
-		s += sprintf('meta nfproto ipv4 iifname "%s" counter drop\n', d);
+	// The single writer checks ownership before executing this transaction.
+	// Only our chains are flushed; unrelated chains/sets in an owned table survive.
+	let m = modes(c), s = 'add table inet docker_site_guard { comment "docker-fw4-bridge"; }\n';
+	for (let chain in ['forward_guard','input_guard']) s += 'add chain inet docker_site_guard ' + chain + ' { comment "docker-fw4-bridge"; type filter hook ' + (chain=='forward_guard'?'forward':'input') + ' priority -5; policy accept; }\nflush chain inet docker_site_guard ' + chain + '\n';
+	let forward_rules = '';
+	if (m.local.forward) for (let d in array(c.site.source_device)) {
+		forward_rules += sprintf('meta nfproto ipv4 iifname "%s" ct state established,related ct direction reply accept\n', d);
+		for (let t in c.targets) forward_rules += sprintf('meta nfproto ipv4 iifname "%s" oifname "%s" ip daddr %s accept\n', d, t.device, t.net.text);
+		forward_rules += sprintf('meta nfproto ipv4 iifname "%s" counter drop\n', d);
 	}
-	if (c.site.ipv6_guard == '1') for (let d in array(c.site.source_device)) {
-		s += sprintf('meta nfproto ipv6 iifname "%s" ct state established,related ct direction reply accept\n', d);
-		for (let t in c.raw_targets || []) for (let n in array(t.subnet6)) s += sprintf('meta nfproto ipv6 iifname "%s" oifname "%s" ip6 daddr %s accept\n', d, t.device, n);
-		s += sprintf('meta nfproto ipv6 iifname "%s" counter drop\n', d);
+	if (m.local.ipv6) for (let d in array(c.site.source_device)) {
+		forward_rules += sprintf('meta nfproto ipv6 iifname "%s" ct state established,related ct direction reply accept\n', d);
+		for (let t in c.raw_targets || []) for (let n in array(t.subnet6)) forward_rules += sprintf('meta nfproto ipv6 iifname "%s" oifname "%s" ip6 daddr %s accept\n', d, t.device, n);
+		forward_rules += sprintf('meta nfproto ipv6 iifname "%s" counter drop\n', d);
 	}
-	s += '}\n';
-	if (c.site.host_guard == '1') {
-		s += 'chain input_guard { type filter hook input priority -5; policy accept;\n';
+	let input_rules = '';
+	if (m.local.host) {
 		for (let d in array(c.site.source_device)) {
-			s += sprintf('iifname "%s" ct state established,related ct direction reply accept\n', d);
+			input_rules += sprintf('iifname "%s" ct state established,related ct direction reply accept\n', d);
 			// Required IPv6 neighbour discovery; this does not authorize listening ports.
-			s += sprintf('iifname "%s" meta l4proto ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept\n', d);
-			for (let proto in ['tcp','udp']) for (let p in array(c.site['host_' + proto + '_port'])) s += sprintf('iifname "%s" %s dport %s accept\n', d, proto, p);
-			s += sprintf('iifname "%s" counter drop\n', d);
+			input_rules += sprintf('iifname "%s" meta l4proto ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept\n', d);
+			for (let proto in ['tcp','udp']) for (let p in array(c.site['host_' + proto + '_port'])) input_rules += sprintf('iifname "%s" %s dport %s accept\n', d, proto, p);
+			input_rules += sprintf('iifname "%s" counter drop\n', d);
 		}
-		s += '}\n';
 	}
-	return s + '}\n';
+	for (let pair in [['forward_guard',forward_rules],['input_guard',input_rules]]) for (let rule in filter(split(pair[1],'\n'),r=>length(r))) s += 'add rule inet docker_site_guard ' + pair[0] + ' ' + rule + ' comment "docker-fw4-bridge"\n';
+	return s;
 }
 export function definitions(c) {
 	return sprintf('set dfb_sources { comment "docker-fw4-bridge"; type iface_index . ipv4_addr; flags interval,timeout; timeout %ds; }\nset dfb_interfaces { comment "docker-fw4-bridge"; type iface_index; }\nset dfb_protected { comment "docker-fw4-bridge"; type ipv4_addr; flags interval; auto-merge; elements = { %s }; }\n', c.ttl, join(', ', [...blocked, ...array(c.main.protected_net), ...map(c.targets, t => t.net.text)]));

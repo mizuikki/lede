@@ -81,21 +81,73 @@ host path is refused. Port lists use single numeric ports 1–65535. These are s
 policies: enabling them without a complete inventory can interrupt existing
 services.
 
-`external_guard=1` substitutes an administrator's explicit external protection
-claim for the local guard. It is mutually exclusive with `site.enabled=1`; status
-reports it as `external-unverified`. It cannot enable the strict startup gate.
+`external_guard=1` substitutes an administrator's explicit external IPv4 FORWARD
+protection claim for the effective local FORWARD guard. Status reports it as
+`external-unverified`; the package does not verify an upstream firewall. It
+cannot supply one of the three local boundaries required by the strict gate.
 `external_host_guard=1` and `external_ipv6_guard=1` explicitly assert equivalent
 external INPUT/IPv6 protection if those local guards are disabled. Local and
-external modes are mutually exclusive. Dynamic activation requires all three
-boundaries to have a local guard or an explicit external assertion. External
+external modes are mutually exclusive for each effective boundary. A local
+boundary requires `site.enabled=1` and its sub-switch. `forward_guard` defaults to
+1 with the site switch enabled; set it to 0 to use external IPv4 FORWARD protection
+with local INPUT and IPv6. Residual sub-switches with `site.enabled=0` do not provide
+protection. Dynamic activation requires all three boundaries to have a local guard
+or an explicit external assertion. External
 assertions remain unverified in status. TTL is restricted to 120–600 seconds, minute correction is currently exactly 60
 seconds. Configure actual upstream management prefixes in `protected_net`.
 
-Activate configuration with `/etc/init.d/docker-fw4-bridge reload`. One fw4 reload
-installs static definitions; ordinary network events update sets without reloading
-fw4. The package adds only its named firewall includes and one marked root cron
-line. The tree's BusyBox crond reads `/etc/crontabs/root`, rather than `/etc/cron.d`.
-User cron lines are preserved. Disabled/unavailable cron is a degraded condition.
+`check` validates configuration syntax and protection declarations before devices
+exist. `reload` applies the configuration and checks runtime coverage before
+allowing renewal. A failed coverage check stages the new guard and retains the
+previous kernel guard; correction applies the staged policy only after coverage
+becomes valid. By default each declared internet exit must also be a live
+site source device. A typo, a missing/down device or incomplete multi-WAN coverage
+withdraws all dynamic grants. A failed coverage check keeps minute correction
+scheduled; device arrival/recovery can resume grants with the same configuration.
+
+Device lists need not be equal. For PPPoE and tunnels, normally guard the IP
+ingress device after decapsulation as well as the physical host ingress; a physical
+underlay alone does not cover forwarded inner IP traffic. For an asymmetric site, explicitly
+map each differently named exit to its actual protected ingress devices:
+
+```uci
+config coverage 'asymmetric'
+ option internet_device 'wan-exit'
+ list source_device 'wan-entry'
+```
+
+The exit must be listed in `main.internet_device`, and every mapped source must
+be listed in `site.source_device` and be present/up. Unmapped exits use symmetric
+coverage. This is an administrator's topology declaration, not automatic proof of
+routing symmetry or protection of arbitrary decapsulation paths. List every real
+untrusted ingress, including tunnel devices where applicable. All-external mode
+still checks exit availability and reports coverage as unverified. Strict boot
+also waits for the declared devices to obtain IPv4 addresses; late devices do not
+permanently disable runtime correction.
+
+Activate with `/etc/init.d/docker-fw4-bridge reload`. The package installs one
+owned, fw4-compatible script include and one marked root cron line. The include
+only schedules a short worker; it never executes a rendered nft transaction or
+waits for the writer lock. Static WAN protection has one owner and stays in
+`inet docker_site_guard` across ordinary fw4 reload/restart. A separate
+`inet docker_bridge_guard` retains the finite source, destination and INPUT
+restrictions while native fw4 rules are being rebuilt. The same atomic transaction
+renews both its sets and the native fw4 sets. Positive internet allowance is
+inserted after native rules and before fw4's final rejection. No raw nft include
+defines or mutates package sets inside fw4. Before clearing native rules on an
+old-package migration, reload withdraws prior grants and initializes an empty
+finite barrier from the old owned interface set. It never renews those old leases;
+this preserves already managed INPUT/LAN restrictions until fresh discovery.
+Absent objects use exclusive creation so a newly appearing same-named object
+causes an atomic failure. An independent dynamic restriction
+is necessary because an asynchronous post-reload worker alone would leave a gap
+when a site has a broad native allow.
+
+Normal events make no UCI writes or full fw4 calls. Explicit configuration reload
+performs one native reload; newly missing owned script registration can be restored
+by this operation. Existing conflicting/disabled include declarations are rejected.
+The tree's BusyBox crond reads `/etc/crontabs/root`. User cron lines are preserved.
+Disabled/unavailable cron is reported as degradation; finite leases still expire.
 
 ## Fixed management bridges
 
@@ -142,10 +194,22 @@ nft list set inet fw4 dfb_sources
 nft list chain inet docker_site_guard forward_guard
 ```
 
-RAM state is under `/var/run/docker-fw4-bridge`. Status includes accepted bridge
-indices/prefixes, exclusion reasons, lease expiry, offload status, last success,
-last failure and cron/guard availability. Full network responses are temporary;
-container environments, credentials and remote contexts are never queried.
+RAM state is under `/var/run/docker-fw4-bridge`. `status` returns one JSON object
+and performs bounded, read-only kernel/configuration observations. It neither
+renews a lease nor recreates a table. It distinguishes:
+
+- `persistent_configuration`, current UCI configuration and pending changes;
+- temporary `stopped`, and current `disabled`, `active`, `idle`, `expired` or `degraded` state;
+- actual leases in each table and their intersection, with kernel expiry in seconds (0 denotes the remaining fraction of a second);
+- `kernel_authorization_present` from `authorization_valid` under current configuration/protection;
+- actual owned static rules, configuration agreement, missing devices and uncovered exits;
+- minute correction, current offload, the last successful snapshot and the latest failure.
+
+Historical `accepted` networks and `valid_until` appear only inside
+`last_success_snapshot`; they are not a claim of current permission. A failed
+withdrawal can leave finite actual leases even after disable, and status shows
+that distinction. Full network responses are temporary; container environments,
+credentials and remote contexts are never queried.
 Unknown or conflicting identity, IPv6 networks, internal networks, special gateway
 modes, disabled masquerading and explicit/ambiguous UCI zones are excluded.
 Device prefix wildcards and negation follow the native zone match. Unsupported
@@ -154,9 +218,9 @@ bridges are also excluded.
 
 The dynamic fw4 restrictions reject original-direction inbound traffic to
 automatically managed bridges. A service needing LAN publishing uses an explicit
-native zone, which excludes it from automatic internet management. Rejections run at
-chain-prepend before established acceptance,
-global user allows and DNAT acceptance. Positive public authorization runs at
+native zone, which excludes it from automatic internet management. Rejections run in the independent dynamic hook before fw4, and also at the
+head of native INPUT/FORWARD before established acceptance, global user allows
+and DNAT acceptance. Positive public authorization runs at
 chain-append before fw4's final default rejection, preserving native site denies. Source authorization combines ifindex and
 IPv4 prefix with timeout. A separate interface set rejects spoofed sources and
 IPv6 on admitted bridges. Same-bridge traffic may bypass routed hooks and is a
@@ -164,7 +228,15 @@ Docker/site responsibility. API failure stops renewal and attempts withdrawal;
 transaction failure leaves only the previous finite leases. This does not flush
 conntrack. Offloaded old sessions may continue after TTL; status reports offload.
 The real guest confirmed incomplete/blocked API withdrawal and configuration
-generation rejection. Object comments identify owned sets and the independent table; an unowned same-named table blocks replacement and removal. A changed authorization configuration requires `reload`;
+generation rejection. Object comments identify owned tables, chains, rules and sets. Every worker and
+lifecycle update checks ownership; an unowned same-named object is preserved and
+blocks its management. Static updates flush only owned chains, retaining unrelated
+chains/sets/stateful objects in an owned table. Foreign rules in an owned
+chain block its flush/removal; an older package's unmarked rules are accepted
+only under its marked table and legacy unmarked chain for migration. Native rule removal uses owned rule handles. Unknown
+or failed observations never authorize taking over an object. Native fw4 itself
+deletes its whole table on restart; the package cannot preserve unrelated objects
+inside that table against that native operation. A changed authorization configuration requires `reload`;
 the worker never commits a snapshot from a different generation. The local firmware suites measure cold starts, old TCP sessions and failed transaction expiry. Enable both software and hardware offload only with the understanding that an already offloaded flow can bypass later routed-hook decisions.
 
 `fw4 stop` deletes only `inet fw4` and leaves the guard. This tree's **firewall init
@@ -176,7 +248,7 @@ application-level relays still need site application policy. The package current
 cannot claim continuous protection on these paths.
 
 For strict boot, disable independent dockerd autostart first, then explicitly set
-`startup_gate=1`. Boot prepares a validated local guard before firewall/Docker. A bounded one-shot
+`startup_gate=1`. Boot prepares all three validated local guards before firewall/Docker. A bounded one-shot
 gate then waits for the declared devices to acquire IPv4 addresses, reloads fw4
 and calls the unchanged dockerd init script. It has no resident listener and no
 respawn loop. This avoids an early fw4 reload before the boot-time modules and
@@ -186,20 +258,47 @@ because configuration becomes invalid.
 
 ## Stop, upgrade, remove and rollback
 
-`disable` persists `main.enabled=0`, withdraws dynamic authorization and removes
-only the marked cron line. `stop` performs temporary withdrawal. Neither removes
-the independent static guard. Upgrades preserve the conffile and native site
-firewall/Compose configuration.
+`stop` marks a temporary stop, removes the marked cron task and withdraws both
+source lease sets under the writer lock. `disable` also persists `main.enabled=0`.
+Both retain static WAN protection and dynamic restrictions. `remove-guard` requires
+an explicit isolation/equivalent-protection assertion, stops renewal and removes
+only the owned WAN guard chains; dynamic restrictions are still present.
 
-Before uninstalling, isolate published services or install equivalent protection,
-restore the site's previous explicit zones/forwardings and verify their behavior.
-Only then use `prepare-uninstall --isolated-or-equivalent-protection` and uninstall.
-The command withdraws authorization and removes only this package's guard and
-owned include paths. This tree's opkg default prerm stops/disables the package init service even when its custom removal check refuses; static protection remains. Re-enable the package service deliberately if continuing after a refused removal. Removal refuses an active local guard until this preparation
-has been performed. `remove-guard` separately requires the same explicit
-isolation/equivalent-protection assertion. Preserve management bridge reservations
-and restore dockerd autostart deliberately if the startup gate was used. Do not
-remove unrelated tables, zones, bridges or cron tasks. The disposable-guest lifecycle suite exercises conffile-preserving reinstall, refused unprepared removal, prepared uninstall and local rollback.
+A genuine newer-version `opkg upgrade` withdraws dynamics while retaining the WAN
+guard, preserves the conffile and recreates the owned script registration. Package
+0.1.1 migrates only the older package's raw include paths. A same-version
+`--force-reinstall` uses opkg's removal path and can be refused by the guard; it is
+not an equivalent upgrade test. Use a genuine newer package, or safely prepare
+removal before reinstalling in an isolated environment.
+
+Before uninstall, isolate publishers or install equivalent protection and verify
+its real connectivity and refusal controls. Then run:
+
+```sh
+/usr/libexec/docker-fw4-bridge prepare-uninstall --isolated-or-equivalent-protection
+opkg remove docker-fw4-bridge
+```
+
+Preparation removes owned native rule references and unreferenced sets, the
+independent dynamic barrier and owned static guard chains. It never deletes a
+foreign same-named object. Unrelated chains/sets remain when present in an owned
+table; only an empty owned table can be deleted. Cleanup does not depend on a
+successful fw4 reload. A foreign reference or failed nft transaction prevents
+successful preparation and leaves the safety marker absent. Repair the conflict
+or transient failure and repeat; operations are idempotent. Configuration changes
+during/after preparation invalidate it, and reload/activation/upgrade removes the
+marker. `reload` can cancel successful preparation and restore the owned include
+and policy.
+
+The removal script verifies the marker's current configuration and the absence of
+active package protection before allowing removal; it also safely cleans a
+never-enabled installation. The post-removal hook deletes RAM state after opkg's
+init-stop hook. Native zones/forwardings, bridges, service rules and unrelated cron
+tasks are retained. This tree stops/disables the init service even when custom
+removal refuses; deliberately re-enable it when continuing after a refusal.
+Restore dockerd independent autostart deliberately when leaving strict gate mode.
+For rollback, reinstall a supported package, restore the saved site configuration,
+reload, sync, then repeat the same actual positive/negative connectivity controls.
 
 ## Validation
 

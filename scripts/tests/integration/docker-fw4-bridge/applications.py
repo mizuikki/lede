@@ -56,12 +56,15 @@ def test(work,companion):
 }''',name+'-stop.js')
         guest(w,f'test "$(docker inspect -f {{{{.State.Running}}}} {name}-witness-1)" = false')
         record(name+': UI stops actual Compose witness','real target guest Docker stopped state')
-    relay=guest(work,'docker exec dfw-dockge curl -sS --max-time 3 http://10.203.0.2:5001/ | head -c 40; easytier-cli --rpc-portal 127.0.0.1:15901 peer')
+    relay=guest(work,'docker exec dfw-dockge curl -fsS --max-time 3 http://10.203.0.2:5001/ >/tmp/dfw-live-agent.html && grep -qi doctype /tmp/dfw-live-agent.html && head -c 40 /tmp/dfw-live-agent.html && easytier-cli --rpc-portal 127.0.0.1:15901 peer')
     if 'tcp' not in relay: raise AssertionError('real tunnel peer absent: '+relay)
     record('actual TCP EasyTier peer and permitted controller relay path',relay)
     authlog=guest(companion,"docker logs --tail 120 dfw-dockge-agent 2>&1 | grep '10.203.0.1'")
     record('real Agent sees the overlay SNAT source',authlog)
+    from services import container_control
     for container in ('dfw-basic-client','dfw-management-metrics-1'):
+        container_control(work,container)
+        guest(work,f'! docker exec {container} nc -z -w 2 10.203.0.2 5001')
         guest(work,f'! docker exec {container} wget -T 2 -qO- http://10.203.0.2:5001/')
         record(container+': unauthorized actual Agent path rejected','live Agent and working controller positive control')
     b.close()

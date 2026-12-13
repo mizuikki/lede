@@ -1,40 +1,22 @@
 import { readfile, writefile, stat, rename } from 'fs';
-import { cursor } from 'uci';
-import { validate, array, cidr, device, blocked, zone_device_matches, definitions, forward, allow, guard_rules, fail } from './policy.uc';
+import { array, cidr, device, blocked, zone_device_matches, guard_rules, fail } from './policy.uc';
 import { discover } from './discover.uc';
 const ram = '/var/run/docker-fw4-bridge/';
-let u = cursor(), raw = { targets: [], networks: [] };
-u.foreach('docker-fw4-bridge', 'globals', s => { if (s['.name'] != 'main') fail('globals section must be named main'); if (raw.main) fail('duplicate globals'); raw.main = s; });
-u.foreach('docker-fw4-bridge', 'ingress_guard', s => { if (s['.name'] != 'site') fail('guard section must be named site'); if (raw.site) fail('duplicate guard'); raw.site = s; });
-u.foreach('docker-fw4-bridge', 'ingress_target', s => push(raw.targets, s));
-u.foreach('docker-fw4-bridge', 'network', s => push(raw.networks, s));
-let c = validate(raw);
-let required=[];
-if (c.main.enabled=='1') required=[['definitions','table-prepend',null],['forward','chain-prepend','forward'],['input','chain-prepend','input'],['allow','chain-append','forward']];
-if (c.site.enabled=='1') push(required,['guard','ruleset-append',null]);
-for (let item in required) {
-	let name='dfb_'+item[0];
-	if (u.get('firewall',name)!='include' || u.get('firewall',name,'type')!='nftables' || u.get('firewall',name,'path')!=ram+item[0]+'.nft' || u.get('firewall',name,'position')!=item[1] || (item[2] && u.get('firewall',name,'chain')!=item[2]) || u.get('firewall',name,'enabled')=='0') fail('required fw4 include missing, disabled or owned by another path: '+name);
+import { configuration, authority } from './config.uc';
+let conf=configuration(), u=conf.u, raw=conf.raw, c=conf.c;
+if (ARGV[0] == 'generation') { print(sprintf('%J\n',authority(u,raw))); exit(0); }
+if (ARGV[0] == 'own-config') { print(sprintf('%J\n',{site:raw.site,targets:raw.targets})); exit(0); }
+if (c.main.enabled=='1' || c.site.enabled=='1') {
+ if (u.get('firewall','dfb_wake')!='include' || u.get('firewall','dfb_wake','type')!='script' || u.get('firewall','dfb_wake','path')!='/usr/share/docker-fw4-bridge/firewall.include' || u.get('firewall','dfb_wake','fw4_compatible')!='1' || u.get('firewall','dfb_wake','enabled')=='0') fail('required owned fw4 script include missing or disabled');
 }
 
-if (ARGV[0] == 'generation') {
-	let authority = { own: raw, firewall: [], network: [] };
-	u.foreach('firewall', 'zone', s => push(authority.firewall, {name:s.name, device:s.device, network:s.network, subnet:s.subnet}));
-	u.foreach('network', 'interface', s => push(authority.network, {name:s['.name'], device:s.device}));
-	print(sprintf('%J\n', authority)); exit(0);
-}
 if (ARGV[0] == 'gate-devices') { print(join(' ', [...array(c.site.source_device), ...array(c.main.internet_device), ...map(c.targets,t=>t.device)])); exit(0); }
 if (ARGV[0] == 'check') { print('configuration valid\n'); exit(0); }
 if (ARGV[0] == 'render') {
-	if (c.site.enabled == '1') writefile(ram + 'guard.nft.new', guard_rules(c));
-	else writefile(ram + 'guard.nft.new', '');
-	writefile(ram + 'definitions.nft.new', c.main.enabled == '1' ? definitions(c) : '');
-	writefile(ram + 'forward.nft.new', c.main.enabled == '1' ? forward(c) : '');
-	writefile(ram + 'allow.nft.new', c.main.enabled == '1' ? allow(c) : '');
-	writefile(ram + 'input.nft.new', c.main.enabled == '1' ? 'meta iif @dfb_interfaces counter drop\n' : '');
-	exit(0);
+ writefile(ram+'guard.nft.new',c.site.enabled=='1'?guard_rules(c):'');
+ exit(0);
 }
-let state = { time: time(), enabled: c.main.enabled == '1', guard: c.site.enabled == '1' ? 'local' : c.main.external_guard == '1' ? 'external-unverified' : 'disabled', ttl: c.ttl, host_guard: c.site.host_guard == '1' ? 'local' : 'external-unverified', ipv6_guard: c.site.ipv6_guard == '1' ? 'local' : 'external-unverified' };
+let state={time:time(),enabled:c.main.enabled=='1',guard:c.protection.result.forward,host_guard:c.protection.result.host,ipv6_guard:c.protection.result.ipv6,ttl:c.ttl};
 if (c.main.enabled != '1') fail('dynamic authorization disabled');
 u.foreach('firewall', 'defaults', s => {
 	state.offload = s.flow_offloading == '1' || s.flow_offloading_hw == '1';

@@ -42,7 +42,7 @@ $driver test --workdir tmp/dfw-accept --suite all
 $driver down --workdir tmp/dfw-accept
 ```
 
-`all` starts with fresh-image default-off and original failure controls, then
+`all` includes the original 20 phases plus five fix regression phases, and starts with fresh-image default-off and original failure controls, then
 runs native dual-management policy, publishing, transport, UDP/Fullcone, UPnP,
 actual Passwall/Xray, native deny ordering, events, API/transaction/session
 faults, TTL, actual LuCI Save & Apply, event density, three cold boots, failed
@@ -68,8 +68,9 @@ check. Use a new directory or resume the named failing suite after correcting it
 | limits / ipv6 | Bootstrap service; snapshot bounds, context isolation, veth storm, strong kill, legitimate IPv6 forwarding and native deny |
 | luci | Basic service live; generated temporary guest root password, real UI save/apply, shadow restored |
 | coldboot / static-gate-failure | Management and publishing fixtures, independent Docker autostart disabled, `startup_gate=1` |
-| lifecycle | Publishing positive control; actual daemon restart, complete firewall-stop bypass, disable/reinstall/uninstall/rollback |
-| performance | Prepared debug guest with GNU time, strace and `CONFIG_KERNEL_PROC_PAGE_MONITOR=y`; 1/10/30, three samples each |
+| config-matrix / coverage / ownership / state / readiness | Protection combinations and render races; live/missing/mapped WAN devices; foreign table/set preservation across all entry points; actual leases and current status; delayed/failed/conflicting services |
+| lifecycle | Publishing positive control; actual daemon restart, complete firewall-stop bypass, disable, genuine local-feed upgrade, kernel cleanup, native replacement policy and uninstall/rollback |
+| performance | Prepared debug guest with `time -v` (BusyBox or GNU), strace and `CONFIG_KERNEL_PROC_PAGE_MONITOR=y`; 1/10/30, three samples each |
 | application-setup / applications | Companion guest and cached Dockge image; actual two-VM application phase below |
 
 Run mutable suites sequentially within each lab. The full firewall-stop test
@@ -93,7 +94,7 @@ Additional controls:
 ```sh
 $driver guest --workdir tmp/dfw-accept 'docker version'
 $driver peer --workdir tmp/dfw-accept --role admin -- python3 -c 'print("isolated peer")'
-$driver transfer --workdir tmp/dfw-accept --target /tmp/package.ipk bin/packages/x86_64/base/docker-fw4-bridge_0.1.0-1_all.ipk
+$driver transfer --workdir tmp/dfw-accept --target /tmp/package.ipk bin/packages/x86_64/base/docker-fw4-bridge_0.1.1-1_all.ipk
 $driver console --workdir tmp/dfw-accept
 ```
 
@@ -152,3 +153,19 @@ Close only the named sessions created for these labs before shutting down both.
 
 All results are local. No disk, log, screenshot, credential, image tar or private
 acceptance report belongs in Git; only the driver, fixtures and documentation do.
+
+The readiness helper verifies the actual HTTP/protocol marker against an owned live
+process handle. It has a deadline, distinguishes reuse/port collision/early exit,
+and stops newly launched failed services. Negative container controls explicitly
+check running state and available tools. The upgrade fixture changes only the
+built test IPK version metadata and uses an isolated local opkg feed; it tests the
+real `PKG_UPGRADE` path without contacting a remote firmware feed. No test image
+or account is published.
+
+The separate `migration` suite requires a prepared original 0.1.0 image/overlay
+and the final new IPK. It probes a managed bridge's live LAN target during a
+genuine old-to-new upgrade with a broad native site allow, and verifies public
+egress afterward. It is distinct from the fresh-image `all` result. Reuse an
+isolated original-image lab prepared by the original bootstrap fixture; never
+run it on production. The full current-image lifecycle also tests upgrade, stale
+preparation, reactivation, failed cleanup and foreign set references.

@@ -1,2 +1,3 @@
 #!/bin/sh
-/usr/libexec/docker-fw4-bridge wake
+# No nft mutations or lock waits in the native fw4 lock context.
+/usr/libexec/docker-fw4-bridge firewall-wake

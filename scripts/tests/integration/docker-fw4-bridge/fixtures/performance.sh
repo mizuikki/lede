@@ -26,6 +26,7 @@ done
 uci commit docker-fw4-bridge
 /usr/libexec/docker-fw4-bridge start >/dev/null 2>&1
 /usr/libexec/docker-fw4-bridge sync >/dev/null 2>&1
+ucode -e 'import {readfile} from "fs"; if(length(json(readfile("/var/run/docker-fw4-bridge/status")).accepted)!=int(ARGV[0])) die("authorized bridge count mismatch");' "$n"
 /etc/init.d/cron stop
 mv /usr/bin/docker /usr/bin/docker.dfw-real
 cat >/usr/bin/docker <<'WRAP'
@@ -80,3 +81,6 @@ cmp /tmp/dfw-firewall-before /tmp/dfw-firewall-after
 test ! -s /tmp/dfw-fw4-starts
 printf 'NO_FW4_RELOADS n=%s\n' "$n"
 printf 'NO_UCI_WRITES n=%s\n' "$n"
+flock -w 30 /var/run/docker-fw4-bridge/lock true
+! ps w | awk '/\/usr\/libexec\/docker-fw4-bridge (worker|gate)( |$)/ && !/awk/ {found=1} END {exit !found}' || exit 1
+printf 'NO_RESIDENT_WORKER n=%s\n' "$n"

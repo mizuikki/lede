@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=docker-fw4-bridge
-PKG_VERSION:=0.1.0
+PKG_VERSION:=0.1.1
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-only
 
@@ -21,15 +21,27 @@ endef
 
 define Package/docker-fw4-bridge/prerm
 #!/bin/sh
-if [ -z "$${IPKG_INSTROOT}" ] && [ "$${PKG_UPGRADE}" != 1 ]; then
-  if nft list table inet docker_site_guard >/dev/null 2>&1 && [ ! -f /var/run/docker-fw4-bridge/uninstall-safe ]; then
-    echo 'Keep protection in place: run prepare-uninstall after isolating publishing or installing equivalent protection.' >&2
-    exit 1
+if [ -z "$${IPKG_INSTROOT}" ]; then
+  if [ "$${PKG_UPGRADE}" = 1 ]; then
+    /usr/libexec/docker-fw4-bridge upgrade || exit 1
+  else
+    /usr/libexec/docker-fw4-bridge uninstall-check || exit 1
   fi
 fi
 endef
 
 define Build/Compile
+endef
+
+define Package/docker-fw4-bridge/postrm
+#!/bin/sh
+if [ -z "$${IPKG_INSTROOT}" ] && [ "$${PKG_UPGRADE}" != 1 ]; then
+  if [ -d /var/run/docker-fw4-bridge ]; then
+    exec 9>/var/run/docker-fw4-bridge/lock
+    flock -w 90 9 || exit 1
+    rm -rf /var/run/docker-fw4-bridge
+  fi
+fi
 endef
 
 define Package/docker-fw4-bridge/install

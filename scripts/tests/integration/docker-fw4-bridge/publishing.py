@@ -60,10 +60,8 @@ def test(work):
     record('host network WAN INPUT refused',probe('outside','198.51.100.2',18091,False))
     record('host network IPv6 INPUT refused',probe('outside','2001:db8:2::2',18091,False))
     # Native DNAT for a declared non-Docker target; the guard still leaves fw4 in charge.
-    public=work/'transfer/legal'
-    public.mkdir(exist_ok=True)
-    (public/'index.html').write_text('DFW_PUBLIC_CONTROL')
-    request(work,{'action':'peer','role':'server','background':True,'argv':['python3','-m','http.server','18082','--bind','192.0.2.80','--directory',str(public)]})
+    from services import http_control
+    http_control(work,'server','192.0.2.80',18082,directory='legal')
     control=probe('admin','192.0.2.80',18082,True,marker='DFW_PUBLIC_CONTROL')
     guest('uci set firewall.dfw_legal=redirect; uci set firewall.dfw_legal.src=wan; uci set firewall.dfw_legal.src_dport=18092; uci set firewall.dfw_legal.dest=lan; uci set firewall.dfw_legal.dest_ip=192.0.2.80; uci set firewall.dfw_legal.dest_port=18082; uci set firewall.dfw_legal.proto=tcp; uci set firewall.dfw_legal.target=DNAT; uci commit firewall; /usr/libexec/docker-fw4-bridge reload')
     record('legal non-Docker WAN DNAT remains reachable',probe('outside','198.51.100.2',18092,True,marker='DFW_PUBLIC_CONTROL'))

@@ -118,7 +118,7 @@ while True:
         output, rc = self.q.before, int(self.q.match.group(1))
         return {'output': output, 'rc': rc}
 
-    def peer(self, role, argv, background=False, privilege=None):
+    def peer(self, role, argv, background=False, privilege=None, ready=None):
         pid, inode = self.peers[role]
         assert subprocess.check_output(['sudo', '-n', 'readlink', f'/proc/{pid}/ns/net'], text=True).strip() == inode, 'peer namespace changed'
         caps = []
@@ -137,12 +137,19 @@ while True:
         if background:
             key = (role, tuple(argv), privilege)
             if key in self.background and self.background[key].poll() is None:
-                return {'pid': self.background[key].pid}
+                return {'pid': self.background[key].pid, 'reused': True}
+            if ready:
+                host, port, udp = ready['host'], int(ready['port']), ready.get('udp', False)
+                preflight = 'import socket; s=socket.socket(socket.AF_INET6 if ":" in '+repr(host)+' else socket.AF_INET,'+('socket.SOCK_DGRAM' if udp else 'socket.SOCK_STREAM')+'); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('+repr(host)+','+str(port)+')); s.close()'
+                check = subprocess.run(cmd[:-len(argv)]+['python3','-c',preflight],capture_output=True,text=True,timeout=10)
+                if check.returncode:
+                    kind='port conflict' if 'Address already in use' in check.stderr else 'bind preflight failed'
+                    raise RuntimeError('service '+kind+' before launch: '+check.stdout+check.stderr)
             log = (self.work / f'logs/{role}-service.log').open('a')
             p = subprocess.Popen(cmd, stdout=log, stderr=log)
             self.processes.append((p, log))
             self.background[key] = p
-            return {'pid': p.pid}
+            return {'pid': p.pid, 'reused': False}
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         return {'rc': p.returncode, 'output': p.stdout + p.stderr}
 
@@ -151,7 +158,25 @@ while True:
         if action == 'guest':
             return self.guest(message['command'], message.get('timeout', 120))
         if action == 'peer':
-            return self.peer(message['role'], message['argv'], message.get('background', False), message.get('privilege'))
+            return self.peer(message['role'], message['argv'], message.get('background', False), message.get('privilege'), message.get('ready'))
+        if action == 'service-status':
+            for p, log in self.processes:
+                if p.pid == message['pid']:
+                    rc = p.poll()
+                    return {'running': rc is None, 'rc': rc, 'log': Path(log.name).read_text()[-2000:] if rc is not None else ''}
+            raise RuntimeError('service handle does not belong to this live controller')
+        if action == 'service-stop':
+            for p, _ in self.processes:
+                if p.pid == message['pid']:
+                    if p.poll() is None:
+                        p.terminate()
+                        try:
+                            p.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            p.kill()
+                            p.wait(timeout=5)
+                    return {'stopped': True}
+            raise RuntimeError('service handle does not belong to this live controller')
         if action == 'transfer':
             # Host file data are served from an isolated LAN client, never the host LAN.
             source = Path(message['source']).resolve()
@@ -186,8 +211,16 @@ while True:
 def serve(work):
     controller = Controller(work)
     try:
+        ready=work/'transfer/.ready.txt'
+        ready.write_text('DFW_TRANSFER_READY')
         controller.peer('admin', ['python3', '-m', 'http.server', '18080', '--bind', '192.0.2.91',
-                                  '--directory', str(work / 'transfer')], True)
+                                  '--directory', str(work / 'transfer')], True, ready={'host':'192.0.2.91','port':18080})
+        deadline=time.monotonic()+10
+        while True:
+            r=controller.peer('admin',['python3','-c','import urllib.request; print(urllib.request.urlopen("http://192.0.2.91:18080/.ready.txt",timeout=.5).read().decode())'])
+            if not r['rc'] and 'DFW_TRANSFER_READY' in r['output']: break
+            if time.monotonic()>deadline: raise RuntimeError('transfer server readiness failed: '+r['output'])
+            time.sleep(.05)
         with socket.socket(socket.AF_UNIX) as s:
             path = work / 'control.sock'
             path.unlink(missing_ok=True)
@@ -342,6 +375,15 @@ def main():
         if a.suite == 'ipv6':
             from ipv6 import test
             test(work)
+        elif a.suite=='offload':
+            from offload import test
+            print(test(work))
+        elif a.suite=='migration':
+            from migration import test
+            test(work)
+        elif a.suite in ('config-matrix','coverage','ownership','state','readiness'):
+            from importlib import import_module
+            import_module(a.suite.replace('-','_')).test(work)
         elif a.suite == 'limits':
             from limits import test
             test(work)

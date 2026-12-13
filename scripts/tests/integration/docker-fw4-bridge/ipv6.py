@@ -15,8 +15,8 @@ def test(work):
         subprocess.run(['sudo','-n','nsenter','-t',pid,'-n','ip','-6','route',*args],check=True)
     route('outside','replace','2001:db8:1::/64','via','2001:db8:2::2')
     route('server','replace','2001:db8:2::/64','via','2001:db8:1::1')
-    public=work/'transfer/ipv6';public.mkdir(exist_ok=True);(public/'index.html').write_text('DFW_IPV6_SERVER')
-    request(work,{'action':'peer','role':'server','background':True,'argv':['python3','-m','http.server','18098','--bind','2001:db8:1::80','--directory',str(public)]})
+    from services import http_control
+    http_control(work,'server','2001:db8:1::80',18098,directory='ipv6',marker='DFW_IPV6_SERVER')
     def probe(role,allowed):
         r=request(work,{'action':'peer','role':role,'argv':['python3','-c','import urllib.request; print(urllib.request.urlopen("http://[2001:db8:1::80]:18098/",timeout=3).read().decode())']})
         if allowed and (r['rc'] or 'DFW_IPV6_SERVER' not in r['output']): raise AssertionError(r['output'])

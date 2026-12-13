@@ -13,6 +13,8 @@ def test(work):
     def record(name,evidence):
         results.append({'name':name,'result':'PASS','evidence':evidence})
         (work/'results/advanced.json').write_text(json.dumps(results,indent=2))
+    from services import container_control
+    container_control(work,'dfw-basic-client')
     guest('/etc/init.d/cron stop; /usr/libexec/docker-fw4-bridge sync')
     try:
         # An empty successful Docker snapshot withdraws all candidates; it is not an API failure.
@@ -26,8 +28,8 @@ exec /usr/bin/docker.dfw-real "$@"
 WRAP
 chmod +x /usr/bin/docker
 /usr/libexec/docker-fw4-bridge sync
-! nft list set inet fw4 dfb_sources | grep -q 'elements ='
-! /usr/bin/docker.dfw-real exec dfw-basic-client wget -T 2 -qO- http://1.1.1.1:18081/
+! nft list set inet fw4 dfb_sources | grep -q 'elements =' || exit 1
+! /usr/bin/docker.dfw-real exec dfw-basic-client wget -T 2 -qO- http://1.1.1.1:18081/ || exit 1
 ''')['output']
         record('successful empty snapshot withdraws authorization',out)
         # Same-named unowned independent table cannot be flushed or removed by the package.
@@ -43,7 +45,10 @@ nft list chain inet docker_site_guard unrelated >/dev/null
         record('ownership collision retains unrelated table and rejects reload/removal',out)
         out=guest('nft delete table inet docker_site_guard; /usr/libexec/docker-fw4-bridge sync; nft list chain inet docker_site_guard forward_guard >/dev/null')['output']
         record('full snapshot sync recreates a deliberately deleted owned static table',out)
-        request(work,{'action':'peer','role':'upstream','background':True,'argv':['python3',str(HERE/'fixtures/services.py'),'stream','--port','18095']})
+        from services import protocol
+        protocol(work,'stream',18095)
+        from offload import test as native_offload
+        record('native old stream versus a new routed-hook drop; software offload enabled',native_offload(work))
         for offload in (0,1):
             guest(f'uci set firewall.@defaults[0].flow_offloading_hw=0; uci set firewall.@defaults[0].flow_offloading={offload}; uci commit firewall; fw4 reload; /usr/libexec/docker-fw4-bridge sync')
             guest('docker exec dfw-basic-client sh -c "killall nc >/dev/null 2>&1 || true"')
@@ -80,7 +85,8 @@ for n in $(seq 1 130); do
  if ! /usr/sbin/nft.dfw-real list set inet fw4 dfb_sources | grep -q 'expires'; then printf 'EXPIRED_SECONDS=%s\\n' "$n"; break; fi
  sleep 1
 done
-! docker exec dfw-basic-client wget -T 2 -qO- http://1.1.1.1:18081/
+! docker exec dfw-basic-client wget -T 2 -qO- http://1.1.1.1:18081/ || exit 1
+wget -T 3 -qO- http://1.1.1.1:18081/ | grep -q DFW_PUBLIC_CONTROL
 /usr/sbin/nft.dfw-real list chain inet docker_site_guard forward_guard >/dev/null
 '''
         begin=time.monotonic();out=guest(script)['output']

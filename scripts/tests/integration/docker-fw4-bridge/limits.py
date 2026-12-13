@@ -11,10 +11,23 @@ def test(work):
     def record(name,evidence):
         results.append({'name':name,'result':'PASS','evidence':evidence})
         (work/'results/limits.json').write_text(json.dumps(results,indent=2))
+    from services import container_control
+    container_control(work,'dfw-basic-client')
     guest('/etc/init.d/cron stop; /usr/libexec/docker-fw4-bridge sync')
     try:
         record('misnamed global authority is rejected by config check',guest('uci rename docker-fw4-bridge.main=incorrect; if /usr/libexec/docker-fw4-bridge check; then uci rename docker-fw4-bridge.incorrect=main; exit 1; fi; uci rename docker-fw4-bridge.incorrect=main'))
         record('Docker context, config and remote endpoint environment cannot change the fixed local query',guest('DOCKER_CONTEXT=nonexistent DOCKER_HOST=unix:///tmp/nonexistent.sock DOCKER_CONFIG=/tmp/nonexistent /usr/libexec/docker-fw4-bridge sync && nft list set inet fw4 dfb_sources | grep -q 172.30.40.0/24'))
+        record('Docker CLI children do not inherit controller/writer locks',guest('''set -eu
+mv /usr/bin/docker /usr/bin/docker.dfw-real
+trap 'mv /usr/bin/docker.dfw-real /usr/bin/docker' EXIT
+cat >/usr/bin/docker <<'WRAP'
+#!/bin/sh
+for fd in 8 9 1000; do test ! -e "/proc/$$/fd/$fd" || exit 44; done
+exec /usr/bin/docker.dfw-real "$@"
+WRAP
+chmod +x /usr/bin/docker
+/usr/libexec/docker-fw4-bridge sync
+'''))
         guest('docker network create --subnet 172.30.54.0/24 --label "untrusted=] [" dfw-label-test >/dev/null; /usr/libexec/docker-fw4-bridge sync; nft list set inet fw4 dfb_sources | grep -q 172.30.54.0/24')
         record('bracket strings in untrusted Docker labels do not corrupt array merging','actual API label and successful finite subnet authorization')
         guest('docker network rm dfw-label-test >/dev/null; /usr/libexec/docker-fw4-bridge sync')
@@ -30,7 +43,7 @@ exec /usr/bin/docker.dfw-real "$@"
 WRAP
 chmod +x /usr/bin/docker
 if /usr/libexec/docker-fw4-bridge sync; then exit 1; fi
-! nft list set inet fw4 dfb_sources | grep -q 'elements ='
+! nft list set inet fw4 dfb_sources | grep -q 'elements =' || exit 1
 nft list chain inet docker_site_guard forward_guard >/dev/null
 cat /var/run/docker-fw4-bridge/last_failure
 '''.replace('SELECTOR',selector).replace('INJECT',inject)

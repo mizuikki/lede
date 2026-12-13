@@ -25,16 +25,9 @@ def test(work):
                         '-out',str(tls/'cert.pem'),'-days','2','-subj','/CN=1.1.1.1','-addext','subjectAltName=IP:1.1.1.1'],
                        check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         (tls/'key.pem').chmod(0o600)
+    from services import protocol
     for mode,port in (('http',18096),('tls',18443),('dns',53),('udp',18094),('stream',18095)):
-        argv=['python3',str(HERE/'fixtures/services.py'),mode,'--port',str(port)]
-        if mode=='tls': argv+=['--cert',str(tls/'cert.pem'),'--key',str(tls/'key.pem')]
-        request(work,{'action':'peer','role':'upstream','argv':argv,'background':True,'privilege':'bind' if mode=='dns' else None})
-    deadline=time.monotonic()+5
-    while True:
-        r=peer('upstream',['python3','-c','import urllib.request; print(urllib.request.urlopen("http://1.1.1.1:18096/",timeout=1).read().decode())'],False)
-        if r['rc']==0 and 'DFW_PROTOCOL' in r['output']: break
-        if time.monotonic()>deadline: raise AssertionError(r['output'])
-        time.sleep(.1)
+        protocol(work,mode,port,cert=tls/'cert.pem',key=tls/'key.pem')
     guest('docker start dfw-basic-client >/dev/null; /usr/libexec/docker-fw4-bridge sync')
     out=guest('docker exec dfw-basic-client wget -T 3 -qO- http://1.1.1.1:18096/')['output']
     if '"source": "198.51.100.2"' not in out: raise AssertionError('HTTP source NAT missing: '+out)

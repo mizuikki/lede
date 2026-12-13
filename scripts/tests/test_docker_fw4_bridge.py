@@ -46,6 +46,72 @@ class DockerBridgePolicyTests(unittest.TestCase):
         err = self.run_ucode('p.validate({main:{enabled:"1", internet_device:["eth1"]}});', False)
         self.assertIn('guard required', err)
 
+    def test_protection_configuration_matrix(self):
+        base={'main':{'enabled':'1','internet_device':['eth1']},
+              'site':{'enabled':'1','host_guard':'1','ipv6_guard':'1','source_device':['eth1']}}
+        cases=[({},True),
+               ({'site':{'enabled':'0'},'main':{'external_guard':'1'}},False),
+               ({'site':{'enabled':'0'},'main':{'external_guard':'1','external_host_guard':'1','external_ipv6_guard':'1'}},True),
+               ({'site':{'forward_guard':'0'},'main':{'external_guard':'1'}},True),
+               ({'site':{'host_guard':'0','ipv6_guard':'0'},'main':{'external_host_guard':'1','external_ipv6_guard':'1'}},True),
+               ({'site':{'forward_guard':'0'}},False),
+               ({'site':{'host_guard':'0'}},False),
+               ({'site':{'ipv6_guard':'0'}},False),
+               ({'main':{'external_guard':'1'}},False),
+               ({'main':{'external_host_guard':'1'}},False),
+               ({'main':{'external_ipv6_guard':'1'}},False),
+               ({'site':{'forward_guard':'0'},'main':{'external_guard':'1','startup_gate':'1'}},False)]
+        for change,valid in cases:
+            c=json.loads(json.dumps(base))
+            for section,values in change.items(): c[section].update(values)
+            with self.subTest(change=change):
+                out=self.run_ucode('let c=p.validate('+json.dumps(c)+');print(sprintf("%J",c.protection.result));',valid)
+                if valid and c['site']['enabled']=='0':
+                    self.assertEqual(set(json.loads(out).values()),{'external-unverified'})
+
+    def test_runtime_coverage_and_explicit_asymmetry(self):
+        c={'main':{'enabled':'1','internet_device':['eth1']},
+           'site':{'enabled':'1','host_guard':'1','ipv6_guard':'1','source_device':['wan9']}}
+        out=self.run_ucode('let c=p.validate('+json.dumps(c)+');print(sprintf("%J",p.coverage(c,{eth1:true})));')
+        r=json.loads(out)
+        self.assertFalse(r['valid'])
+        self.assertEqual(r['missing_devices'],['wan9'])
+        self.assertEqual(r['uncovered_exits'],['eth1'])
+        c['site']['source_device']=['eth1']
+        c['main']['internet_device']=['eth1','pppoe-wan']
+        c['coverage']=[{'internet_device':'pppoe-wan','source_device':['eth1']}]
+        code='let c=p.validate('+json.dumps(c)+');'
+        self.assertTrue(json.loads(self.run_ucode(code+'print(sprintf("%J",p.coverage(c,{eth1:true,"pppoe-wan":true})));'))['valid'])
+        self.assertFalse(json.loads(self.run_ucode(code+'print(sprintf("%J",p.coverage(c,{eth1:true})));'))['valid'])
+        c['coverage'][0]['source_device']=['unknown']
+        self.run_ucode('p.validate('+json.dumps(c)+');',False)
+
+    def test_static_transaction_only_flushes_owned_chains(self):
+        out=self.run_ucode('let c=p.validate({site:{enabled:"1",forward_guard:"0",host_guard:"1",ipv6_guard:"1",source_device:["eth1"]}});print(p.guard_rules(c));')
+        self.assertNotIn('flush table',out)
+        self.assertNotIn('delete table',out)
+        self.assertIn('flush chain inet docker_site_guard forward_guard',out)
+        self.assertNotIn('meta nfproto ipv4',out)
+        self.assertIn('meta nfproto ipv6',out)
+        self.assertIn('add rule inet docker_site_guard input_guard',out)
+
+    def test_actual_nft_interface_element_shapes(self):
+        out=self.run_ucode('print(sprintf("%J",p.interface_values([8,"br-test",{elem:{val:12}},{val:"br-other"}])));')
+        self.assertEqual(json.loads(out),[8,'br-test',12,'br-other'])
+        for value in (0,-1,2147483648,'lo','not/device',{'elem':{'val':{}}}):
+            with self.subTest(value=value):
+                self.run_ucode('p.interface_values(['+json.dumps(value)+']);',False)
+
+    def test_zero_json_expiry_is_a_live_subsecond_element(self):
+        out=self.run_ucode('print(sprintf("%J",p.lease_elements([{elem:{val:{concat:[8,"172.30.40.0/24"]},expires:0}}])));')
+        self.assertEqual(json.loads(out),[{'value':{'concat':[8,'172.30.40.0/24']},'expires_seconds':0}])
+
+    def test_all_shipped_ucode_entrypoints_compile(self):
+        for name in ('kernel.uc','reconcile.uc'):
+            with self.subTest(name=name):
+                r=subprocess.run(interpreter()+['-c','-o','/dev/null',str(MODULES/name)],capture_output=True,text=True)
+                self.assertEqual(r.returncode,0,r.stderr)
+
     def test_config_validation(self):
         for c in ({'main': {'permission_ttl': '60'}}, {'main': {'reserved_device': ['br-+']}},
                   {'main': {'protected_net': ['192.168.1.9/24']}},
