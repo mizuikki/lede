@@ -181,14 +181,29 @@ class EasyTierPatchTests(unittest.TestCase):
         self.assertIn("ET_RPC_PORTAL_WHITELIST=", init_text)
         self.assertIn("ET_NETWORK_SECRET=", init_text)
         self.assertIn("extra_arg_touches_rpc", init_text)
+        self.assertIn("PROC_START_TICKS=", init_text)
+        self.assertIn(r'mv -f \"\$STATE_TMP\" ${CORE_STATE_FILE}', init_text)
+        self.assertIn(r'CUR_OWNER=\$(cat ${CORE_PID_FILE}', init_text)
+
+        makefile_text = (app_root / "Makefile").read_text()
+        self.assertIn("PKG_RELEASE:=3", makefile_text)
 
         ctrl_text = controller.read_text()
         self.assertIn('FIRMWARE_CLI_BIN = "/usr/bin/easytier-cli"', ctrl_text)
         self.assertNotIn('gsub("easytier%-core$", "easytier-cli")', ctrl_text)
         self.assertIn("firmware_managed = true", ctrl_text)
         self.assertNotIn("e.config_file", ctrl_text)
+        self.assertIn("inspect_managed_core()", ctrl_text)
+        self.assertIn("check_loopback_tcp_listen_owner(", ctrl_text)
+        self.assertIn('"/proc/net/tcp"', ctrl_text)
+        self.assertIn("same_running_instance(", ctrl_text)
+        self.assertIn("evaluate_desired_and_pending(", ctrl_text)
+        self.assertIn("acquire_part_lock(", ctrl_text)
+        self.assertIn('local argv = { "-p", runtime_rpc }', ctrl_text)
+        self.assertIn('"Runtime RPC Portal: "', ctrl_text)
 
         cbi_text = cbi.read_text()
+        self.assertIn('require "luci.controller.easytier"', cbi_text)
         self.assertIn('nixio.open_flags("wronly", "creat", "excl")', cbi_text)
         self.assertIn("nixio.fs.rename(tmp_path, file)", cbi_text)
         self.assertIn('log.default = "error"', cbi_text)
@@ -196,6 +211,11 @@ class EasyTierPatchTests(unittest.TestCase):
         cli_text = cli_view.read_text()
         self.assertNotIn("indexOf('<svg')", cli_text)
         self.assertNotIn("loadContributors();", cli_text)
+        self.assertIn("et_conninfo_pending_banner", cli_text)
+        self.assertIn("lastConnInstanceId", cli_text)
+
+        status_text = (app_root / "luasrc/view/easytier/easytier_status.htm").read_text()
+        self.assertIn("et_status_pending_banner", status_text)
 
         for scan_root in (app_root / "luasrc", app_root / "root"):
             for path in scan_root.rglob("*"):

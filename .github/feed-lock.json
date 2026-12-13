@@ -83,7 +83,7 @@
     "easytier_official_patch": {
       "feed": "easytier_official",
       "path": "patches/easytier_official/100-fail-closed.patch",
-      "sha256": "c0b143f03fb722f20e98976673a584ce7b84949a1bce4ff8954f217ad9824f4a"
+      "sha256": "e09f4749a6d10d134e39ee7f19bf92e0fbdb58fb253a1b4d6bd8b6bac6b6503e"
     }
   },
   "go_packages": {
