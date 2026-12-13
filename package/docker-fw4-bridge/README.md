@@ -149,6 +149,65 @@ by this operation. Existing conflicting/disabled include declarations are reject
 The tree's BusyBox crond reads `/etc/crontabs/root`. User cron lines are preserved.
 Disabled/unavailable cron is reported as degradation; finite leases still expire.
 
+## Upgrade ownership and UCI persistence
+
+Version 0.1.2 supports genuine upgrades from 0.1.0 and 0.1.1, including an
+unrebooted 0.1.0 → 0.1.1 → 0.1.2 installation. The live post-install hook runs
+`/usr/libexec/docker-fw4-bridge migrate`. Normal start, boot, reload, sync and
+cleanup require actual ownership comments on both static chains and their rules.
+They never infer ownership from an unmarked chain or a remembered RAM flag.
+
+Explicit migration accepts an unmarked chain only when its base-chain structure
+and complete ordered rule expressions match the current site policy, ignoring
+anonymous counter values. Named-counter references retain their identity and
+cannot be accepted as old anonymous statistics. It accepts old unmarked rules and the mixed marked rules produced
+by 0.1.1, and rejects any unknown extra rule or foreign comment. Verified old
+chains are flushed, deleted and recreated with comments in the same atomic nft
+transaction. The table and all other chains, sets and stateful objects remain.
+Marked chains are retained, so repeated migration does not replace their handles.
+Both actual chain comments are checked after the transaction. The independent
+finite barrier is established before removing old raw fw4 includes.
+
+If the old rule bodies no longer match the current configuration, or a foreign
+rule prevents migration, the installed code retains the old WAN protection and
+refuses new authorization. Resolve the exact conflicting object or restore the
+matching site configuration, then run `migrate`, `opkg configure docker-fw4-bridge`
+if needed, and `sync`. A reboot is unnecessary. Do not delete the whole table to
+repair a conflict. Ownership comments and identical policy expressions cannot
+identify a malicious privileged writer impersonating this package.
+
+The package no longer ships a uci-defaults script: this tree's generic post-install
+handler would otherwise execute a global `uci commit`. Offline image installation
+uses the native init hook; first boot creates the owned include through the same
+management path. The live hook only migrates and enables this package's service.
+
+Include creation/removal and persistent disable use isolated libuci changes.
+An unchanged configuration needs no persistent write. If a required write meets
+shared pending changes, the operation refuses with a diagnostic; the administrator
+must explicitly save or revert those changes. Pending include conflicts also
+refuse. The package never commits or clears another component's pending changes,
+and it preserves foreign same-named sections whose type, path or contents differ.
+`stop` remains temporary and performs no configuration persistence.
+
+A private savedir alone does not isolate the default delta search in this libuci.
+The writer instead stages changes under a unique private package alias, verifies
+the affected persistent objects again, then uses native merge commit with a
+temporary alias on the target filesystem. Other disk changes are retained, and
+pending shared deltas are checked again before committing. Temporary files are
+removed; there is no periodic persistence or new resident process. Independent
+rpcd/LuCI sessions retain their own deltas and use their normal Save & Apply path.
+All package writers share the existing lock; arbitrary privileged writers do not
+share it, so ownership comments and the checks are not a root-level security lock.
+
+Uninstall preparation and removal also refuse shared pending changes to this
+package, preventing native opkg from deleting an unmodified conffile beneath a
+user delta. Save or revert that delta explicitly before removal.
+Uninstall preparation persists only owned include removal before changing live
+protection. A persistence failure leaves the current guard and grants intact.
+If kernel cleanup subsequently fails, the script attempts to restore the owned
+include and leaves the safe-removal marker absent; repair the reported conflict
+and reload or repeat preparation. No include write is needed when none is owned.
+
 ## Fixed management bridges
 
 Use separate Docker-owned devices for each trust subject:
@@ -232,8 +291,9 @@ generation rejection. Object comments identify owned tables, chains, rules and s
 lifecycle update checks ownership; an unowned same-named object is preserved and
 blocks its management. Static updates flush only owned chains, retaining unrelated
 chains/sets/stateful objects in an owned table. Foreign rules in an owned
-chain block its flush/removal; an older package's unmarked rules are accepted
-only under its marked table and legacy unmarked chain for migration. Native rule removal uses owned rule handles. Unknown
+chain block its flush/removal. Only explicit migration may accept a complete
+known legacy rule sequence under its marked table; normal operation always
+requires actual chain and rule comments. Native rule removal uses owned rule handles. Unknown
 or failed observations never authorize taking over an object. Native fw4 itself
 deletes its whole table on restart; the package cannot preserve unrelated objects
 inside that table against that native operation. A changed authorization configuration requires `reload`;

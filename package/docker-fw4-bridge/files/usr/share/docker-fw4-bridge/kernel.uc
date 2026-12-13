@@ -18,15 +18,12 @@ function objects(path) {
 	return n.nftables;
 }
 function guard_owned(n) {
-	let t=filter(n,o=>o.table?.family=='inet' && o.table?.name=='docker_site_guard');
-	if (!length(t)) return false;
-	if (length(t)!=1 || t[0].table.comment!=owner) fail('static table belongs to another component');
-	for (let o in n) if (o.chain && index(['forward_guard','input_guard'],o.chain.name)>=0 && o.chain.comment!=null && o.chain.comment!=owner) fail('static chain belongs to another component');
- for(let o in n) if(o.rule && index(['forward_guard','input_guard'],o.rule.chain)>=0) {
-  let chain=filter(n,v=>v.chain?.name==o.rule.chain)[0]?.chain;
-  if(o.rule.comment!=owner && !(chain?.comment==null && o.rule.comment==null)) fail('static chain contains a foreign rule');
- }
-	return true;
+ let t=filter(n,o=>o.table?.family=='inet' && o.table?.name=='docker_site_guard');
+ if (!length(t)) return false;
+ if (length(t)!=1 || t[0].table.comment!=owner) fail('static table belongs to another component');
+ for(let o in n) if(o.chain && index(['forward_guard','input_guard'],o.chain.name)>=0 && o.chain.comment!=owner) fail('static chain is unmarked or foreign; explicit migrate required for verified legacy rules');
+ for(let o in n) if(o.rule && index(['forward_guard','input_guard'],o.rule.chain)>=0 && o.rule.comment!=owner) fail('static chain contains a foreign rule');
+ return true;
 }
 function dynamic_owned(n) {
 	for (let name in ['dfb_sources','dfb_interfaces','dfb_protected']) {

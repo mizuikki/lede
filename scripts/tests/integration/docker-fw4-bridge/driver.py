@@ -381,7 +381,7 @@ def main():
         elif a.suite=='migration':
             from migration import test
             test(work)
-        elif a.suite in ('config-matrix','coverage','ownership','state','readiness'):
+        elif a.suite in ('config-matrix','coverage','ownership','state','readiness','uci-isolation','migration-owner','migration-conflicts','migration-named','migration-wan'):
             from importlib import import_module
             import_module(a.suite.replace('-','_')).test(work)
         elif a.suite == 'limits':

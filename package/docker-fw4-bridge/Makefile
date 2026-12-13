@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=docker-fw4-bridge
-PKG_VERSION:=0.1.1
+PKG_VERSION:=0.1.2
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-only
 
@@ -17,6 +17,17 @@ endef
 
 define Package/docker-fw4-bridge/conffiles
 /etc/config/docker-fw4-bridge
+endef
+
+# A uci-defaults payload would make default_postinst commit every shared UCI
+# package. Use a live-only hook and let the native init hook enable the service
+# in offline images; first boot creates its owned include through the same code.
+define Package/docker-fw4-bridge/postinst
+#!/bin/sh
+if [ -z "$${IPKG_INSTROOT}" ]; then
+  /usr/libexec/docker-fw4-bridge migrate || exit 1
+  /etc/init.d/docker-fw4-bridge enable
+fi
 endef
 
 define Package/docker-fw4-bridge/prerm

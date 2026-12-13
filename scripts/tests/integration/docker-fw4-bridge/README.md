@@ -34,7 +34,7 @@ beneath a live or retained overlay.
 ```sh
 scripts/apply-profile.sh x86_64-passwall-docker --defconfig-only
 make download -j6
-make -j6
+make -j"$(nproc)"
 driver=scripts/tests/integration/docker-fw4-bridge/run.sh
 $driver doctor
 $driver up --image bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined-efi.img.gz --workdir tmp/dfw-accept --cpus 4 --memory 4096
@@ -42,7 +42,7 @@ $driver test --workdir tmp/dfw-accept --suite all
 $driver down --workdir tmp/dfw-accept
 ```
 
-`all` includes the original 20 phases plus five fix regression phases, and starts with fresh-image default-off and original failure controls, then
+`all` includes the original 25 phases plus two second-round regression phases, and starts with fresh-image default-off and original failure controls, then
 runs native dual-management policy, publishing, transport, UDP/Fullcone, UPnP,
 actual Passwall/Xray, native deny ordering, events, API/transaction/session
 faults, TTL, actual LuCI Save & Apply, event density, three cold boots, failed
@@ -94,7 +94,7 @@ Additional controls:
 ```sh
 $driver guest --workdir tmp/dfw-accept 'docker version'
 $driver peer --workdir tmp/dfw-accept --role admin -- python3 -c 'print("isolated peer")'
-$driver transfer --workdir tmp/dfw-accept --target /tmp/package.ipk bin/packages/x86_64/base/docker-fw4-bridge_0.1.1-1_all.ipk
+$driver transfer --workdir tmp/dfw-accept --target /tmp/package.ipk bin/packages/x86_64/base/docker-fw4-bridge_0.1.2-1_all.ipk
 $driver console --workdir tmp/dfw-accept
 ```
 
@@ -169,3 +169,31 @@ egress afterward. It is distinct from the fresh-image `all` result. Reuse an
 isolated original-image lab prepared by the original bootstrap fixture; never
 run it on production. The full current-image lifecycle also tests upgrade, stale
 preparation, reactivation, failed cleanup and foreign set references.
+
+The current `all` contains 27 continuous phases. `migration-owner` checks actual
+chain/rule comments and foreign expressions/handles across sync, reload, start,
+explicit migrate, native reload and cleanup. `uci-isolation` checks shared pending
+changes, unchanged disk bytes/inodes, missing and foreign includes, persistent
+disable, real opkg upgrade, a separate native RPC session, commit failures and
+concurrent mutations between planning and persistence. It preserves the original
+25 phases and their positive and negative controls.
+
+Package paths in the harness are resolved from the current Makefile version and
+release; build that IPK before testing. The metadata-only higher-release fixture
+is for current-package lifecycle tests. Historical migration requires actual old
+firmware and IPKs and never substitutes synthetic metadata for those versions.
+`migration.test()` accepts explicit old/new versions and a pre-upgrade callback;
+`migration_conflicts.test()` starts from a real old prepared guest and verifies
+conservative refusal, retained rule bodies/handles, an atomic submission failure,
+a partial marking state and a recoverable policy mismatch. Each old guest and
+continuous fresh-image run has its own results directory.
+
+`migration_named.test()` additionally changes an old anonymous counter into a
+named counter reference without changing the routing verdict or rule count. The
+upgrade must refuse and retain that exact rule, handle and counter identity;
+normal counter increases are allowed. It then verifies explicit conflict recovery.
+
+The `migration-conflicts`, `migration-named` and `migration-wan` CLI suites each
+require a separately prepared actual 0.1.0 guest. Run them on independent overlays;
+they intentionally mutate and upgrade that guest. Arbitrary old/new version paths
+remain available through `migration.test()` for local orchestration.

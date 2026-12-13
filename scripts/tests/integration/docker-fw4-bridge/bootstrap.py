@@ -23,9 +23,11 @@ def test(work):
     record('fresh package preserves default Docker bridge','kernel bridge and opkg status')
     guest('uci set network.lan.ipaddr=192.0.2.1; uci commit network; /etc/init.d/network reload')
     guest('uci set network.wan.proto=static; uci set network.wan.ipaddr=198.51.100.2; uci set network.wan.netmask=255.255.255.0; uci set network.wan.gateway=198.51.100.1; uci commit network; /etc/init.d/network reload')
-    package=ROOT/'bin/packages/x86_64/base/docker-fw4-bridge_0.1.1-1_all.ipk'
+    package=__import__('upgrade').package()[0]
     r=request(work,{'action':'transfer','source':str(package),'target':'/tmp/dfw-default.ipk'})
     if r['rc']: raise AssertionError(r['output'])
+    guest('set -eu; cp /etc/config/docker-fw4-bridge /tmp/dfw-default-conffile; uci set docker-fw4-bridge.main.permission_ttl=240; uci changes docker-fw4-bridge >/tmp/dfw-default-delta; if opkg remove docker-fw4-bridge; then exit 1; fi; cmp /tmp/dfw-default-conffile /etc/config/docker-fw4-bridge; uci changes docker-fw4-bridge >/tmp/dfw-default-after; cmp /tmp/dfw-default-delta /tmp/dfw-default-after; opkg status docker-fw4-bridge | grep -Eq "Status: .* installed$"; uci revert docker-fw4-bridge.main.permission_ttl')
+    record('default uninstall preserves an unmodified conffile with pending user changes','actual opkg removal refuses, original disk and shared delta retained')
     guest('opkg remove docker-fw4-bridge && ! uci -q get firewall.dfb_wake && ! test -d /var/run/docker-fw4-bridge && ! nft list set inet fw4 dfb_sources >/dev/null 2>&1')
     record('default-disabled direct uninstall leaves no include, RAM state or owned kernel set','actual opkg remove before first activation')
     guest('opkg install /tmp/dfw-default.ipk && test "$(uci -q get docker-fw4-bridge.main.enabled)" = 0')

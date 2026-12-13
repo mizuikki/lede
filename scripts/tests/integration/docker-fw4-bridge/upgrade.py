@@ -7,12 +7,22 @@ from driver import request,ROOT
 from fix_common import guest
 
 
+def package():
+    makefile=(ROOT/'package/docker-fw4-bridge/Makefile').read_text()
+    version=re.search(r'^PKG_VERSION:=(.+)$',makefile,re.M).group(1)
+    release=re.search(r'^PKG_RELEASE:=(.+)$',makefile,re.M).group(1)
+    p=ROOT/('bin/packages/x86_64/base/docker-fw4-bridge_'+version+'-'+release+'_all.ipk')
+    if not p.is_file(): raise RuntimeError('build current source package first: '+str(p))
+    return p,version+'-'+release
+
+
 def prepare(work):
-    source=ROOT/'bin/packages/x86_64/base/docker-fw4-bridge_0.1.1-1_all.ipk'
+    source,source_version=package()
     installed=guest(work,'opkg status docker-fw4-bridge')['output'].replace('\r','')
-    versions=re.findall(r'^Version: 0\.1\.1-(\d+)$',installed,re.M)
-    release=max([1]+[int(v) for v in versions])+1
-    version='0.1.1-'+str(release)
+    base=source_version.rsplit('-',1)[0]
+    versions=re.findall(r'^Version: '+re.escape(base)+r'-(\d+)$',installed,re.M)
+    release=max([int(source_version.rsplit('-',1)[1])]+[int(v) for v in versions])+1
+    version=base+'-'+str(release)
     newer=work/('transfer/docker-fw4-bridge_'+version+'_all.ipk')
     with tarfile.open(source,'r:gz') as tar:
         members={m.name.lstrip('./'):tar.extractfile(m).read() for m in tar if m.isfile()}
@@ -24,7 +34,7 @@ def prepare(work):
     with tarfile.open(fileobj=out,mode='w:gz') as tar:
         for m,data in controls:
             if m.name.lstrip('./')=='control':
-                data=data.replace(b'Version: 0.1.1-1',('Version: '+version).encode())
+                data=data.replace(('Version: '+source_version).encode(),('Version: '+version).encode())
                 control=data.decode()
             if data is not None: m.size=len(data)
             tar.addfile(m,io.BytesIO(data) if data is not None else None)

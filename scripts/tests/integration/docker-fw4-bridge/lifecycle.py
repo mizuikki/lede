@@ -44,7 +44,7 @@ def test(work):
     record('persistent disable withdraws dynamics without removing static boundary','actual disabled UCI, empty finite set, live WAN negative')
     guest('cp /tmp/dfw-lifecycle.config /etc/config/docker-fw4-bridge; /usr/libexec/docker-fw4-bridge reload; /usr/libexec/docker-fw4-bridge sync')
     # A newer local-feed release exercises PKG_UPGRADE and retains the custom conffile.
-    r=request(work,{'action':'transfer','source':str(ROOT/'bin/packages/x86_64/base/docker-fw4-bridge_0.1.1-1_all.ipk'),'target':'/tmp/dfw-upgrade.ipk'})
+    r=request(work,{'action':'transfer','source':str(__import__('upgrade').package()[0]),'target':'/tmp/dfw-upgrade.ipk'})
     if r['rc']: raise AssertionError(r['output'])
     from upgrade import prepare
     upgrade_command,upgrade_version=prepare(work)

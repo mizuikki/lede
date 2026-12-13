@@ -6,7 +6,7 @@ from fix_common import guest,status,record,save,restore
 def test(work):
     rows=[]
     save(work,'dfw-ownership')
-    r=request(work,{'action':'transfer','source':str(ROOT/'bin/packages/x86_64/base/docker-fw4-bridge_0.1.1-1_all.ipk'),'target':'/tmp/dfw-ownership.ipk'})
+    r=request(work,{'action':'transfer','source':str(__import__('upgrade').package()[0]),'target':'/tmp/dfw-ownership.ipk'})
     if r['rc']: raise AssertionError(r['output'])
     from upgrade import prepare
     upgrade_command,upgrade_version=prepare(work)
@@ -36,11 +36,14 @@ nft -j list table inet dfw_fix_unrelated >/root/dfw-unrelated.before
                  ('prepare-uninstall','/usr/libexec/docker-fw4-bridge prepare-uninstall --isolated-or-equivalent-protection',False),
                  ('opkg upgrade',upgrade_command,None),
                  ('opkg remove','opkg remove docker-fw4-bridge',False)]
+        configuration_failed=False
         for name,cmd,expected in actions:
             r=guest(work,cmd,False)
             if expected is not None and (r['rc']==0)!=expected:
                 raise AssertionError(name+': '+r['output'])
             if name=='opkg upgrade':
+                if not r['rc']: raise AssertionError('foreign guard must refuse post-install configuration')
+                configuration_failed=True
                 guest(work,"opkg status docker-fw4-bridge | grep -q 'Version: "+upgrade_version+"'")
             out=guest(work,'''set -eu
 nft -j list table inet docker_site_guard >/root/dfw-foreign.after
@@ -49,12 +52,14 @@ cmp /root/dfw-foreign.before /root/dfw-foreign.after
 cmp /root/dfw-unrelated.before /root/dfw-unrelated.after
 nft list table inet docker_site_guard
 ! test -f /var/run/docker-fw4-bridge/uninstall-safe || exit 1
-opkg status docker-fw4-bridge | grep -Eq 'Status: .* installed$'
+opkg status docker-fw4-bridge | grep -Eq 'Status: .* '''+('unpacked' if configuration_failed else 'installed')+'''$'
+test -x /usr/libexec/docker-fw4-bridge
 ''')['output']
             record(work,'ownership',rows,name+' preserves full foreign rules and set values',{'action_rc':r['rc'],'kernel':out})
     finally:
         guest(work,'nft delete table inet docker_site_guard; cat /root/dfw-owned-guard.nft | nft -f -; /etc/init.d/docker-fw4-bridge enable; nft delete table inet dfw_fix_unrelated')
         restore(work,'dfw-ownership')
+        guest(work,'opkg configure docker-fw4-bridge; opkg status docker-fw4-bridge | grep -Eq \'Status: .* installed$\'')
     # Native fw4 owns its usual flush, but the package never defines or flushes a foreign set.
     try:
         guest(work,'''set -eu
