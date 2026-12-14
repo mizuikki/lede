@@ -16,7 +16,7 @@ index c68957f..e856eeb 100644
  endef
  
 diff --git a/luci-app-easytier/Makefile b/luci-app-easytier/Makefile
-index aaa3ca6..7b52990 100644
+index aaa3ca6..8629fb2 100644
 --- a/luci-app-easytier/Makefile
 +++ b/luci-app-easytier/Makefile
 @@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
@@ -24,7 +24,7 @@ index aaa3ca6..7b52990 100644
  
  PKG_VERSION:=$(or $(EASYTIER_VERSION),2.7.0)
 -PKG_RELEASE:=1
-+PKG_RELEASE:=5
++PKG_RELEASE:=6
  
  PKG_PO_VERSION:=$(PKG_VERSION)
  
@@ -5059,10 +5059,10 @@ index f3ed048..af486c5 100644
  
 diff --git a/luci-app-easytier/luasrc/view/easytier/privacy.htm b/luci-app-easytier/luasrc/view/easytier/privacy.htm
 new file mode 100644
-index 0000000..d4ad02c
+index 0000000..c853c72
 --- /dev/null
 +++ b/luci-app-easytier/luasrc/view/easytier/privacy.htm
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,230 @@
 +<style>
 +.et-privacy-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 +.et-privacy-controls button { min-height:32px; }
@@ -5099,26 +5099,87 @@ index 0000000..d4ad02c
 +	function node(value) { return relations[value] || (relations[value] = alias('<%:Node%>', value)); }
 +	var types = {};
 +	function fields(type, names) { names.split(',').forEach(function(n) { types[key(n)] = type; }); }
-+	fields('node', 'hostname,host name,peer id,node id,instance id,peer name,node name,my peer id,next hop,next hop hostname,next hop hostname lat first,next hop peer id,gateway peer id,from peer id,to peer id,from instance id,to instance id');
++	fields('node', 'hostname,host name,peer id,node id,instance id,peer name,node name,my peer id,next hop,next hop hostname,next hop hostname lat first,next hop peer id,gateway peer id,from peer id,to peer id,src peer id,dst peer id,from instance id,to instance id');
 +	fields('network', 'network name,network');
 +	fields('address', 'ipv4,ipv6,ip,ip address,virtual ipv4,virtual ip,ipv4 address,ipv6 address,interface ipv4,interface ipv6,next hop ipv4,next hop ipv4 lat first,next hop ipv6,source,address,local ip,remote ip,public ip,public ipv4,public ipv6,mac,netmask,interface netmask');
 +	fields('subnet', 'cidr,route,route cidr,proxy cidr,proxy cidrs,destination,source ips,destination ips,ipv4 subnet,ipv6 subnet');
-+	fields('endpoint', 'url,peer url,local addr,remote addr,local address,remote address,listener,listeners,connector,stun server,server,endpoint,runtime rpc portal,configured rpc portal');
++	fields('endpoint', 'url,peer url,local addr,remote addr,local address,remote address,src,dst,bind addr,dst addr,listener,listeners,connector,stun server,server,endpoint,runtime rpc portal,configured rpc portal');
 +	fields('hidden', 'name,remark,remarks,description,comment,core binary,cli binary,configuration file,pending changes,migration notice,private key,public key,wireguard public key,fingerprint,virtual interface,dev name,runtime rpc whitelist,managed pid');
 +	fields('number', 'value,route cost,path len,path len lat first,path latency lat first,next hop lat,next hop lat first,path length,path latency,next hop latency,next hop latency(ms),next hop cost,rx traffic,tx traffic,latency,latency(ms),lat(ms),cost,loss,loss rate,loss rate(%),rx,tx,rx bytes,tx bytes,rx packets,tx packets,mtu,port,ports,priority,count,uptime,rx speed,tx speed,download,upload,connections,hops');
 +	fields('enum', 'udp stun type,tcp stun type,tunnel,tunnel protocol,transport type,nat type,nat,protocol,proto,type,action,direction,state,status,enabled,stateful,chain type,default action,console log level,startup mode,auto configure interface,auto configure firewall,binary management');
 +	fields('version', 'version,core version');
 +	fields('metric', 'metric name'); fields('labels', 'labels'); fields('peers', 'direct peers');
 +	fields('number', 'cachehits,cachemisses,cachemaxsize,cachesize,defaultallows,defaultdrops,totalallows,totaldrops,rulehits,matched,allowed,dropped,hits,packets,bytes');
++	// MetricName::Display in EasyTier 2.7.0; custom metric names remain hidden.
++	var metricNames = new Set([
++		'compression_bytes_rx_after', 'compression_bytes_rx_before', 'compression_bytes_tx_after',
++		'compression_bytes_tx_before', 'peer_rpc_client_rx', 'peer_rpc_client_tx',
++		'peer_rpc_duration_ms', 'peer_rpc_errors', 'peer_rpc_server_rx',
++		'peer_rpc_server_tx', 'tcp_proxy_connect', 'traffic_bytes_foreign_forward_forwarded',
++		'traffic_bytes_foreign_forward_rx', 'traffic_bytes_foreign_forward_tx', 'traffic_bytes_forwarded',
++		'traffic_bytes_rx', 'traffic_bytes_rx_by_instance', 'traffic_bytes_self_rx',
++		'traffic_bytes_self_tx', 'traffic_bytes_tx', 'traffic_bytes_tx_by_instance',
++		'traffic_control_bytes_forwarded', 'traffic_control_bytes_rx', 'traffic_control_bytes_rx_by_instance',
++		'traffic_control_bytes_tx', 'traffic_control_bytes_tx_by_instance', 'traffic_control_packets_forwarded',
++		'traffic_control_packets_rx', 'traffic_control_packets_rx_by_instance', 'traffic_control_packets_tx',
++		'traffic_control_packets_tx_by_instance', 'traffic_packets_foreign_forward_forwarded', 'traffic_packets_foreign_forward_rx',
++		'traffic_packets_foreign_forward_tx', 'traffic_packets_forwarded', 'traffic_packets_rx',
++		'traffic_packets_rx_by_instance', 'traffic_packets_self_rx', 'traffic_packets_self_tx',
++		'traffic_packets_tx', 'traffic_packets_tx_by_instance', 'udp_broadcast_relay_packets_captured',
++		'udp_broadcast_relay_packets_forward_failed', 'udp_broadcast_relay_packets_forwarded', 'udp_broadcast_relay_packets_ignored',
++		'vpn_portal_client_bytes_rx', 'vpn_portal_client_bytes_tx', 'vpn_portal_client_packets_rx',
++		'vpn_portal_client_packets_tx'
++	]);
++	// Only the CLI's Listener <index> field is dynamic; never generalize numbered names.
++	function fieldType(label) {
++		return types[key(label)] || (/^Listener[ \t]+[0-9]+$/i.test(String(label).trim()) ? 'endpoint' : undefined);
++	}
++	fields('cost', 'cost');
++	fields('method', 'method name'); fields('service', 'service name');
++	fields('enum', 'portal name');
++	fields('transport', 'tunnel,tunnel protocol,protocol,proto');
++	fields('proxytransport', 'transport type');
++	fields('timestamp', 'start time');
++	fields('enum', 'udp nat type,tcp nat type');
++	fields('number', 'min port,max port,last update time');
 +	function endpoint(v) {
 +		// Parse only an authority. Never retain userinfo, path, query or fragment.
-+		var m = String(v).trim().match(/^(?:([a-z][a-z0-9+.-]*):\/\/)?(?:[^\s/@]*@)?(\[[0-9a-fA-F:.%]+\]|[^\s/:?#]+)(?::(\d{1,5}))?(?:[/?#].*)?$/);
-+		if (!m || (m[1] && !/^(udp|tcp|quic|ws|wss|wg|wireguard|http|https|stun|stuns)$/.test(m[1]))) return hidden;
-+		return (m[1] ? m[1] + '://' : '') + address(m[2]) + (m[3] ? ':' + m[3] : '');
++		var raw = String(v).trim(), m;
++		// Unbracketed IPv6 is an address, not an ambiguous address:port pair.
++		if (/^[0-9a-f:]+$/i.test(raw) && raw.indexOf(':') !== -1) {
++			try { return address(new URL('http://[' + raw + ']').hostname); } catch(e) { return hidden; }
++		}
++		m = raw.match(/^(?:([a-z][a-z0-9+.-]*):\/\/)?(?:[^\s/@]*@)?(\[[0-9a-f:.]+\]|[^\s/:?#]+)(?::(\d{1,5}))?(?:[/?#].*)?$/i);
++		if (!m || (m[1] && !/^(udp|tcp|quic|ws|wss|wg|wireguard|http|https|stun|stuns)$/i.test(m[1])) || (m[3] && Number(m[3]) > 65535)) return hidden;
++		var host;
++		try {
++			host = new URL('http://' + m[2]).hostname;
++			if (host.charAt(0) !== '[' && !host.replace(/\.$/, '').split('.').every(function(l) {
++				return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(l);
++			})) return hidden;
++		} catch(e) { return hidden; }
++		return (m[1] ? m[1] + '://' : '') + address(host) + (m[3] ? ':' + m[3] : '');
 +	}
++
 +	function field(label, value) {
-+		var t = types[key(label)], v = String(value).trim();
++		var t = fieldType(label), v = String(value).trim();
 +		if (!v || v === '-' || v === 'None' || v === '<redacted>') return v || '-';
++		// These are CLI route sentinels only in next-hop columns, not arbitrary hostnames.
++		if (/^nexthop(?:ipv4|hostname)(?:latfirst)?$/.test(key(label)) && /^(DIRECT|Local)$/.test(v)) return v;
++		if (t === 'method') return /^(sync_route_info|get_global_peer_map|report_peers)$/.test(v) ? v : hidden;
++		if (t === 'service') return /^(OspfRouteRpc|PeerCenterRpc)$/.test(v) ? v : hidden;
++		if (t === 'cost') {
++			var relay = v.match(/^relay\s*\(\s*([+-]?\d+)\s*\)$/i);
++			return /^(p2p|local)$/i.test(v) || (relay && Number(relay[1]) >= -2147483648 && Number(relay[1]) <= 2147483647) || /^[+-]?\d+(?:\.\d+)?$/.test(v) ? v : hidden;
++		}
++		if (t === 'proxytransport') return /^(tcp|kcp|quic)$/i.test(v) ? v : hidden;
++		if (t === 'timestamp') return /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(v) ? v : hidden;
++		// Numeric ACL protocol values are defined in acl.proto, not tunnel names.
++		if (/^(protocol|proto)$/.test(key(label)) && /^(?:[0-5]|icmp|icmpv6|any|unspecified)$/i.test(v)) return v;
++		if (t === 'transport') {
++			// 2.7.0 joins connection protocols with a comma. Validate every token.
++			return v.split(',').every(function(p) { return /^(tcp|udp|quic|ws|wss|wg|wireguard)$/i.test(p.trim()); }) ? v : hidden;
++		}
 +		if (t === 'node') return node(v);
 +		if (t === 'network') return alias('<%:Network%>', v);
 +		if (t === 'address') return v.split(/[,;]\s*/).map(function(a) { return address(a); }).join(', ');
@@ -5126,7 +5187,7 @@ index 0000000..d4ad02c
 +			var m = a.match(/^(.+)\/(\d{1,3})$/);
 +			return m ? address(m[1], '<%:Subnet%>') + '/' + m[2] : alias('<%:Subnet%>', a);
 +		}).join(', ');
-+		if (t === 'metric') return /^(?:easytier_)?(?:traffic_|peer_|connection_|rpc_|compression_)[a-z0-9_]+$/.test(v) ? v : hidden;
++		if (t === 'metric') return metricNames.has(v) ? v : hidden;
 +		if (t === 'labels') {
 +			var result = [], rest = v;
 +			while (rest) {
@@ -5141,9 +5202,9 @@ index 0000000..d4ad02c
 +			return m ? node(m[1]) + ': ' + m[2] + 'ms' : hidden;
 +		}).join(', ');
 +		if (t === 'endpoint') return endpoint(v);
-+		if (t === 'version') return /^v?\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.]+)?$/.test(v) ? v : hidden;
++		if (t === 'version') return v === 'unknown' || /^v?\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.]+)?$/.test(v) ? v : hidden;
 +		if (t === 'number') return /^[\d.,%+\- /():]+(?:\s*(?:[KMGT]?i?B|bps|ms|us|ns|s|sec|min|h|days?|packets)(?:\/s)?)?$/i.test(v) ? v : hidden;
-+		if (t === 'enum') return /^(?:\d+|true|false|yes|no|enabled|disabled|running|stopped|connected|disconnected|established|up|down|unknown|openinternet|fullcone|restrictedcone|portrestrictedcone|symmetric|symudp|tcp|udp|quic|ws|wss|wg|wireguard|allow|accept|drop|deny|reject|inbound|outbound|forward|config|etcmd|error|warn|info|debug|trace|firmwaremanaged)$/i.test(v.replace(/[ _-]/g,'')) ? v : hidden;
++		if (t === 'enum') return /^(?:\d+|true|false|null|success|failure|timeout|yes|no|enabled|disabled|running|stopped|synreceived|connectingdst|closed|closingsrc|closingdst|connected|connecting|disconnected|established|up|down|unknown|openinternet|nopat|fullcone|restricted|portrestricted|restrictedcone|portrestrictedcone|symmetric|symudp|symudpfirewall|symmetriceasyinc|symmetriceasydec|tcp|udp|quic|ws|wss|wg|wireguard|noop|unspecifiedchain|allow|accept|drop|deny|reject|inbound|outbound|forward|config|etcmd|error|warn|info|debug|trace|firmwaremanaged)$/i.test(v.replace(/[ _-]/g,'')) ? v : hidden;
 +		return hidden;
 +	}
 +	function tableRows(text) {
@@ -5180,22 +5241,22 @@ index 0000000..d4ad02c
 +		raw = String(raw || ''); if (!raw.trim()) return '';
 +		var rows = tableRows(raw);
 +		if (rows && rows.length) {
-+			var vertical = tab === 'node' || (rows[0].length === 2 && types[key(rows[0][0])]);
++			var vertical = tab === 'node' || (rows[0].length === 2 && fieldType(rows[0][0]));
 +			learn(rows, vertical);
 +			var headers = rows[0];
 +			return rows.map(function(r,i) {
 +				if (r.length !== headers.length) return '| ' + hidden + ' |';
 +				return '| ' + r.map(function(v,j) {
-+					if (vertical) return j === 0 ? (types[key(v)] ? v : hidden) : field(r[0], v);
-+					return i === 0 ? (types[key(v)] ? v : hidden) : field(headers[j], v);
++					if (vertical) return j === 0 ? (fieldType(v) ? v : hidden) : field(r[0], v);
++					return i === 0 ? (fieldType(v) ? v : hidden) : field(headers[j], v);
 +				}).join(' | ') + ' |';
 +			}).join('\n');
 +		}
 +		return raw.split(/\r?\n/).map(function(line) {
 +			if (!line.trim()) return '';
 +			// Prometheus metrics: only numeric samples and known label types survive.
-+			var m = line.match(/^((?:easytier_)?(?:traffic_|peer_|connection_|rpc_|compression_)[a-z0-9_]+)(?:\{(.*)\})?\s+(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$/);
-+			if (tab === 'stats' && m) {
++			var m = line.match(/^([a-z][a-z0-9_]*)(?:\{(.*)\})?\s+(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$/);
++			if (tab === 'stats' && m && metricNames.has(m[1])) {
 +				var labels = [], valid = true, rest = m[2] || '';
 +				while (rest) {
 +					var l = rest.match(/^\s*([a-z_]+)="((?:[^"\\]|\\.)*)"\s*(?:,\s*|$)/);
@@ -5205,7 +5266,7 @@ index 0000000..d4ad02c
 +				return valid ? m[1] + (labels.length ? '{' + labels.join(',') + '}' : '') + ' ' + m[3] : hidden;
 +			}
 +			var kv = line.match(/^\s*([A-Za-z][A-Za-z0-9 _()-]*)\s*[:=]\s*(.*?)\s*,?$/);
-+			if (kv && types[key(kv[1])]) return kv[1] + ': ' + field(kv[1], kv[2].replace(/^"(.*)"$/, '$1'));
++			if (kv && fieldType(kv[1])) return kv[1] + ': ' + field(kv[1], kv[2].replace(/^"(.*)"$/, '$1'));
 +			return hidden;
 +		}).join('\n');
 +	}

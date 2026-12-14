@@ -99,7 +99,12 @@ class EasyTierPatchTests(unittest.TestCase):
         self._git("-c", "user.name=Feed Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "fixture")
         (self.feed / "easytier-noweb/Makefile").write_text("prepare: wget && unzip && rm\n")
         (self.feed / "luci-app-easytier/root/etc/init.d/easytier").write_text("check_bin() { return 1; }\n")
+        addition = self.feed / "luci-app-easytier/privacy.htm"
+        addition.write_text("<script>/* fixture */</script>\n")
+        self._git("add", "--intent-to-add", "--", "luci-app-easytier/privacy.htm")
         self.patch_path.write_bytes(self._git_bytes("diff", "--binary", "HEAD"))
+        self._git("update-index", "--force-remove", "luci-app-easytier/privacy.htm")
+        addition.unlink()
         self._git("checkout", "--", ".")
         self.lock = {
             "overlays": {
@@ -129,6 +134,14 @@ class EasyTierPatchTests(unittest.TestCase):
     def test_patch_is_applied_and_staging_is_idempotent(self):
         patcher.stage_patch(self.root, self.lock)
         self.assertTrue(installer.feed_lock.easytier_patch_matches(self.feed, self.patch_path))
+        patcher.stage_patch(self.root, self.lock)
+
+    def test_new_patch_file_is_matched_without_staging_contents(self):
+        patcher.stage_patch(self.root, self.lock)
+        self.assertEqual((self.feed / "luci-app-easytier/privacy.htm").read_text(),
+                         "<script>/* fixture */</script>\n")
+        self.assertTrue(installer.feed_lock.easytier_patch_matches(self.feed, self.patch_path))
+        self._git("diff", "--cached", "--exit-code")
         patcher.stage_patch(self.root, self.lock)
 
     def test_unrecognized_feed_modification_is_preserved_and_rejected(self):
@@ -194,7 +207,7 @@ class EasyTierPatchTests(unittest.TestCase):
         self.assertNotIn('[ -z "$expected_ticks" ]', init_text)
 
         makefile_text = (app_root / "Makefile").read_text()
-        self.assertIn("PKG_RELEASE:=5", makefile_text)
+        self.assertIn("PKG_RELEASE:=6", makefile_text)
 
         ctrl_text = controller.read_text()
         self.assertIn('FIRMWARE_CLI_BIN = "/usr/bin/easytier-cli"', ctrl_text)

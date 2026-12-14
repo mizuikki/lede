@@ -14,6 +14,10 @@ class EasyTierPrivacyTests(unittest.TestCase):
     def test_semantic_display_transform(self):
         result = subprocess.run(['node', str(ROOT / 'scripts/tests/easytier_privacy_cases.js'), str(APP)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        for case in range(1, 16):
+            self.assertIn(f'PASS P{case}\n', result.stdout)
+        for part in ('node', 'peer', 'route', 'connector', 'stun', 'peer_center', 'vpn_portal', 'proxy', 'acl', 'mapped_listener', 'stats', 'cmdline'):
+            self.assertIn(f'PASS captured {part}', result.stdout)
 
     def test_server_credentials_and_normal_network_name(self):
         lua = ROOT / 'staging_dir/hostpkg/bin/lua5.1'

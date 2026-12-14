@@ -41,6 +41,14 @@ def stage_patch(root: Path, lock: dict) -> None:
 
     feed_lock.run(["git", "-C", str(feed_path), "apply", "--check", str(patch_path)])
     feed_lock.run(["git", "-C", str(feed_path), "apply", str(patch_path)])
+    # git apply creates new files as untracked. Include only patch-owned additions
+    # in diff HEAD, without staging their contents, for matching and idempotence.
+    additions = [relative for relative in sorted(feed_lock.easytier_patch_paths(patch_path))
+                 if (feed_path / relative).is_file() and feed_lock.run(
+                     ["git", "-C", str(feed_path), "ls-files", "--error-unmatch", "--", relative],
+                     check=False).returncode]
+    if additions:
+        feed_lock.run(["git", "-C", str(feed_path), "add", "--intent-to-add", "--", *additions])
     if not feed_lock.easytier_patch_matches(feed_path, patch_path):
         raise feed_lock.LockError("staged EasyTier feed does not match the maintained patch")
     print("Staged EasyTier official fail-closed patch", flush=True)
