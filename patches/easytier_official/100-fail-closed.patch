@@ -16,7 +16,7 @@ index c68957f..e856eeb 100644
  endef
  
 diff --git a/luci-app-easytier/Makefile b/luci-app-easytier/Makefile
-index aaa3ca6..3d7ce05 100644
+index aaa3ca6..2191b3d 100644
 --- a/luci-app-easytier/Makefile
 +++ b/luci-app-easytier/Makefile
 @@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
@@ -24,7 +24,7 @@ index aaa3ca6..3d7ce05 100644
  
  PKG_VERSION:=$(or $(EASYTIER_VERSION),2.7.0)
 -PKG_RELEASE:=1
-+PKG_RELEASE:=3
++PKG_RELEASE:=4
  
  PKG_PO_VERSION:=$(PKG_VERSION)
  
@@ -44,7 +44,7 @@ index aaa3ca6..3d7ce05 100644
  
  include $(TOPDIR)/feeds/luci/luci.mk
 diff --git a/luci-app-easytier/luasrc/controller/easytier.lua b/luci-app-easytier/luasrc/controller/easytier.lua
-index a220795..41dac03 100644
+index a220795..7843d09 100644
 --- a/luci-app-easytier/luasrc/controller/easytier.lua
 +++ b/luci-app-easytier/luasrc/controller/easytier.lua
 @@ -1,8 +1,166 @@
@@ -215,7 +215,7 @@ index a220795..41dac03 100644
  local function safe_exec(cmd)
      local handle = io.popen(cmd)
      if not handle then return "" end
-@@ -20,26 +178,676 @@ local function safe_read_file(path)
+@@ -20,26 +178,681 @@ local function safe_read_file(path)
      return content
  end
  
@@ -529,6 +529,7 @@ index a220795..41dac03 100644
 +	if not state.PID or not state.PID:match("^%d+$") then return nil end
 +	if not state.PROC_START_TICKS or not state.PROC_START_TICKS:match("^%d+$") then return nil end
 +	if not state.START_TIME or not state.START_TIME:match("^%d+$") then return nil end
++	if not state.MANAGED_TOKEN or not state.MANAGED_TOKEN:match("^[%w_%-]+$") then return nil end
 +	if not state.RPC_PORTAL or state.RPC_PORTAL == "" then return nil end
 +	local state_rpc = normalize_rpc_portal(state.RPC_PORTAL)
 +	if not state_rpc then return nil end
@@ -588,6 +589,10 @@ index a220795..41dac03 100644
 +	end
 +
 +	local actual_pid, actual_argv = find_managed_core_pid(pid, argv)
++	local proc_token = read_proc_env_var(actual_pid, "ET_MANAGED_TOKEN")
++	if proc_token ~= state.MANAGED_TOKEN then
++		return { status = "state_invalid", rpc_verified = false, pid = state.PID, error_message = state_invalid_msg }
++	end
 +	local has_cli_rpc, raw_cli_rpc = extract_cmdline_rpc_portal(actual_argv)
 +	local runtime_rpc, rpc_source
 +	if has_cli_rpc then
@@ -910,7 +915,7 @@ index a220795..41dac03 100644
  end
  
  function index()
-@@ -82,72 +890,93 @@ end
+@@ -82,72 +895,93 @@ end
  
  function act_status()
  	local e = {}
@@ -1052,7 +1057,7 @@ index a220795..41dac03 100644
  
  	luci.http.prepare_content("application/json")
  	luci.http.write_json(e)
-@@ -162,22 +991,12 @@ function get_upload_config()
+@@ -162,22 +996,12 @@ function get_upload_config()
  	local config = {
  		easytierbin = uci:get_first("easytier", "easytier", "easytierbin") or "/usr/bin/easytier-core",
  		webbin = uci:get_first("easytier", "easytier", "webbin") or "/usr/bin/easytier-web",
@@ -1078,7 +1083,7 @@ index a220795..41dac03 100644
  	http.write_json(config)
  end
  
-@@ -188,7 +1007,6 @@ function save_upload_config()
+@@ -188,7 +1012,6 @@ function save_upload_config()
  	
  	http.prepare_content("application/json")
  	
@@ -1086,7 +1091,7 @@ index a220795..41dac03 100644
  	local content = http.content()
  	local data = json.parse(content)
  	
-@@ -196,45 +1014,52 @@ function save_upload_config()
+@@ -196,45 +1019,52 @@ function save_upload_config()
  		http.write_json({success = false, message = "Invalid JSON data"})
  		return
  	end
@@ -1163,7 +1168,7 @@ index a220795..41dac03 100644
  		http.write_json({success = false, message = "Invalid path"})
  		return
  	end
-@@ -242,115 +1067,114 @@ function get_disk_space()
+@@ -242,115 +1072,114 @@ function get_disk_space()
  	local path = data.path
  	local full_path = data.full_path
  	local input_type = data.type
@@ -1371,7 +1376,7 @@ index a220795..41dac03 100644
  end
  
  function get_log()
-@@ -365,209 +1189,30 @@ function get_log()
+@@ -365,209 +1194,30 @@ function get_log()
  end
  
  function get_log_size()
@@ -1591,7 +1596,7 @@ index a220795..41dac03 100644
  end
  
  function get_wlog()
-@@ -586,70 +1231,212 @@ function clear_wlog()
+@@ -586,70 +1236,212 @@ function clear_wlog()
  end
  
  function clear_version_cache()
@@ -1842,7 +1847,7 @@ index a220795..41dac03 100644
  	local want_cli, want_local = {}, {}
  	if parts and parts ~= "" then
  		for name in parts:gmatch("[%w_]+") do
-@@ -670,55 +1457,134 @@ function act_conninfo()
+@@ -670,55 +1462,134 @@ function act_conninfo()
  		end
  	end
  
@@ -2015,7 +2020,7 @@ index a220795..41dac03 100644
  	luci.http.prepare_content("application/json")
  	luci.http.write_json(e)
  end
-@@ -961,389 +1827,34 @@ function toggle_web()
+@@ -961,389 +1832,34 @@ function toggle_web()
  	luci.http.prepare_content("application/json")
  	luci.http.write_json({success = true})
  end
@@ -4877,10 +4882,10 @@ index 2fb84e3..6d83032 100644
  	option auto_config_firewall '1'
  	option interface_netmask '255.0.0.0'
 diff --git a/luci-app-easytier/root/etc/init.d/easytier b/luci-app-easytier/root/etc/init.d/easytier
-index c0a4ab6..8ebe546 100644
+index c0a4ab6..7e9de12 100644
 --- a/luci-app-easytier/root/etc/init.d/easytier
 +++ b/luci-app-easytier/root/etc/init.d/easytier
-@@ -76,83 +76,338 @@ shell_quote() {
+@@ -76,83 +76,464 @@ shell_quote() {
  }
  
  check_bin() {
@@ -4892,30 +4897,6 @@ index c0a4ab6..8ebe546 100644
 -	if [ ! -z "$proxy_list" ]; then
 -		if [[ "$(grep "list github_proxys" /etc/config/easytier | awk '{print $3}' | wc -l)" -eq 1 ]]; then
 -			proxys="$proxy_list"
--		else
--			proxys=$(cat /etc/config/easytier | grep 'list github_proxys' | awk -F 'list github_proxys' '{print $2}' | sed "s/'/\n/g" | tr -d " ' ")
--		fi
--	fi
--	
--	# 如果没有配置代理，使用默认值
--	if [ -z "$proxys" ]; then
--		proxys="https://ghproxy.net/ https://gh-proxy.com/ https://cdn.gh-proxy.com/ https://ghfast.top/"
--	fi
--	
--	curltest=`which curl`
--	user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
--	
--	if [ -z "$curltest" ] || [ ! -s "`which curl`" ] ; then
--       		tag="$( wget --no-check-certificate -T 5 -t 3 --user-agent "$user_agent" --max-redirect=0 --output-document=-  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
--       		[ -z "$tag" ] && tag="$( wget --no-check-certificate -T 5 -t 3 --user-agent "$user_agent" --quiet --output-document=-  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
--   	 else
--       		tag="$( curl -k --connect-timeout 3 --user-agent "$user_agent"  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
--       		[ -z "$tag" ] && tag="$( curl -Lk --connect-timeout 3 --user-agent "$user_agent" -s  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
--   	fi
--	# 如果获取失败，从 UCI 配置或使用默认版本
--	if [ -z "$tag" ]; then
--		tag=$(uci -q get easytier.@easytier[0].fallback_version)
--		[ -z "$tag" ] && tag="v2.7.0"
 +	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 自动下载已禁用，请安装与固件匹配的 EasyTier 包或手动部署二进制" >>/tmp/easytier.log
 +	return 1
 +}
@@ -4930,12 +4911,7 @@ index c0a4ab6..8ebe546 100644
 +	if [ -z "$raw" ]; then
 +		printf '127.0.0.1:15888'
 +		return 0
- 	fi
--	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始在线下载${tag}版本，${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip下载较慢耐心等候" >>/tmp/easytier.log
--	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始在线下载${tag}版本，${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip下载较慢耐心等候" >>/tmp/easytierweb.log
--	if ! command -v unzip >/dev/null 2>&1; then
--		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 系统缺少 unzip，无法解压下载的 EasyTier 压缩包，请安装 unzip 后重试" >>/tmp/easytier.log
--		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 系统缺少 unzip，无法解压下载的 EasyTier 压缩包，请安装 unzip 后重试" >>/tmp/easytierweb.log
++	fi
 +	case "$raw" in
 +		127.0.0.1:*)
 +			port="${raw#127.0.0.1:}"
@@ -4951,39 +4927,8 @@ index c0a4ab6..8ebe546 100644
 +	esac
 +	[ "${#port}" -gt 5 ] && return 1
 +	if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
- 		return 1
- 	fi
--        mkdir -p "$path"
--	for proxy in $proxys ; do
--	        if curl -L -k -o /tmp/easytier.zip --connect-timeout 10 --retry 3 "${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip" || \
--		wget --no-check-certificate --timeout=10 --tries=3 -O /tmp/easytier.zip "${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip" ; then
--			unzip -j -q -o /tmp/easytier.zip -d /tmp
--	         	chmod +x /tmp/easytier-core /tmp/easytier-cli /tmp/easytier-web /tmp/easytier-web-embed || true
--	         	if [ "$(uci -q get easytier.@easytier[0].enabled)" = "1" ] ; then
--	         		mv -f /tmp/easytier-core ${path}/
--	         		mv -f /tmp/easytier-cli ${path}/
--	         		chmod +x "$easytierbin"
--	         		if [ "$($easytierbin -h 2>&1 | wc -l)" -gt 3 ] ; then
--                   			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${easytierbin} 下载成功" >>/tmp/easytier.log
--                 		else
--                    			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载不完整，请手动下载上传程序" >>/tmp/easytier.log
--                 		fi
--	         	fi
--	         	if [ "$(uci -q get easytier.@easytier[0].web_enabled)" = "1" ] ; then
--	         		mv -f /tmp/easytier-web-embed ${webbin} || true
--	         		chmod +x "$webbin"
--	         		if [ "$($webbin -h 2>&1 | wc -l)" -gt 3 ] ; then
--					echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${webbin} 下载成功" >>/tmp/easytierweb.log
--                 		else
--					echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载不完整，请手动下载上传程序" >>/tmp/easytierweb.log
--                 		fi
--	         	fi
--                 	
--                	rm -rf /tmp/easytier.zip 
--			break
-- 		 else
--			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载失败，请手动下载上传程序" >>/tmp/easytier.log
--			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载失败，请手动下载上传程序" >>/tmp/easytierweb.log
++		return 1
++	fi
 +	printf '127.0.0.1:%s' "$port"
 +	return 0
 +}
@@ -5010,7 +4955,7 @@ index c0a4ab6..8ebe546 100644
 +		if [ -z "$item" ]; then
 +			set +f
 +			return 1
- 		fi
++		fi
 +		if [ "$item" = "::1/128" ]; then
 +			out="${out:+${out},}::1/128"
 +			continue
@@ -5055,7 +5000,7 @@ index c0a4ab6..8ebe546 100644
 +			fi
 +		done
 +		out="${out:+${out},}${ip}/${prefix}"
- 	done
++	done
 +	IFS="$old_ifs"
 +	set +f
 +	[ -n "$out" ] || return 1
@@ -5157,62 +5102,285 @@ index c0a4ab6..8ebe546 100644
 +
 +read_proc_start_ticks() {
 +	local pid="$1"
-+	[ -r "/proc/$pid/stat" ] || return 0
-+	awk -F')' '{ s = $NF; sub(/^[[:space:]]+/, "", s); split(s, a, /[[:space:]]+/); if (a[20] ~ /^[0-9]+$/) print a[20] }' "/proc/$pid/stat" 2>/dev/null
++	[ -n "$pid" ] && [ -r "/proc/$pid/stat" ] || return 0
++	awk -F')' '{ s = $NF; sub(/^[[:space:]]+/, "", s); split(s, a, /[[:space:]]+/); if (a[1] != "Z" && a[1] != "X" && a[20] ~ /^[0-9]+$/) print a[20] }' "/proc/$pid/stat" 2>/dev/null
 +}
 +
-+stop_tracked_core() {
-+	if [ -f "$CORE_PID_FILE" ]; then
-+		local old_pid expected_ticks cur_ticks i
-+		old_pid="$(cat "$CORE_PID_FILE" 2>/dev/null | tr -cd '0-9')"
-+		expected_ticks=""
-+		if [ -f "$CORE_STATE_FILE" ]; then
-+			expected_ticks="$(sed -n 's/^PROC_START_TICKS=//p' "$CORE_STATE_FILE" 2>/dev/null | head -n1 | tr -cd '0-9')"
++read_proc_env_val() {
++	local pid="$1" key="$2"
++	[ -n "$pid" ] && [ -n "$key" ] && [ -r "/proc/$pid/environ" ] || return 0
++	tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n "s/^${key}=//p" | head -n1
++}
++
++get_procd_core_pid() {
++	local raw running pid
++	raw="$(ubus call service list '{"name":"easytier"}' 2>/dev/null)" || return 0
++	running="$(printf '%s' "$raw" | jsonfilter -l 1 -e '@.easytier.instances.easytier_core.running' 2>/dev/null)"
++	[ "$running" = "true" ] || return 0
++	pid="$(printf '%s' "$raw" | jsonfilter -l 1 -e '@.easytier.instances.easytier_core.pid' 2>/dev/null | tr -cd '0-9')"
++	case "$pid" in
++		""|0|1|*[!0-9]*) return 0 ;;
++	esac
++	printf '%s' "$pid"
++}
++
++find_direct_easytier_child() {
++	local parent_pid="$1" p ppid
++	[ -n "$parent_pid" ] || return 0
++	for p in /proc/[0-9]*; do
++		p="${p#/proc/}"
++		[ "$p" = "$parent_pid" ] && continue
++		[ -r "/proc/$p/stat" ] || continue
++		ppid="$(awk -F')' '{ s = $NF; sub(/^[[:space:]]+/, "", s); split(s, a, /[[:space:]]+/); if (a[1] != "Z" && a[1] != "X") print a[2] }' "/proc/$p/stat" 2>/dev/null)"
++		if [ "$ppid" = "$parent_pid" ] && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "easytier-core"; then
++			printf '%s' "$p"
++			return 0
 +		fi
-+		if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
-+			cur_ticks="$(read_proc_start_ticks "$old_pid")"
-+			if tr '\0' ' ' < "/proc/$old_pid/cmdline" 2>/dev/null | grep -q "easytier"; then
-+				if [ -z "$expected_ticks" ] || [ "$cur_ticks" = "$expected_ticks" ]; then
-+					kill -TERM "$old_pid" 2>/dev/null || true
-+					i=0
-+					while [ "$i" -lt 20 ] && kill -0 "$old_pid" 2>/dev/null; do
-+						i=$((i + 1))
-+						usleep 100000 2>/dev/null || sleep 1
-+					done
-+					if kill -0 "$old_pid" 2>/dev/null; then
-+						cur_ticks="$(read_proc_start_ticks "$old_pid")"
-+						if [ -z "$expected_ticks" ] || [ "$cur_ticks" = "$expected_ticks" ]; then
-+							kill -9 "$old_pid" 2>/dev/null || true
-+						fi
-+					fi
++	done
++}
++
++verify_pid_identity() {
++	local pid="$1" expected_ticks="$2" expected_token="$3" cur_ticks cur_token
++	[ -n "$pid" ] && [ -n "$expected_ticks" ] || return 1
++	case "$pid" in
++		""|0|1|*[!0-9]*) return 1 ;;
++	esac
++	case "$expected_ticks" in
++		""|*[!0-9]*) return 1 ;;
++	esac
++	kill -0 "$pid" 2>/dev/null || return 1
++	cur_ticks="$(read_proc_start_ticks "$pid")"
++	[ -n "$cur_ticks" ] && [ "$cur_ticks" = "$expected_ticks" ] || return 1
++	tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "easytier" || return 1
++	if [ -n "$expected_token" ]; then
++		cur_token="$(read_proc_env_val "$pid" "ET_MANAGED_TOKEN")"
++		[ "$cur_token" = "$expected_token" ] || return 1
++	fi
++	return 0
++}
++
++wait_pid_exit() {
++	local pid="$1" expected_ticks="$2" max_loops="${3:-60}" i=0 cur_ticks
++	[ -n "$pid" ] && [ -n "$expected_ticks" ] || return 0
++	while [ "$i" -lt "$max_loops" ]; do
++		cur_ticks="$(read_proc_start_ticks "$pid")"
++		if [ -z "$cur_ticks" ] || [ "$cur_ticks" != "$expected_ticks" ]; then
++			return 0
++		fi
++		i=$((i + 1))
++		sleep 0.1 2>/dev/null || sleep 1
++	done
++	return 1
++}
++
++terminate_verified_pid() {
++	local pid="$1" expected_ticks="$2" expected_token="$3"
++	verify_pid_identity "$pid" "$expected_ticks" "$expected_token" || return 1
++	kill -TERM "$pid" 2>/dev/null || true
++	if wait_pid_exit "$pid" "$expected_ticks" 30; then
++		return 0
++	fi
++	if verify_pid_identity "$pid" "$expected_ticks" "$expected_token"; then
++		kill -9 "$pid" 2>/dev/null || true
++		wait_pid_exit "$pid" "$expected_ticks" 10 || true
++	fi
++	return 0
++}
++
++parse_strict_state_file() {
++	ST_PID=""; ST_TICKS=""; ST_TOKEN=""; ST_RPC=""; ST_BIN=""
++	[ -f "$CORE_STATE_FILE" ] && [ ! -L "$CORE_STATE_FILE" ] || return 1
++	local line key val lines=0
++	while IFS= read -r line || [ -n "$line" ]; do
++		[ -z "$line" ] && continue
++		case "$line" in
++			*=*)
++				key="${line%%=*}"
++				val="${line#*=}"
++				;;
++			*)
++				return 1
++				;;
++		esac
++		case "$key" in
++			""|*[!A-Z0-9_]*) return 1 ;;
++		esac
++		lines=$((lines + 1))
++		case "$key" in
++			PID) ST_PID="$val" ;;
++			PROC_START_TICKS) ST_TICKS="$val" ;;
++			MANAGED_TOKEN) ST_TOKEN="$val" ;;
++			RPC_PORTAL) ST_RPC="$val" ;;
++			BINARY) ST_BIN="$val" ;;
++		esac
++	done < "$CORE_STATE_FILE"
++	[ "$lines" -gt 0 ] || return 1
++	case "$ST_PID" in ""|0|1|*[!0-9]*) return 1 ;; esac
++	case "$ST_TICKS" in ""|*[!0-9]*) return 1 ;; esac
++	case "$ST_TOKEN" in ""|*[!0-9a-zA-Z_-]*) return 1 ;; esac
++	[ -n "$ST_RPC" ] && [ -n "$ST_BIN" ] || return 1
++	return 0
++}
++
++stop_verified_tracked_core() {
++	local skip_pid="$1"
++	local pid_raw="" pid_valid=0 state_valid=0
++	if [ -f "$CORE_PID_FILE" ] && [ ! -L "$CORE_PID_FILE" ]; then
++		pid_raw="$(tr -d ' \t\r\n' < "$CORE_PID_FILE" 2>/dev/null)"
++		case "$pid_raw" in
++			""|0|1|*[!0-9]*) pid_valid=0 ;;
++			*) pid_valid=1 ;;
++		esac
++	fi
++	if parse_strict_state_file; then
++		state_valid=1
++	fi
++
++	if [ -e "$CORE_PID_FILE" ] || [ -e "$CORE_STATE_FILE" ]; then
++		if [ "$pid_valid" = "1" ] && [ "$state_valid" = "1" ] && [ "$pid_raw" = "$ST_PID" ]; then
++			if [ "$ST_PID" != "$skip_pid" ]; then
++				if verify_pid_identity "$ST_PID" "$ST_TICKS" "$ST_TOKEN"; then
++					terminate_verified_pid "$ST_PID" "$ST_TICKS" "$ST_TOKEN"
++				elif kill -0 "$ST_PID" 2>/dev/null; then
++					logger -t easytier -p daemon.warn "Refusing to signal unverified PID ${ST_PID} (start ticks or managed token mismatch)"
++					echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : PID ${ST_PID} 归属核验失败（启动 tick 或托管标记不匹配），拒绝向未核实进程发送终止信号" >>/tmp/easytier.log
 +				fi
 +			fi
+ 		else
+-			proxys=$(cat /etc/config/easytier | grep 'list github_proxys' | awk -F 'list github_proxys' '{print $2}' | sed "s/'/\n/g" | tr -d " ' ")
++			if [ "$pid_valid" = "1" ] && [ "$pid_raw" != "$skip_pid" ] && kill -0 "$pid_raw" 2>/dev/null; then
++				logger -t easytier -p daemon.warn "Refusing to signal unverified PID ${pid_raw} (state file missing, corrupted, or mismatched)"
++				echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 运行状态文件缺失、损坏或与 PID 文件不一致，拒绝向未核实进程 ${pid_raw} 发送终止信号" >>/tmp/easytier.log
++			elif [ "$state_valid" = "1" ] && [ "$ST_PID" != "$skip_pid" ] && kill -0 "$ST_PID" 2>/dev/null; then
++				logger -t easytier -p daemon.warn "Refusing to signal unverified PID ${ST_PID} (PID file missing or mismatched with state file)"
++				echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : PID 文件缺失或与状态文件不一致，拒绝向未核实进程 ${ST_PID} 发送终止信号" >>/tmp/easytier.log
++			fi
+ 		fi
+ 	fi
+-	
+-	# 如果没有配置代理，使用默认值
+-	if [ -z "$proxys" ]; then
+-		proxys="https://ghproxy.net/ https://gh-proxy.com/ https://cdn.gh-proxy.com/ https://ghfast.top/"
++
++	local active_procd_pid=""
++	active_procd_pid="$(get_procd_core_pid)"
++	if [ -z "$active_procd_pid" ] || [ "$active_procd_pid" = "$skip_pid" ]; then
++		rm -f "$CORE_PID_FILE" "$CORE_STATE_FILE" "${CORE_PID_FILE}".tmp.* "${CORE_STATE_FILE}".tmp.* /tmp/easytier_time.tmp.*
++		rm -rf /tmp/easytier_conninfo >/dev/null 2>&1
+ 	fi
+-	
+-	curltest=`which curl`
+-	user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+-	
+-	if [ -z "$curltest" ] || [ ! -s "`which curl`" ] ; then
+-       		tag="$( wget --no-check-certificate -T 5 -t 3 --user-agent "$user_agent" --max-redirect=0 --output-document=-  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
+-       		[ -z "$tag" ] && tag="$( wget --no-check-certificate -T 5 -t 3 --user-agent "$user_agent" --quiet --output-document=-  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
+-   	 else
+-       		tag="$( curl -k --connect-timeout 3 --user-agent "$user_agent"  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
+-       		[ -z "$tag" ] && tag="$( curl -Lk --connect-timeout 3 --user-agent "$user_agent" -s  https://api.github.com/repos/EasyTier/EasyTier/releases/latest  2>&1 | grep 'tag_name' | cut -d\" -f4 )"
+-   	fi
+-	# 如果获取失败，从 UCI 配置或使用默认版本
+-	if [ -z "$tag" ]; then
+-		tag=$(uci -q get easytier.@easytier[0].fallback_version)
+-		[ -z "$tag" ] && tag="v2.7.0"
++}
++
++wait_and_cleanup_stopped_core() {
++	local stop_pid="$1" stop_ticks="$2" child_pid="$3" child_ticks="$4"
++	if [ -n "$stop_pid" ] && [ -n "$stop_ticks" ]; then
++		if ! wait_pid_exit "$stop_pid" "$stop_ticks" 60; then
++			if verify_pid_identity "$stop_pid" "$stop_ticks" ""; then
++				kill -9 "$stop_pid" 2>/dev/null || true
++				wait_pid_exit "$stop_pid" "$stop_ticks" 10 || true
++			fi
++		fi
+ 	fi
+-	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始在线下载${tag}版本，${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip下载较慢耐心等候" >>/tmp/easytier.log
+-	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始在线下载${tag}版本，${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip下载较慢耐心等候" >>/tmp/easytierweb.log
+-	if ! command -v unzip >/dev/null 2>&1; then
+-		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 系统缺少 unzip，无法解压下载的 EasyTier 压缩包，请安装 unzip 后重试" >>/tmp/easytier.log
+-		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 系统缺少 unzip，无法解压下载的 EasyTier 压缩包，请安装 unzip 后重试" >>/tmp/easytierweb.log
+-		return 1
++	if [ -n "$child_pid" ] && [ -n "$child_ticks" ]; then
++		if ! wait_pid_exit "$child_pid" "$child_ticks" 20; then
++			terminate_verified_pid "$child_pid" "$child_ticks" ""
 +		fi
 +	fi
-+	rm -f "$CORE_PID_FILE" "$CORE_STATE_FILE"
-+	rm -rf /tmp/easytier_conninfo >/dev/null 2>&1
++	stop_verified_tracked_core "$stop_pid"
++}
++
++stop_existing_procd_core() {
++	local cur_pid="" cur_ticks="" cur_child="" cur_child_ticks=""
++	cur_pid="$(get_procd_core_pid)"
++	if [ -n "$cur_pid" ]; then
++		cur_ticks="$(read_proc_start_ticks "$cur_pid")"
++		cur_child="$(find_direct_easytier_child "$cur_pid")"
++		[ -n "$cur_child" ] && cur_child_ticks="$(read_proc_start_ticks "$cur_child")"
++		ubus call service delete '{"name":"easytier","instance":"easytier_core"}' >/dev/null 2>&1 || true
+ 	fi
+-        mkdir -p "$path"
+-	for proxy in $proxys ; do
+-	        if curl -L -k -o /tmp/easytier.zip --connect-timeout 10 --retry 3 "${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip" || \
+-		wget --no-check-certificate --timeout=10 --tries=3 -O /tmp/easytier.zip "${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip" ; then
+-			unzip -j -q -o /tmp/easytier.zip -d /tmp
+-	         	chmod +x /tmp/easytier-core /tmp/easytier-cli /tmp/easytier-web /tmp/easytier-web-embed || true
+-	         	if [ "$(uci -q get easytier.@easytier[0].enabled)" = "1" ] ; then
+-	         		mv -f /tmp/easytier-core ${path}/
+-	         		mv -f /tmp/easytier-cli ${path}/
+-	         		chmod +x "$easytierbin"
+-	         		if [ "$($easytierbin -h 2>&1 | wc -l)" -gt 3 ] ; then
+-                   			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${easytierbin} 下载成功" >>/tmp/easytier.log
+-                 		else
+-                    			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载不完整，请手动下载上传程序" >>/tmp/easytier.log
+-                 		fi
+-	         	fi
+-	         	if [ "$(uci -q get easytier.@easytier[0].web_enabled)" = "1" ] ; then
+-	         		mv -f /tmp/easytier-web-embed ${webbin} || true
+-	         		chmod +x "$webbin"
+-	         		if [ "$($webbin -h 2>&1 | wc -l)" -gt 3 ] ; then
+-					echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${webbin} 下载成功" >>/tmp/easytierweb.log
+-                 		else
+-					echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载不完整，请手动下载上传程序" >>/tmp/easytierweb.log
+-                 		fi
+-	         	fi
+-                 	
+-                	rm -rf /tmp/easytier.zip 
+-			break
+- 		 else
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载失败，请手动下载上传程序" >>/tmp/easytier.log
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载失败，请手动下载上传程序" >>/tmp/easytierweb.log
++	wait_and_cleanup_stopped_core "$cur_pid" "$cur_ticks" "$cur_child" "$cur_child_ticks"
 +}
 +
 +launch_core_instance() {
 +	local core_exec_cmd="$1"
 +	local eff_dev_name="$2"
 +	local eff_no_tun="$3"
++	local eff_managed_token=""
 +	[ -z "$eff_dev_name" ] && eff_dev_name="tun0"
 +	[ -z "$eff_no_tun" ] && eff_no_tun="0"
++	eff_managed_token="$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -cd '0-9a-fA-F-')"
++	[ -z "$eff_managed_token" ] && eff_managed_token="$(date +%s)_$$"
 +
 +	procd_open_instance "easytier_core"
 +	get_tz
-+	procd_set_param env ET_RPC_PORTAL="$eff_rpc_portal" ET_RPC_PORTAL_WHITELIST="$eff_rpc_wl"
++	procd_set_param env ET_RPC_PORTAL="$eff_rpc_portal" ET_RPC_PORTAL_WHITELIST="$eff_rpc_wl" ET_MANAGED_TOKEN="$eff_managed_token"
 +	[ -z "$SET_TZ" ] || procd_append_param env TZ="$SET_TZ"
 +	[ -z "$eff_vpn_portal_private_key" ] || procd_append_param env ET_VPN_PORTAL_PRIVATE_KEY="$eff_vpn_portal_private_key"
 +	[ -z "$eff_network_name" ] || procd_append_param env ET_NETWORK_NAME="$eff_network_name"
 +	[ -z "$eff_network_secret" ] || procd_append_param env ET_NETWORK_SECRET="$eff_network_secret"
++	procd_set_param term_timeout 5
 +	procd_set_param command /bin/sh -c "
-+		rm -rf /tmp/easytier_conninfo ${CORE_PID_FILE} ${CORE_STATE_FILE}
 +		mkdir -p /var/run
 +		cd /tmp
-+		${core_exec_cmd} >> /tmp/easytier.log 2>&1 &
-+		ET_CORE_PID=\$!
++		if [ -f /tmp/easytier.log ]; then
++			LOG_SIZE=\$(wc -c < /tmp/easytier.log 2>/dev/null || echo 0)
++			if [ \"\$LOG_SIZE\" -gt 5242880 ]; then
++				tail -n 500 /tmp/easytier.log > /tmp/easytier.log.tmp 2>/dev/null && mv -f /tmp/easytier.log.tmp /tmp/easytier.log 2>/dev/null || true
++			fi
+ 		fi
+-	done
++		ET_CORE_PID=\$\$
 +		START_TS=\$(date +%s)
 +		PROC_START_TICKS=\$(awk -F')' '{ s = \$NF; sub(/^[[:space:]]+/, \"\", s); split(s, a, /[[:space:]]+/); if (a[20] ~ /^[0-9]+\$/) print a[20] }' \"/proc/\$ET_CORE_PID/stat\" 2>/dev/null || true)
 +		(
@@ -5220,55 +5388,16 @@ index c0a4ab6..8ebe546 100644
 +			STATE_TMP=\"${CORE_STATE_FILE}.tmp.\$\$\"
 +			PID_TMP=\"${CORE_PID_FILE}.tmp.\$\$\"
 +			TIME_TMP=\"/tmp/easytier_time.tmp.\$\$\"
-+			printf 'PID=%s\nPROC_START_TICKS=%s\nSTART_TIME=%s\nRPC_PORTAL=%s\nRPC_WHITELIST=%s\nETCMD=%s\nDEV_NAME=%s\nNO_TUN=%s\nLOG_LEVEL=%s\nBINARY=%s\nAUTO_IF=%s\nAUTO_FW=%s\n' \
-+				\"\$ET_CORE_PID\" \"\$PROC_START_TICKS\" \"\$START_TS\" $(shell_quote "$eff_rpc_portal") $(shell_quote "$eff_rpc_wl") \
++			printf 'PID=%s\nPROC_START_TICKS=%s\nSTART_TIME=%s\nMANAGED_TOKEN=%s\nRPC_PORTAL=%s\nRPC_WHITELIST=%s\nETCMD=%s\nDEV_NAME=%s\nNO_TUN=%s\nLOG_LEVEL=%s\nBINARY=%s\nAUTO_IF=%s\nAUTO_FW=%s\n' \
++				\"\$ET_CORE_PID\" \"\$PROC_START_TICKS\" \"\$START_TS\" \"\$ET_MANAGED_TOKEN\" $(shell_quote "$eff_rpc_portal") $(shell_quote "$eff_rpc_wl") \
 +				$(shell_quote "$etcmd") $(shell_quote "$eff_dev_name") $(shell_quote "$eff_no_tun") \
 +				$(shell_quote "$eff_log") $(shell_quote "$easytierbin") $(shell_quote "${auto_config_interface:-1}") $(shell_quote "${auto_config_firewall:-1}") > \"\$STATE_TMP\" && \
-+				mv -f \"\$STATE_TMP\" ${CORE_STATE_FILE}
-+			printf '%s\n' \"\$ET_CORE_PID\" > \"\$PID_TMP\" && mv -f \"\$PID_TMP\" ${CORE_PID_FILE}
-+			printf '%s\n' \"\$START_TS\" > \"\$TIME_TMP\" && mv -f \"\$TIME_TMP\" /tmp/easytier_time
++				mv -f \"\$STATE_TMP\" ${CORE_STATE_FILE} || rm -f \"\$STATE_TMP\"
++			printf '%s\n' \"\$ET_CORE_PID\" > \"\$PID_TMP\" && mv -f \"\$PID_TMP\" ${CORE_PID_FILE} || rm -f \"\$PID_TMP\"
++			printf '%s\n' \"\$START_TS\" > \"\$TIME_TMP\" && mv -f \"\$TIME_TMP\" /tmp/easytier_time || rm -f \"\$TIME_TMP\"
 +		)
-+		{
-+			SPID=\"\"
-+			trap 'if [ -n \"\$SPID\" ]; then kill -TERM \"\$SPID\" 2>/dev/null; fi; exit 0' INT TERM
-+			while true; do
-+				LOG_SIZE=\$(wc -c < /tmp/easytier.log 2>/dev/null || echo 0)
-+				if [ \"\$LOG_SIZE\" -gt 5242880 ]; then
-+					tail -n 500 /tmp/easytier.log > /tmp/easytier.log.tmp 2>/dev/null && mv -f /tmp/easytier.log.tmp /tmp/easytier.log 2>/dev/null || true
-+				fi
-+				sleep 60 &
-+				SPID=\$!
-+				wait \$SPID 2>/dev/null || true
-+				SPID=\"\"
-+			done
-+		} &
-+		LOG_MANAGEMENT_PID=\$!
-+		cleanup_core() {
-+			trap - INT TERM EXIT
-+			kill -TERM \"\$LOG_MANAGEMENT_PID\" 2>/dev/null || true
-+			if kill -0 \"\$ET_CORE_PID\" 2>/dev/null; then
-+				kill -TERM \"\$ET_CORE_PID\" 2>/dev/null || true
-+				i=0
-+				while [ \"\$i\" -lt 20 ] && kill -0 \"\$ET_CORE_PID\" 2>/dev/null; do
-+					i=\$((i + 1))
-+					usleep 100000 2>/dev/null || sleep 1
-+				done
-+				kill -0 \"\$ET_CORE_PID\" 2>/dev/null && kill -9 \"\$ET_CORE_PID\" 2>/dev/null || true
-+			fi
-+			wait \"\$ET_CORE_PID\" 2>/dev/null || true
-+			wait \"\$LOG_MANAGEMENT_PID\" 2>/dev/null || true
-+			rm -f \"${CORE_STATE_FILE}.tmp.\$\$\" \"${CORE_PID_FILE}.tmp.\$\$\" \"/tmp/easytier_time.tmp.\$\$\"
-+			CUR_OWNER=\$(cat ${CORE_PID_FILE} 2>/dev/null | tr -cd '0-9')
-+			if [ -z \"\$CUR_OWNER\" ] || [ \"\$CUR_OWNER\" = \"\$ET_CORE_PID\" ]; then
-+				rm -rf /tmp/easytier_conninfo ${CORE_PID_FILE} ${CORE_STATE_FILE}
-+			fi
-+		}
-+		trap 'cleanup_core; exit 0' INT TERM
-+		wait \"\$ET_CORE_PID\"
-+		ET_RC=\$?
-+		cleanup_core
-+		echo \"\$(date '+%Y-%m-%d %H:%M:%S') easytier : easytier-core 退出 (code=\${ET_RC})\" >> /tmp/easytier.log
-+		exit \"\$ET_RC\"
++		rm -rf /tmp/easytier_conninfo
++		exec ${core_exec_cmd} >> /tmp/easytier.log 2>&1
 +	"
  }
  
@@ -5287,7 +5416,7 @@ index c0a4ab6..8ebe546 100644
                     instance_name=$(cat $config_file | grep "instance_name =" | awk '{print $3}'| tr -d '" ')
                     socks_port=$(cat $config_file | grep "socks5_proxy" | awk -F ":" '{print $3}'| tr -d '" ')
                     [ -z "$(grep -F 'listeners = []' $config_file)" ] && listenermode="ON"
-@@ -162,40 +417,22 @@ check_config() {
+@@ -162,40 +543,22 @@ check_config() {
                     wss_port=$(grep -oE '"wss://(\[::\]|0\.0\.0\.0):[0-9]+"' "$config_file" | head -n1 | sed -E 's/.*:([0-9]+)"/\1/')
                     wg_port=$(grep -oE '"wg://(\[::\]|0\.0\.0\.0):[0-9]+"' "$config_file" | head -n1 | sed -E 's/.*:([0-9]+)"/\1/')
                     quic_port=$(grep -oE '"quic://(\[::\]|0\.0\.0\.0):[0-9]+"' "$config_file" | head -n1 | sed -E 's/.*:([0-9]+)"/\1/')
@@ -5336,7 +5465,7 @@ index c0a4ab6..8ebe546 100644
  }
  
  get_etconfig() {
-@@ -207,7 +444,7 @@ get_etconfig() {
+@@ -207,7 +570,7 @@ get_etconfig() {
  		ip6addr="$(uci -q get easytier.@easytier[0].ip6addr)"
  		external_node="$(uci -q get easytier.@easytier[0].external_node)"
  		proxy_network="$(uci -q get easytier.@easytier[0].proxy_network)"
@@ -5345,7 +5474,7 @@ index c0a4ab6..8ebe546 100644
  		rpc_portal_whitelist="$(uci -q get easytier.@easytier[0].rpc_portal_whitelist)"
  		listenermode="$(uci -q get easytier.@easytier[0].listenermode)"
  		tunname="$(uci -q get easytier.@easytier[0].tunname)"
-@@ -236,7 +473,7 @@ get_etconfig() {
+@@ -236,7 +599,7 @@ get_etconfig() {
  		exit_nodes="$(uci -q get easytier.@easytier[0].exit_nodes || echo 0)"
  		no_tun="$(uci -q get easytier.@easytier[0].no_tun || echo 0)"
  		manual_routes="$(uci -q get easytier.@easytier[0].manual_routes)"
@@ -5354,7 +5483,7 @@ index c0a4ab6..8ebe546 100644
  		check="$(uci -q get easytier.@easytier[0].check || echo 0)"
  		disable_p2p="$(uci -q get easytier.@easytier[0].disable_p2p || echo 0)"
  		disable_udp="$(uci -q get easytier.@easytier[0].disable_udp || echo 0)"
-@@ -432,45 +669,51 @@ start_et() {
+@@ -432,45 +795,51 @@ start_et() {
                  easytierbin="$(uci -q get easytier.@easytier[0].easytierbin)"
  		[ -z "$easytierbin" ] && easytierbin="/usr/bin/easytier-core" && uci -q set easytier.@easytier[0].easytierbin=/usr/bin/easytier-core
                  etcmd="$(uci -q get easytier.@easytier[0].etcmd)"
@@ -5372,6 +5501,8 @@ index c0a4ab6..8ebe546 100644
 -				chmod +x "$easytierbin" 
 -                		chmod +x ${path}/easytier-cli
 -			fi
++                pgrep -f easytier_check | xargs kill -9 >/dev/null 2>&1
++                stop_existing_procd_core
 +                if [ ! -x "$easytierbin" ] ; then
 +			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : $easytierbin 缺失或不可执行，拒绝启动；请安装与固件匹配的 EasyTier 包" >>/tmp/easytier.log
 +			return 1
@@ -5391,11 +5522,10 @@ index c0a4ab6..8ebe546 100644
                  
                  ver="$($easytierbin -V | awk {'print $2'} | tr -d '~')"
                  [ ! -z "$ver" ] && echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${easytierbin}当前版本号-${ver} " >>/tmp/easytier.log
-                 pgrep -f easytier_check | xargs kill -9 >/dev/null 2>&1
+-                pgrep -f easytier_check | xargs kill -9 >/dev/null 2>&1
 -		
 -                ps | grep 'easytier-core' | grep -v grep | awk '{print $1}' | xargs kill >/dev/null 2>&1
 -                ps | grep 'easytier-core' | grep -v grep | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1
-+		stop_tracked_core
  			get_etconfig
 +		eff_rpc_portal="$(normalize_rpc_portal "$rpc_portal")" || {
 +			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 非法的 RPC 门户地址配置，拒绝启动；仅允许留空、1-65535 端口或 127.0.0.1:<端口>（不支持 0、非回环地址或 IPv6）" >>/tmp/easytier.log
@@ -5433,7 +5563,7 @@ index c0a4ab6..8ebe546 100644
  				[ -z "$ipaddr" ] || core_cmd="${core_cmd} -i $ipaddr"
  				[ -z "$ip6addr" ] || core_cmd="${core_cmd} --ipv6 $ip6addr"
  				[ "$ip_dhcp" = "0" ] || core_cmd="${core_cmd} -d"
-@@ -541,8 +784,7 @@ start_et() {
+@@ -541,8 +910,7 @@ start_et() {
                     				done
                     			fi
                  		fi
@@ -5443,7 +5573,7 @@ index c0a4ab6..8ebe546 100644
  				[ -z "$tcp_port" ] || core_cmd="${core_cmd} -l tcp:$tcp_port"
  				[ -z "$tcp_port" ] || core_cmd="${core_cmd} -l udp:$tcp_port"
  				[ -z "$ws_port" ] || core_cmd="${core_cmd} -l ws:$ws_port"
-@@ -584,7 +826,7 @@ start_et() {
+@@ -584,7 +952,7 @@ start_et() {
  					fi
  				fi
  				[ -z "$mtu" ] || core_cmd="${core_cmd} --mtu $mtu"
@@ -5452,7 +5582,7 @@ index c0a4ab6..8ebe546 100644
  				[ -z "$tunname" ] || core_cmd="${core_cmd} --dev-name $tunname"
  				[ "$disable_encryption" = "0" ] || core_cmd="${core_cmd} -u"
  				# 2.7.0 起 multi_thread 的默认值由 false 改为 true，这里始终显式传值，保证升级后行为与界面勾选一致
-@@ -645,20 +887,29 @@ start_et() {
+@@ -645,20 +1013,29 @@ start_et() {
  					done
  				fi
  				if [ -n "$extra_args" ] ; then
@@ -5485,7 +5615,7 @@ index c0a4ab6..8ebe546 100644
  				[ -f /etc/easytier/et_machine_id ] || touch /etc/easytier/et_machine_id
  				if [ ! -s /etc/easytier/et_machine_id ]; then
  					cat /proc/sys/kernel/random/uuid > /etc/easytier/et_machine_id
-@@ -680,35 +931,17 @@ EOF
+@@ -680,35 +1057,18 @@ EOF
  				esac
  				[ -z "$desvice_name" ] || core_cmd="${core_cmd} --hostname $(shell_quote "$desvice_name")"
  			fi
@@ -5522,11 +5652,20 @@ index c0a4ab6..8ebe546 100644
 +		# procd 进程守护参数：threshold=3600 秒、timeout=5 秒、retry=5 次
 +		# 存活满 1 小时后崩溃计数归零；1 小时内崩溃超过 5 次判定崩溃循环并放弃拉起，
 +		# 避免端口冲突或参数错误这类必然失败的场景无限快速重试
++		[ "$etcmd" = "config" ] && procd_set_param file "/etc/easytier/config.toml"
 +		procd_set_param respawn 3600 5 5
  		procd_close_instance
  		
                  # 不再自动放行 SOCKS5 端口到 WAN —— 无认证 SOCKS5 代理暴露给公网有严重安全风险
-@@ -744,19 +977,8 @@ start_web() {
+@@ -736,7 +1096,6 @@ EOF
+ 		set_firewall 
+ 		sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+                 [ ! -z "$checkip" ] && check
+-                echo `date +%s` > /tmp/easytier_time
+ 		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 启动完成!" >>/tmp/easytier.log
+ }
+ 
+@@ -744,19 +1103,8 @@ start_web() {
  	webbin="$(uci -q get easytier.@easytier[0].webbin)"
  	[ -z "$webbin" ] && webbin="/usr/bin/easytier-web" && uci -q set easytier.@easytier[0].webbin=/usr/bin/easytier-web
  	path=$(dirname "$webbin")
@@ -5548,11 +5687,19 @@ index c0a4ab6..8ebe546 100644
  		return 1
  	fi
  	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始启动${webbin} " >>/tmp/easytierweb.log
-@@ -953,10 +1175,9 @@ start_service() {
+@@ -953,10 +1301,17 @@ start_service() {
  
  stop_service() {
  		echo "stop.."
-+		stop_tracked_core
++		PROCD_STOP_PID="$(get_procd_core_pid)"
++		PROCD_STOP_TICKS=""
++		PROCD_STOP_CHILD_PID=""
++		PROCD_STOP_CHILD_TICKS=""
++		if [ -n "$PROCD_STOP_PID" ]; then
++			PROCD_STOP_TICKS="$(read_proc_start_ticks "$PROCD_STOP_PID")"
++			PROCD_STOP_CHILD_PID="$(find_direct_easytier_child "$PROCD_STOP_PID")"
++			[ -n "$PROCD_STOP_CHILD_PID" ] && PROCD_STOP_CHILD_TICKS="$(read_proc_start_ticks "$PROCD_STOP_CHILD_PID")"
++		fi
  		if [ "$(uci -q get easytier.@easytier[0].enabled)" = "0" ] ; then
                  	pgrep -f easytier_check | xargs kill -9 >/dev/null 2>&1
 -                	ps | grep 'easytier-core' | grep -v grep | awk '{print $1}' | xargs kill >/dev/null 2>&1
@@ -5560,7 +5707,7 @@ index c0a4ab6..8ebe546 100644
                  	uci -q delete network.EasyTier >/dev/null 2>&1
                  	uci -q delete firewall.easytierzone >/dev/null 2>&1
  	        	uci -q delete firewall.easytierfwlan >/dev/null 2>&1
-@@ -990,7 +1211,7 @@ stop_service() {
+@@ -990,7 +1345,7 @@ stop_service() {
                  	
                  	rm -rf /tmp/easytier-cli_peer /tmp/easytier-cli_connector /tmp/easytier-cli_stun /tmp/easytier-cli_route /tmp/easytier-cli_acl >/dev/null 2>&1
                  	rm -rf /tmp/easytier-cli_peer-center /tmp/easytier-cli_vpn-portal /tmp/easytier_cmd /tmp/easytier-cli_node /tmp/easytier-cli_mapped_listener >/dev/null 2>&1
@@ -5569,6 +5716,17 @@ index c0a4ab6..8ebe546 100644
                  	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : easytier-core 停止运行" >>/tmp/easytier.log
  		fi
  		if [ "$(uci -q get easytier.@easytier[0].web_enabled)" = "0" ] ; then
+@@ -1002,6 +1357,10 @@ stop_service() {
+ 		fi
+ }
+ 
++service_stopped() {
++	wait_and_cleanup_stopped_core "$PROCD_STOP_PID" "$PROCD_STOP_TICKS" "$PROCD_STOP_CHILD_PID" "$PROCD_STOP_CHILD_TICKS"
++}
++
+ reload_service() {
+ 	stop
+ 	start
 diff --git a/luci-app-easytier/root/usr/share/easytier/download.sh b/luci-app-easytier/root/usr/share/easytier/download.sh
 index c95fda0..8cd3886 100644
 --- a/luci-app-easytier/root/usr/share/easytier/download.sh
