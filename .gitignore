@@ -35,6 +35,7 @@ git-src
 /.cache/
 /customfeeds/official_perl/
 .screenshots/
+.local/
 
 # Python helper caches are local build inputs.
 __pycache__/
