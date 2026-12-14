@@ -194,7 +194,7 @@ class EasyTierPatchTests(unittest.TestCase):
         self.assertNotIn('[ -z "$expected_ticks" ]', init_text)
 
         makefile_text = (app_root / "Makefile").read_text()
-        self.assertIn("PKG_RELEASE:=4", makefile_text)
+        self.assertIn("PKG_RELEASE:=5", makefile_text)
 
         ctrl_text = controller.read_text()
         self.assertIn('FIRMWARE_CLI_BIN = "/usr/bin/easytier-cli"', ctrl_text)

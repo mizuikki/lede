@@ -16,7 +16,7 @@ index c68957f..e856eeb 100644
  endef
  
 diff --git a/luci-app-easytier/Makefile b/luci-app-easytier/Makefile
-index aaa3ca6..2191b3d 100644
+index aaa3ca6..7b52990 100644
 --- a/luci-app-easytier/Makefile
 +++ b/luci-app-easytier/Makefile
 @@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
@@ -24,7 +24,7 @@ index aaa3ca6..2191b3d 100644
  
  PKG_VERSION:=$(or $(EASYTIER_VERSION),2.7.0)
 -PKG_RELEASE:=1
-+PKG_RELEASE:=4
++PKG_RELEASE:=5
  
  PKG_PO_VERSION:=$(PKG_VERSION)
  
@@ -44,7 +44,7 @@ index aaa3ca6..2191b3d 100644
  
  include $(TOPDIR)/feeds/luci/luci.mk
 diff --git a/luci-app-easytier/luasrc/controller/easytier.lua b/luci-app-easytier/luasrc/controller/easytier.lua
-index a220795..7843d09 100644
+index a220795..7abb6b9 100644
 --- a/luci-app-easytier/luasrc/controller/easytier.lua
 +++ b/luci-app-easytier/luasrc/controller/easytier.lua
 @@ -1,8 +1,166 @@
@@ -215,7 +215,7 @@ index a220795..7843d09 100644
  local function safe_exec(cmd)
      local handle = io.popen(cmd)
      if not handle then return "" end
-@@ -20,26 +178,681 @@ local function safe_read_file(path)
+@@ -20,26 +178,707 @@ local function safe_read_file(path)
      return content
  end
  
@@ -836,24 +836,50 @@ index a220795..7843d09 100644
 +
 +local function sanitize_cli_output(part_name, text)
 +	if not text or text == "" then return "" end
-+	local secret_keys = {
-+		"network_secret",
-+		"wireguard_private_key",
-+		"local_private_key",
-+		"group_secret",
-+		"credential_secret",
-+		"PrivateKey"
-+	}
-+	for _, k in ipairs(secret_keys) do
-+		text = text:gsub('(' .. k .. '%s*=%s*")[^"]*(")', '%1<redacted>%2')
-+		text = text:gsub("(" .. k .. "%s*=%s*')[^']*(')", "%1<redacted>%2")
-+		text = text:gsub('(' .. k .. '%s*=%s*)[^%s,|]+', '%1<redacted>')
++	local function secret_key(k)
++		k = k:lower():gsub("[^a-z0-9]", "")
++		return k:find("secret", 1, true) or k:find("password", 1, true)
++			or k:find("privatekey", 1, true) or k:find("token", 1, true)
++			or k == "authorization" or k == "proxyauthorization" or k == "apikey"
 +	end
-+	-- Redact network_name labels in stats/output so synthetic credentials never leak in API or cache
-+	text = text:gsub('(network_name%s*=%s*")[^"]*(")', '%1<redacted>%2')
-+	text = text:gsub("(network_name%s*=%s*')[^']*(')", "%1<redacted>%2")
-+	text = text:gsub('(network_name%s*=%s*)[^%s,|]+', '%1<redacted>')
-+	return text
++	local secret_columns, lines, in_private_key, secret_tail = {}, {}, false, false
++	for line in (text .. "\n"):gmatch("([^\n]*)\n") do
++		local lower = line:lower()
++		if lower:find("%-%-%-%-%-begin .*private key") then in_private_key = true end
++		if secret_tail then
++			lines[#lines + 1] = "<redacted credentials>"
++		elseif in_private_key then
++			lines[#lines + 1] = "<redacted credentials>"
++			if lower:find("%-%-%-%-%-end .*private key") then in_private_key = false end
++		else
++			local cells = {}
++			if line:match("^%s*|.*|%s*$") then
++				for cell in line:gmatch("|([^|]*)") do cells[#cells + 1] = cell end
++				local is_header = false
++				for i, cell in ipairs(cells) do
++					if secret_key(cell) then secret_columns[i] = true; is_header = true end
++				end
++				if not is_header and next(secret_columns) then
++					for i in pairs(secret_columns) do if cells[i] then cells[i] = " <redacted> " end end
++					line = "|" .. table.concat(cells, "|") .. "|"
++				end
++			end
++			-- Drop a credential-bearing line, including escaped/malformed strings and Rust Debug errors.
++			local has_secret = false
++			for k in line:gmatch('["\']?([%w_%- ]+)["\']?%s*[:=]') do
++				if secret_key(k) then has_secret = true end
++			end
++			-- CLI Debug values may span lines; do not guess where a malformed secret ends.
++			if has_secret then line = "<redacted credentials>"; secret_tail = true end
++			-- Status never needs URL userinfo or opaque path/query/fragment data.
++			line = line:gsub("([%a][%w+%.%-]*://)([^%s/]+)", function(proto, authority)
++				return proto .. authority:gsub("^.*@", "<redacted>@")
++			end)
++			line = line:gsub("([%a][%w+%.%-]*://[^%s/?#]+)[/?#][^%s]*", "%1/<redacted>")
++			lines[#lines + 1] = line
++		end
++	end
++	return table.concat(lines, "\n")
 +end
 +
  -- 计算运行时长
@@ -915,7 +941,7 @@ index a220795..7843d09 100644
  end
  
  function index()
-@@ -82,72 +895,93 @@ end
+@@ -82,74 +921,96 @@ end
  
  function act_status()
  	local e = {}
@@ -1056,8 +1082,11 @@ index a220795..7843d09 100644
 +	e.dev_name = dev_name
  
  	luci.http.prepare_content("application/json")
++	for k, v in pairs(e) do if type(v) == "string" then e[k] = sanitize_cli_output(k, v) end end
  	luci.http.write_json(e)
-@@ -162,22 +996,12 @@ function get_upload_config()
+ end
+ 
+@@ -162,22 +1023,12 @@ function get_upload_config()
  	local config = {
  		easytierbin = uci:get_first("easytier", "easytier", "easytierbin") or "/usr/bin/easytier-core",
  		webbin = uci:get_first("easytier", "easytier", "webbin") or "/usr/bin/easytier-web",
@@ -1083,7 +1112,7 @@ index a220795..7843d09 100644
  	http.write_json(config)
  end
  
-@@ -188,7 +1012,6 @@ function save_upload_config()
+@@ -188,7 +1039,6 @@ function save_upload_config()
  	
  	http.prepare_content("application/json")
  	
@@ -1091,7 +1120,7 @@ index a220795..7843d09 100644
  	local content = http.content()
  	local data = json.parse(content)
  	
-@@ -196,45 +1019,52 @@ function save_upload_config()
+@@ -196,45 +1046,52 @@ function save_upload_config()
  		http.write_json({success = false, message = "Invalid JSON data"})
  		return
  	end
@@ -1168,7 +1197,7 @@ index a220795..7843d09 100644
  		http.write_json({success = false, message = "Invalid path"})
  		return
  	end
-@@ -242,115 +1072,114 @@ function get_disk_space()
+@@ -242,50 +1099,40 @@ function get_disk_space()
  	local path = data.path
  	local full_path = data.full_path
  	local input_type = data.type
@@ -1251,19 +1280,22 @@ index a220795..7843d09 100644
  	end
  	
  	http.write_json({success = false, message = "Unable to query disk space"})
- end
- 
+@@ -294,63 +1141,72 @@ end
  function get_tun_info()
--	luci.http.prepare_content("application/json")
--	
+ 	luci.http.prepare_content("application/json")
+ 	
 -	local ifname = luci.http.formvalue("ifname") or "tun0"
 -	
 -	local exists = luci.sys.exec("ip link show " .. ifname .. " >/dev/null 2>&1 && echo 1 || echo 0")
 -	if not exists:match("1") then
 -		luci.http.write('{"success":false,"exists":false}')
--		return
--	end
--	
++	local ifname = trim_str(luci.http.formvalue("ifname"))
++	if ifname == "" then ifname = "tun0" end
++	if not is_valid_ifname(ifname) then
++		luci.http.write_json({ success = false, exists = false, ifname = ifname, error = "Invalid interface name" })
+ 		return
+ 	end
+ 	
 -	local ifconfig_out = luci.sys.exec("ifconfig " .. ifname .. " 2>/dev/null")
 -	
 -	local ip = ifconfig_out:match("inet addr:([%d%.]+)") or ifconfig_out:match("inet ([%d%.]+)")
@@ -1290,16 +1322,9 @@ index a220795..7843d09 100644
 -	local ipv6_cmd = luci.sys.exec("ip -6 addr show " .. ifname .. " 2>/dev/null | grep 'inet6' | head -n1 | awk '{print $2}'")
 -	local ipv6 = ipv6_cmd:gsub("%s", "")
 -	if ipv6 == "" then ipv6 = nil end
-+	luci.http.prepare_content("application/json")
- 	
+-	
 -	local mtu = ifconfig_out:match("MTU:(%d+)") or luci.sys.exec("ip link show " .. ifname .. " 2>/dev/null | head -n1 | sed -n 's/.*mtu \\([0-9]*\\).*/\\1/p'"):gsub("%s", "")
-+	local ifname = trim_str(luci.http.formvalue("ifname"))
-+	if ifname == "" then ifname = "tun0" end
-+	if not is_valid_ifname(ifname) then
-+		luci.http.write_json({ success = false, exists = false, ifname = ifname, error = "Invalid interface name" })
-+		return
-+	end
- 	
+-	
 +	local link_res = run_command_capture("/sbin/ip", { "link", "show", "dev", ifname }, 2000, 8192, 4096)
 +	if not link_res.ok then
 +		luci.http.write_json({ success = false, exists = false, ifname = ifname })
@@ -1376,7 +1401,7 @@ index a220795..7843d09 100644
  end
  
  function get_log()
-@@ -365,209 +1194,30 @@ function get_log()
+@@ -365,209 +1221,30 @@ function get_log()
  end
  
  function get_log_size()
@@ -1596,7 +1621,7 @@ index a220795..7843d09 100644
  end
  
  function get_wlog()
-@@ -586,70 +1236,212 @@ function clear_wlog()
+@@ -586,70 +1263,212 @@ function clear_wlog()
  end
  
  function clear_version_cache()
@@ -1821,10 +1846,10 @@ index a220795..7843d09 100644
 +	}
 +	if desired and desired.valid and desired.configured_rpc_portal and desired.configured_rpc_portal ~= rt_rpc then
 +		lines[#lines + 1] = "Configured RPC Portal: " .. desired.configured_rpc_portal .. " (Pending Restart)"
-+	end
+ 	end
 +	if desired and desired.config_pending and desired.pending_diffs and #desired.pending_diffs > 0 then
 +		lines[#lines + 1] = "Pending Changes: " .. table.concat(desired.pending_diffs, "; ") .. " (restart EasyTier to apply)"
- 	end
++	end
 +	if etcmd == "config" then
 +		lines[#lines + 1] = "Configuration File: /etc/easytier/config.toml (content omitted for security; edit in EasyTier Core tab)"
 +	end
@@ -1847,7 +1872,7 @@ index a220795..7843d09 100644
  	local want_cli, want_local = {}, {}
  	if parts and parts ~= "" then
  		for name in parts:gmatch("[%w_]+") do
-@@ -670,55 +1462,134 @@ function act_conninfo()
+@@ -670,56 +1489,139 @@ function act_conninfo()
  		end
  	end
  
@@ -1863,7 +1888,8 @@ index a220795..7843d09 100644
 +		e.config_pending = true
 +		e.config_pending_message = errMsg
 +		luci.http.prepare_content("application/json")
-+		luci.http.write_json(e)
++		for k, v in pairs(e) do if type(v) == "string" then e[k] = sanitize_cli_output(k, v) end end
++	luci.http.write_json(e)
 +		return
 +	end
 +
@@ -1880,7 +1906,8 @@ index a220795..7843d09 100644
 +		e.config_pending = desired.config_pending
 +		e.config_pending_message = desired.config_pending_message
 +		luci.http.prepare_content("application/json")
-+		luci.http.write_json(e)
++		for k, v in pairs(e) do if type(v) == "string" then e[k] = sanitize_cli_output(k, v) end end
++	luci.http.write_json(e)
 +		return
 +	end
 +
@@ -1976,7 +2003,8 @@ index a220795..7843d09 100644
 +		e.config_pending = desired.config_pending
 +		e.config_pending_message = desired.config_pending_message
 +		luci.http.prepare_content("application/json")
-+		luci.http.write_json(e)
++		for k, v in pairs(e) do if type(v) == "string" then e[k] = sanitize_cli_output(k, v) end end
++	luci.http.write_json(e)
 +		return
 +	end
  
@@ -2001,7 +2029,7 @@ index a220795..7843d09 100644
 +			e.cmdline = changed_msg
 +			e.rpc_status = "instance_changed"
 +		else
-+			e.cmdline = build_startup_summary(uci, core_info, desired)
++			e.cmdline = sanitize_cli_output("cmdline", build_startup_summary(uci, core_info, desired))
  		end
 -		-- 未运行时清掉缓存，避免下次启动后读到旧的错误输出
 -		luci.sys.call("rm -rf " .. CONNINFO_CACHE_DIR)
@@ -2018,9 +2046,11 @@ index a220795..7843d09 100644
 +	e.config_pending_message = desired.config_pending_message
 +
  	luci.http.prepare_content("application/json")
++	for k, v in pairs(e) do if type(v) == "string" then e[k] = sanitize_cli_output(k, v) end end
  	luci.http.write_json(e)
  end
-@@ -961,389 +1832,34 @@ function toggle_web()
+ 
+@@ -961,389 +1863,34 @@ function toggle_web()
  	luci.http.prepare_content("application/json")
  	luci.http.write_json({success = true})
  end
@@ -2663,10 +2693,10 @@ index bfc7f18..90ec762 100644
  log:value("error", translate("Error"))
  log:value("warn", translate("Warning"))
 diff --git a/luci-app-easytier/luasrc/model/cbi/easytier_status.lua b/luci-app-easytier/luasrc/model/cbi/easytier_status.lua
-index 2252568..9a2790c 100644
+index 2252568..6940128 100644
 --- a/luci-app-easytier/luasrc/model/cbi/easytier_status.lua
 +++ b/luci-app-easytier/luasrc/model/cbi/easytier_status.lua
-@@ -3,11 +3,9 @@ local http = luci.http
+@@ -3,13 +3,13 @@ local http = luci.http
  m = Map("easytier", translate("EasyTier Status"))
  m.description = translate("A simple, secure, decentralized VPN solution for intranet penetration, implemented in Rust using the Tokio framework. "
          .. "Project URL: <a href=\"https://github.com/EasyTier/EasyTier\" target=\"_blank\">github.com/EasyTier/EasyTier</a>&nbsp;&nbsp;"
@@ -2680,12 +2710,16 @@ index 2252568..9a2790c 100644
 +        .. translate("Managed by Firmware") .. "</span>"
  m.pageaction = false
  
++m:section(SimpleSection).template = "easytier/privacy"
++
  -- 状态卡片
+ m:section(SimpleSection).template = "easytier/easytier_status"
+ 
 diff --git a/luci-app-easytier/luasrc/view/easytier/easytier_cli.htm b/luci-app-easytier/luasrc/view/easytier/easytier_cli.htm
-index 47d564e..9bd6ff1 100644
+index 47d564e..16e8036 100644
 --- a/luci-app-easytier/luasrc/view/easytier/easytier_cli.htm
 +++ b/luci-app-easytier/luasrc/view/easytier/easytier_cli.htm
-@@ -573,6 +573,24 @@ local uci = require 'luci.model.uci'.cursor()
+@@ -573,33 +573,60 @@ local uci = require 'luci.model.uci'.cursor()
  		height: 36px;
  	}
  }
@@ -2710,15 +2744,56 @@ index 47d564e..9bd6ff1 100644
  </style>
  
  <div class="et-conninfo-container">
-@@ -585,6 +603,7 @@ local uci = require 'luci.model.uci'.cursor()
+ 	<div class="et-conninfo-header">
+ 		<div class="et-conninfo-title"><%:Connection Information%></div>
+-		<button class="et-refresh-btn" id="et_conninfo_refresh" onclick="refreshConnInfo(); return false;">
++		<div class="et-privacy-controls">
++		<label><input type="checkbox" id="et_privacy_toggle" onchange="ETPrivacy.set(this.checked)"> <%:Privacy mode%></label>
++		<button type="button" class="et-refresh-btn" onclick="copyPrivateSummary(this)"><%:Copy anonymized content%></button>
++		<button type="button" class="et-refresh-btn" id="et_conninfo_refresh" onclick="refreshConnInfo(); return false;">
+ 			<svg class="et-refresh-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+ 				<path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/>
+ 			</svg>
  			<span><%:Refresh%></span>
  		</button>
  	</div>
++	</div>
++	<div class="et-privacy-note" id="et_privacy_state" role="status"></div>
++	<div class="et-privacy-note"><%:Only identifying information on this status page is hidden. Configuration, logs, developer tools and content outside this page may still contain original data.%></div>
++	<div id="et_copy_feedback" role="status"></div>
++	<label id="et_copy_manual" hidden><%:Copy failed. Select and copy the anonymized text manually.%><textarea readonly id="et_copy_fallback"></textarea></label>
 +	<div class="et-pending-banner" id="et_conninfo_pending_banner" style="display:none;"></div>
  	
  	<div class="et-tabs-container">
  		<div class="et-tabs">
-@@ -963,8 +982,7 @@ var connInfoLoaded = {};
+-			<button class="et-tab active" data-tab="node"><%:Node Info%></button>
+-			<button class="et-tab" data-tab="peer"><%:Peer List%></button>
+-			<button class="et-tab" data-tab="route"><%:Route Info%></button>
+-			<button class="et-tab" data-tab="connector"><%:Connector%></button>
+-			<button class="et-tab" data-tab="stun"><%:STUN%></button>
+-			<button class="et-tab" data-tab="peercenter"><%:Peer Center%></button>
+-			<button class="et-tab" data-tab="vpnportal"><%:VPN Portal%></button>
+-			<button class="et-tab" data-tab="proxy"><%:Proxy%></button>
+-			<button class="et-tab" data-tab="acl"><%:ACL%></button>
+-			<button class="et-tab" data-tab="mappedlistener"><%:Mapped Listener%></button>
+-			<button class="et-tab" data-tab="stats"><%:Statistics%></button>
+-			<button class="et-tab" data-tab="cmdline"><%:Command Line%></button>
++			<button class="et-tab active" data-et-tab="node"><%:Node Info%></button>
++			<button class="et-tab" data-et-tab="peer"><%:Peer List%></button>
++			<button class="et-tab" data-et-tab="route"><%:Route Info%></button>
++			<button class="et-tab" data-et-tab="connector"><%:Connector%></button>
++			<button class="et-tab" data-et-tab="stun"><%:STUN%></button>
++			<button class="et-tab" data-et-tab="peercenter"><%:Peer Center%></button>
++			<button class="et-tab" data-et-tab="vpnportal"><%:VPN Portal%></button>
++			<button class="et-tab" data-et-tab="proxy"><%:Proxy%></button>
++			<button class="et-tab" data-et-tab="acl"><%:ACL%></button>
++			<button class="et-tab" data-et-tab="mappedlistener"><%:Mapped Listener%></button>
++			<button class="et-tab" data-et-tab="stats"><%:Statistics%></button>
++			<button class="et-tab" data-et-tab="cmdline"><%:Command Line%></button>
+ 		</div>
+ 	</div>
+ 	
+@@ -963,8 +990,7 @@ var connInfoLoaded = {};
  // 待请求的分区队列：同一时刻只允许一个请求在跑，避免一次性起一堆 easytier-cli 进程
  var connInfoQueue = [];
  var connInfoBusy = false;
@@ -2728,7 +2803,80 @@ index 47d564e..9bd6ff1 100644
  
  // ACL 统计是 core 直接输出的英文结构体文本（core 侧没有多语言），
  // 字段名单独放在这里精确匹配，避免 name / bytes 这类通用词影响其它卡片
-@@ -1087,7 +1105,7 @@ function parseTable(content, tabName) {
+@@ -1038,39 +1064,37 @@ function escapeHtml(text) {
+ 	return div.innerHTML;
+ }
+ 
+-function copyTextFromElement(elementId, button) {
+-	var el = document.getElementById(elementId);
+-	if (!el) return;
+-	var text = el.textContent || el.innerText || '';
+-
+-	function markCopied() {
+-		if (!button) return;
+-		var oldText = button.textContent;
+-		button.textContent = '<%:Copied%>';
+-		window.setTimeout(function() {
+-			button.textContent = oldText;
+-		}, 1500);
++function copyDisplayText(text, button) {
++	var feedback = document.getElementById('et_copy_feedback');
++	var manual = document.getElementById('et_copy_manual');
++	var fallback = document.getElementById('et_copy_fallback');
++	manual.hidden = true; fallback.value = '';
++	function done(ok) {
++		feedback.textContent = ok ? '<%:Copied%>' : '<%:Copy failed. Select and copy the anonymized text manually.%>';
++		if (!ok) { fallback.value = privateSummary(); manual.hidden = false; fallback.focus(); fallback.select(); }
+ 	}
+-
+-	if (navigator.clipboard && window.isSecureContext) {
+-		navigator.clipboard.writeText(text).then(markCopied);
+-		return;
+-	}
+-
+-	var textarea = document.createElement('textarea');
+-	textarea.value = text;
+-	textarea.setAttribute('readonly', 'readonly');
+-	textarea.style.position = 'fixed';
+-	textarea.style.left = '-9999px';
+-	document.body.appendChild(textarea);
+-	textarea.select();
+-	try {
+-		document.execCommand('copy');
+-		markCopied();
+-	} finally {
+-		document.body.removeChild(textarea);
++	function legacy() {
++		var focus = document.activeElement, el = document.createElement('textarea'), ok = false;
++		el.value = text; el.readOnly = true; el.style.cssText = 'position:fixed;top:0;opacity:0';
++		document.body.appendChild(el); el.select();
++		try { ok = document.execCommand('copy'); } catch(e) {} finally {
++			el.remove(); if (focus) focus.focus();
++		}
++		done(ok);
+ 	}
++	if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(function() { done(true); }, legacy);
++	else legacy();
++}
++function copyTextFromElement(elementId, button) {
++	var el = document.getElementById(elementId);
++	if (el) copyDisplayText(el.innerText || el.textContent || '', button);
+ }
++function privateSummary() {
++	var key = connInfoKeyOfTab(currentTab), raw = connSnapshot[key] || '';
++	return '<%:EasyTier Status%>\n' + (typeof privateStatusSummary === 'function' ? privateStatusSummary() : '') +
++		'\n' + currentTab + '\n' + ETPrivacy.text(raw, currentTab, true);
++}
++function copyPrivateSummary(button) { copyDisplayText(privateSummary(), button); }
+ 
+ function renderCopyablePre(content, className) {
+ 	var id = 'et_copy_' + Math.random().toString(36).slice(2);
+@@ -1083,11 +1107,12 @@ function renderCopyablePre(content, className) {
+ }
+ 
+ function parseTable(content, tabName) {
++	content = ETPrivacy.text(content, tabName);
+ 	if (!content || content.trim() === '') {
  		return '<div class="et-empty"><%:No data available%></div>';
  	}
  	
@@ -2737,7 +2885,7 @@ index 47d564e..9bd6ff1 100644
  		return '<div class="et-error">' + escapeHtml(content) + '</div>';
  	}
  	
-@@ -1106,24 +1124,9 @@ function parseTable(content, tabName) {
+@@ -1106,24 +1131,9 @@ function parseTable(content, tabName) {
  		return '<div class="et-error"><%:Peer Center service not available. This feature requires multiple nodes in the network.%></div>';
  	}
  
@@ -2764,7 +2912,7 @@ index 47d564e..9bd6ff1 100644
  	}
  	
  	// 连接失败错误处理
-@@ -1178,9 +1181,6 @@ function parseTable(content, tabName) {
+@@ -1178,9 +1188,6 @@ function parseTable(content, tabName) {
  			return match.replace('Listener', tr('Listener'));
  		});
  		
@@ -2774,7 +2922,7 @@ index 47d564e..9bd6ff1 100644
  		// 处理特殊格式
  		translatedContent = translatedContent.replace(/###############\s*([^#]+)\s*###############/g, function(match, p1) {
  			return '############### ' + tr(p1.trim()) + ' ###############';
-@@ -1191,7 +1191,9 @@ function parseTable(content, tabName) {
+@@ -1191,7 +1198,9 @@ function parseTable(content, tabName) {
  			translatedContent = translateAclStats(translatedContent);
  		}
  
@@ -2785,7 +2933,7 @@ index 47d564e..9bd6ff1 100644
  	}
  	
  	var isNodeTable = tabName === 'node';
-@@ -1243,13 +1245,13 @@ function parseTable(content, tabName) {
+@@ -1243,13 +1252,13 @@ function parseTable(content, tabName) {
  			var cellContent = cells[k];
  			
  			// 启动参数不翻译
@@ -2801,7 +2949,7 @@ index 47d564e..9bd6ff1 100644
  				} else {
  					// 处理标签内容翻译 (key=value格式)
  					cellContent = cellContent.replace(/(\w+)=([^,\s]+)/g, function(match, key, value) {
-@@ -1262,12 +1264,11 @@ function parseTable(content, tabName) {
+@@ -1262,12 +1271,11 @@ function parseTable(content, tabName) {
  			}
  			
  			var display = (cellContent === '' || cellContent.trim() === '') ? '-' : cellContent;
@@ -2818,7 +2966,24 @@ index 47d564e..9bd6ff1 100644
  		}
  		html += '</tr>';
  		rowIndex++;
-@@ -1327,7 +1328,10 @@ function reportConnInfoError(keys) {
+@@ -1288,7 +1296,7 @@ function switchTab(tabName) {
+ 		content.classList.remove('active');
+ 	});
+ 
+-	var activeTab = document.querySelector('.et-tab[data-tab="' + tabName + '"]');
++	var activeTab = document.querySelector('.et-tab[data-et-tab="' + tabName + '"]');
+ 	var activeContent = document.getElementById('tab_' + tabName);
+ 
+ 	if (activeTab && activeContent) {
+@@ -1320,6 +1328,7 @@ function reportConnInfoError(keys) {
+ 		if (!sec) continue;
+ 		var el = document.getElementById('tab_' + sec.id);
+ 		if (el) {
++			delete connSnapshot[keys[i]];
+ 			el.innerHTML = '<div class="et-error"><%:Loading timed out. Please click Refresh to try again.%></div>';
+ 			el.setAttribute('data-loaded', '1');
+ 		}
+@@ -1327,7 +1336,10 @@ function reportConnInfoError(keys) {
  }
  
  // 把分区加入请求队列
@@ -2830,7 +2995,7 @@ index 47d564e..9bd6ff1 100644
  	var changed = false;
  	for (var i = 0; i < tabNames.length; i++) {
  		var key = connInfoKeyOfTab(tabNames[i]);
-@@ -1349,6 +1353,8 @@ function pumpConnInfoQueue() {
+@@ -1349,21 +1361,23 @@ function pumpConnInfoQueue() {
  
  	var keys = connInfoQueue;
  	connInfoQueue = [];
@@ -2839,17 +3004,26 @@ index 47d564e..9bd6ff1 100644
  	connInfoBusy = true;
  	setRefreshBtnBusy(true);
  
-@@ -1361,9 +1367,6 @@ function pumpConnInfoQueue() {
+ 	var xhr = new XMLHttpRequest();
+ 	var finished = false;
++	var requestGeneration = ETPrivacy.generation();
+ 
+ 	var onDone = function(data) {
+ 		if (finished) return;
+ 		finished = true;
  		connInfoBusy = false;
  		setRefreshBtnBusy(false);
- 		if (data) {
+-		if (data) {
 -			if (typeof data.config_file === 'string') {
 -				lastConfigFile = data.config_file;
 -			}
++		if (requestGeneration !== ETPrivacy.generation()) {
++			queueConnInfo([currentTab], true);
++		} else if (data) {
  			for (var i = 0; i < keys.length; i++) {
  				connInfoLoaded[keys[i]] = true;
  			}
-@@ -1375,7 +1378,11 @@ function pumpConnInfoQueue() {
+@@ -1375,7 +1389,11 @@ function pumpConnInfoQueue() {
  		pumpConnInfoQueue();
  	};
  
@@ -2862,7 +3036,7 @@ index 47d564e..9bd6ff1 100644
  	xhr.timeout = 20000;
  	xhr.onreadystatechange = function() {
  		if (xhr.readyState !== 4) return;
-@@ -1410,20 +1417,44 @@ function setRefreshBtnBusy(busy) {
+@@ -1410,37 +1428,70 @@ function setRefreshBtnBusy(busy) {
  }
  
  function refreshConnInfo() {
@@ -2880,37 +3054,69 @@ index 47d564e..9bd6ff1 100644
 +	queueConnInfo([currentTab], true, true);
  }
  
+-function updateConnInfo(data) {
+-	if (!data) return;
+-
 +var lastConnInstanceId = '';
-+
- function updateConnInfo(data) {
- 	if (!data) return;
- 
-+	if (data.instance_id && lastConnInstanceId && data.instance_id !== lastConnInstanceId) {
-+		connInfoSections.forEach(function(sec) {
-+			if (data[sec.key] === undefined) {
-+				delete connInfoLoaded[sec.key];
-+			}
-+		});
-+	}
-+	if (data.instance_id) {
-+		lastConnInstanceId = data.instance_id;
-+	}
-+
-+	var banner = document.getElementById('et_conninfo_pending_banner');
-+	if (banner) {
-+		if (data.config_pending && data.config_pending_message) {
-+			banner.textContent = data.config_pending_message;
-+			banner.style.display = 'block';
-+		} else {
-+			banner.textContent = '';
-+			banner.style.display = 'none';
-+		}
-+	}
-+
++var connSnapshot = {}, connNotice = '';
++function clearConnSnapshot() {
++	connSnapshot = {}; connNotice = ''; connInfoLoaded = {};
++	connInfoSections.forEach(function(sec) {
++		var el = document.getElementById('tab_' + sec.id);
++		if (el) { el.textContent = ''; el.removeAttribute('data-loaded'); }
++	});
++}
++ETPrivacy.onReset(clearConnSnapshot);
++function renderConnSnapshot() {
  	connInfoSections.forEach(function(sec) {
  		var el = document.getElementById('tab_' + sec.id);
- 		if (el && data[sec.key] !== undefined) {
-@@ -1448,8 +1479,7 @@ document.addEventListener('DOMContentLoaded', function() {
+-		if (el && data[sec.key] !== undefined) {
+-			el.innerHTML = parseTable(data[sec.key], sec.id);
++		if (el && connSnapshot[sec.key] !== undefined) {
++			el.innerHTML = parseTable(connSnapshot[sec.key], sec.id);
+ 			el.setAttribute('data-loaded', '1');
+ 		}
+ 	});
++	var banner = document.getElementById('et_conninfo_pending_banner');
++	banner.textContent = ETPrivacy.notice(connNotice, true);
++	banner.style.display = connNotice ? 'block' : 'none';
++}
++ETPrivacy.on(function() {
++	var toggle = document.getElementById('et_privacy_toggle');
++	if (toggle) toggle.checked = ETPrivacy.enabled();
++	var state = document.getElementById('et_privacy_state');
++	if (state) state.textContent = (ETPrivacy.enabled() ? '<%:Privacy mode is enabled%>' : '<%:Privacy mode is disabled%>') +
++		(ETPrivacy.storageOK() ? '' : ' — <%:Storage unavailable; enable privacy mode again after reloading.%>');
++	renderConnSnapshot();
++	document.getElementById('et_copy_fallback').value = '';
++	document.getElementById('et_copy_manual').hidden = true;
++});
++
++function updateConnInfo(data) {
++	if (!data || !ETPrivacy.accepts(data.instance_id)) return;
++	if (ETPrivacy.instance(data.instance_id)) clearConnSnapshot();
++	lastConnInstanceId = data.instance_id || '';
++	connNotice = data.config_pending ? data.config_pending_message || '' : '';
++	connInfoSections.forEach(function(sec) {
++		if (data[sec.key] !== undefined) { connSnapshot[sec.key] = data[sec.key]; connInfoLoaded[sec.key] = true; }
++	});
++	renderConnSnapshot();
+ }
+ 
+ // 初始化TAB切换事件
+ document.addEventListener('DOMContentLoaded', function() {
++	ETPrivacy.set(ETPrivacy.enabled());
+ 	var tabs = document.querySelectorAll('.et-tab');
+ 	tabs.forEach(function(tab) {
+ 		tab.addEventListener('click', function(e) {
+ 			e.preventDefault();
+ 			e.stopPropagation();
+-			var tabName = this.getAttribute('data-tab');
++			var tabName = this.getAttribute('data-et-tab');
+ 			if (tabName) {
+ 				switchTab(tabName);
+ 			}
+@@ -1448,8 +1499,7 @@ document.addEventListener('DOMContentLoaded', function() {
  		});
  	});
  	
@@ -2920,7 +3126,7 @@ index 47d564e..9bd6ff1 100644
  
  	// 初始只加载当前显示的分区，其余分区等切过去时再按需请求
  	queueConnInfo([currentTab], false);
-@@ -1537,38 +1567,8 @@ var contributorsCarousel = {
+@@ -1537,38 +1587,8 @@ var contributorsCarousel = {
  	},
  	
  	loadData: function() {
@@ -2962,7 +3168,7 @@ index 47d564e..9bd6ff1 100644
  	
  	renderDots: function() {
 diff --git a/luci-app-easytier/luasrc/view/easytier/easytier_status.htm b/luci-app-easytier/luasrc/view/easytier/easytier_status.htm
-index 9608eef..e13f385 100644
+index 9608eef..bc97726 100644
 --- a/luci-app-easytier/luasrc/view/easytier/easytier_status.htm
 +++ b/luci-app-easytier/luasrc/view/easytier/easytier_status.htm
 @@ -450,6 +450,31 @@ input:checked + .slider:before {
@@ -3076,20 +3282,43 @@ index 9608eef..e13f385 100644
  		html += '</div>';
  		html += '</div></div>';
  		
-@@ -669,6 +700,27 @@ function renderService(name, data, isRunning) {
+@@ -666,9 +697,50 @@ function renderService(name, data, isRunning) {
+ 	return html;
+ }
+ 
++var statusSnapshot = null, tunSnapshot = null, tunRequest = 0;
++function privateStatusSummary() {
++	var d = statusSnapshot || {}, t = tunSnapshot;
++	return 'Core: ' + (d.crunning ? '<%:Running%>' : '<%:Stopped%>') + ' | ' + (d.ettag || '-') +
++		' | CPU ' + (d.etcpu || '-') + ' | RAM ' + (d.etram || '-') + '\n' +
++		(t ? 'IPv4: ' + ETPrivacy.field('ipv4', t.response.ip || '-') + ' | IPv6: ' + ETPrivacy.field('ipv6', t.response.ipv6 || '-') + ' | MTU: ' + (t.response.mtu || '-') : '');
++}
++ETPrivacy.onReset(function() {
++	statusSnapshot = null; tunSnapshot = null; tunRequest++;
++	document.getElementById('easytier_status').textContent = '';
++	document.getElementById('et_status_pending_banner').textContent = '';
++	document.getElementById('tun_interface_name').textContent = '';
++	document.getElementById('tun_interface_info').textContent = '';
++	document.getElementById('tun_interface_card').style.display = 'none';
++});
++ETPrivacy.on(function() {
++	if (statusSnapshot) updateStatus(statusSnapshot);
++	if (tunSnapshot) renderTunSnapshot();
++});
  function updateStatus(data) {
  	var container = document.getElementById('easytier_status');
  	if (!data || !container) return;
++	statusSnapshot = data;
 +
 +	var banner = document.getElementById('et_status_pending_banner');
 +	if (banner) {
 +		var notice = '';
 +		var isErr = false;
 +		if (data.runtime_error) {
-+			notice = data.runtime_error;
++			notice = ETPrivacy.notice(data.runtime_error, false);
 +			isErr = true;
 +		} else if (data.config_pending && data.config_pending_message) {
-+			notice = data.config_pending_message;
++			notice = ETPrivacy.notice(data.config_pending_message, true);
 +			isErr = !!data.config_invalid;
 +		}
 +		if (notice) {
@@ -3104,53 +3333,52 @@ index 9608eef..e13f385 100644
  	
  	var html = '';
  	html += renderService('EasyTier Core', {
-@@ -973,11 +1025,23 @@ function formatBytes(bytes) {
+@@ -971,61 +1043,95 @@ function formatBytes(bytes) {
+ 	return (bytes / Math.pow(k, i)).toFixed(2) + ' ' + sizes[i];
+ }
  
- function updateTunInterface(coreRunning, noTun, devName) {
- 	var card = document.getElementById('tun_interface_card');
-+	var badge = document.getElementById('tun_status_badge');
-+	var nameEl = document.getElementById('tun_interface_name');
-+	var infoEl = document.getElementById('tun_interface_info');
-+	var trafficBox = document.getElementById('tun_traffic_box');
- 	
+-function updateTunInterface(coreRunning, noTun, devName) {
+-	var card = document.getElementById('tun_interface_card');
+-	
 -	if (!coreRunning || noTun) {
-+	if (!coreRunning) {
- 		card.style.display = 'none';
- 		return;
- 	}
-+	if (noTun) {
-+		card.style.display = 'block';
-+		if (badge) badge.className = 'et-status-badge et-status-running';
-+		nameEl.textContent = '<%=translate("No TUN Mode")%>';
-+		infoEl.innerHTML = '<div class="et-metric-item"><div class="et-metric-info"><div class="et-metric-label"><%=translate("State")%></div><div class="et-metric-value"><%=translate("No TUN mode enabled; virtual network interface is not created")%></div></div></div>';
-+		if (trafficBox) trafficBox.style.display = 'none';
-+		return;
-+	}
- 	
- 	var ifname = devName || 'tun0';
- 	
-@@ -989,42 +1053,44 @@ function updateTunInterface(coreRunning, noTun, devName) {
- 				var response = JSON.parse(xhr.responseText);
+-		card.style.display = 'none';
+-		return;
+-	}
+-	
+-	var ifname = devName || 'tun0';
+-	
+-	var xhr = new XMLHttpRequest();
+-	xhr.open('GET', '<%=url("admin", "vpn", "easytier", "get_tun_info")%>?ifname=' + encodeURIComponent(ifname), true);
+-	xhr.onload = function() {
+-		if (xhr.status === 200) {
+-			try {
+-				var response = JSON.parse(xhr.responseText);
++function renderTunSnapshot() {
++	if (!tunSnapshot) return;
++	var response = tunSnapshot.response, ifname = tunSnapshot.ifname;
++	var card = document.getElementById('tun_interface_card'), badge = document.getElementById('tun_status_badge');
++	var nameEl = document.getElementById('tun_interface_name'), infoEl = document.getElementById('tun_interface_info');
++	var trafficBox = document.getElementById('tun_traffic_box');
  				if (response.success && response.exists) {
  					card.style.display = 'block';
 -					document.getElementById('tun_interface_name').textContent = ifname;
 +					if (badge) badge.className = 'et-status-badge et-status-running';
 +					if (trafficBox) trafficBox.style.display = 'block';
-+					nameEl.textContent = ifname;
++					nameEl.textContent = ETPrivacy.enabled() ? ETPrivacy.hidden : ifname;
  					
  					var html = '';
  					html += '<div class="et-metric-item">';
  					html += '<div class="et-metric-info">';
  					html += '<div class="et-metric-label">IPv4 <%=translate("Address")%></div>';
 -					html += '<div class="et-metric-value">' + (response.ip || '-') + '</div>';
-+					html += '<div class="et-metric-value">' + escapeHtmlStatus(response.ip || '-') + '</div>';
++					html += '<div class="et-metric-value">' + escapeHtmlStatus(ETPrivacy.enabled() ? ETPrivacy.field('ipv4', response.ip || '-') : response.ip || '-') + '</div>';
  					html += '</div></div>';
  					
  					html += '<div class="et-metric-item">';
  					html += '<div class="et-metric-info">';
  					html += '<div class="et-metric-label"><%=translate("Interface Netmask")%></div>';
 -					html += '<div class="et-metric-value">' + (response.netmask || '-') + '</div>';
-+					html += '<div class="et-metric-value">' + escapeHtmlStatus(response.netmask || '-') + '</div>';
++					html += '<div class="et-metric-value">' + escapeHtmlStatus(ETPrivacy.enabled() ? ETPrivacy.field('netmask', response.netmask || '-') : response.netmask || '-') + '</div>';
  					html += '</div></div>';
  					
  					if (response.ipv6) {
@@ -3158,7 +3386,7 @@ index 9608eef..e13f385 100644
  						html += '<div class="et-metric-info">';
  						html += '<div class="et-metric-label">IPv6 <%=translate("Address")%></div>';
 -						html += '<div class="et-metric-value">' + response.ipv6 + '</div>';
-+						html += '<div class="et-metric-value">' + escapeHtmlStatus(response.ipv6) + '</div>';
++						html += '<div class="et-metric-value">' + escapeHtmlStatus(ETPrivacy.enabled() ? ETPrivacy.field('ipv6', response.ipv6) : response.ipv6) + '</div>';
  						html += '</div></div>';
  					}
  					
@@ -3179,22 +3407,79 @@ index 9608eef..e13f385 100644
 -					document.getElementById('tun_interface_info').innerHTML = html;
 +					infoEl.innerHTML = html;
  					
- 					if (!tunTrafficChart) {
- 						initTunTrafficChart();
-@@ -1063,7 +1129,11 @@ function updateTunInterface(coreRunning, noTun, devName) {
- 					
- 					updateTunTrafficChart();
- 				} else {
--					card.style.display = 'none';
++				} else {
 +					card.style.display = 'block';
 +					if (badge) badge.className = 'et-status-badge et-status-stopped';
-+					nameEl.textContent = ifname + ' (<%=translate("Missing")%>)';
-+					infoEl.innerHTML = '<div class="et-metric-item"><div class="et-metric-info"><div class="et-metric-label"><%=translate("State")%></div><div class="et-metric-value" style="color:var(--error);"><%=translate("Virtual interface not found")%>: ' + escapeHtmlStatus(ifname) + '</div></div></div>';
++					nameEl.textContent = (ETPrivacy.enabled() ? ETPrivacy.hidden : ifname) + ' (<%=translate("Missing")%>)';
++					infoEl.innerHTML = '<div class="et-metric-item"><div class="et-metric-info"><div class="et-metric-label"><%=translate("State")%></div><div class="et-metric-value" style="color:var(--error);"><%=translate("Virtual interface not found")%>: ' + escapeHtmlStatus(ETPrivacy.enabled() ? ETPrivacy.hidden : ifname) + '</div></div></div>';
 +					if (trafficBox) trafficBox.style.display = 'none';
++				}
++}
++
++function updateTunInterface(coreRunning, noTun, devName) {
++	var card = document.getElementById('tun_interface_card');
++	var badge = document.getElementById('tun_status_badge');
++	var nameEl = document.getElementById('tun_interface_name');
++	var infoEl = document.getElementById('tun_interface_info');
++	var trafficBox = document.getElementById('tun_traffic_box');
++	var request = ++tunRequest, requestGeneration = ETPrivacy.generation();
++	if (!coreRunning || noTun) { tunSnapshot = null; nameEl.textContent = ''; infoEl.textContent = ''; }
++	if (!coreRunning) {
++		card.style.display = 'none';
++		return;
++	}
++	if (noTun) {
++		card.style.display = 'block';
++		if (badge) badge.className = 'et-status-badge et-status-running';
++		nameEl.textContent = '<%=translate("No TUN Mode")%>';
++		infoEl.innerHTML = '<div class="et-metric-item"><div class="et-metric-info"><div class="et-metric-label"><%=translate("State")%></div><div class="et-metric-value"><%=translate("No TUN mode enabled; virtual network interface is not created")%></div></div></div>';
++		if (trafficBox) trafficBox.style.display = 'none';
++		return;
++	}
++	
++	var ifname = devName || 'tun0';
++	
++	var xhr = new XMLHttpRequest();
++	xhr.open('GET', '<%=url("admin", "vpn", "easytier", "get_tun_info")%>?ifname=' + encodeURIComponent(ifname), true);
++	xhr.onload = function() {
++		if (request !== tunRequest || requestGeneration !== ETPrivacy.generation()) return;
++		if (xhr.status === 200) {
++			try {
++				var response = JSON.parse(xhr.responseText);
++                tunSnapshot = { response: response, ifname: ifname };
++                renderTunSnapshot();
++                if (response.success && response.exists) {
+ 					if (!tunTrafficChart) {
+ 						initTunTrafficChart();
+ 					}
+@@ -1062,8 +1168,7 @@ function updateTunInterface(coreRunning, noTun, devName) {
+ 					}
+ 					
+ 					updateTunTrafficChart();
+-				} else {
+-					card.style.display = 'none';
++
  				}
  			} catch (e) {
  				card.style.display = 'none';
-@@ -1099,7 +1169,7 @@ XHR.poll(3, '<%=url("admin", "vpn", "easytier", "api_status")%>', null, function
+@@ -1075,9 +1180,14 @@ function updateTunInterface(coreRunning, noTun, devName) {
+ 
+ var firstLoad = true;
+ XHR.poll(3, '<%=url("admin", "vpn", "easytier", "api_status")%>', null, function(x, data) {
+-	if (!data) return;
++	if (!data || !ETPrivacy.accepts(data.instance_id)) return;
++	if (ETPrivacy.instance(data.instance_id)) {
++		tunRequest++; tunSnapshot = null; lastTunRx = lastTunTx = 0;
++		if (typeof clearConnSnapshot === 'function') clearConnSnapshot();
++		document.getElementById('tun_interface_name').textContent = '';
++		document.getElementById('tun_interface_info').textContent = '';
++	}
+ 	updateStatus(data);
+-	
+ 	updateTunInterface(data.crunning, data.no_tun, data.dev_name);
+ 	
+ 	// 使用配置值初始化开关状态
+@@ -1099,7 +1209,7 @@ XHR.poll(3, '<%=url("admin", "vpn", "easytier", "api_status")%>', null, function
  <div class="version-modal" id="version_modal">
  	<div class="version-modal-content">
  		<div class="version-modal-title"><%=translate("Refresh Version")%></div>
@@ -4772,11 +5057,233 @@ index f3ed048..af486c5 100644
  //]]>
  </script>
  
+diff --git a/luci-app-easytier/luasrc/view/easytier/privacy.htm b/luci-app-easytier/luasrc/view/easytier/privacy.htm
+new file mode 100644
+index 0000000..d4ad02c
+--- /dev/null
++++ b/luci-app-easytier/luasrc/view/easytier/privacy.htm
+@@ -0,0 +1,169 @@
++<style>
++.et-privacy-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
++.et-privacy-controls button { min-height:32px; }
++.et-privacy-note { margin:8px 0; overflow-wrap:anywhere; }
++#et_copy_fallback { width:100%; min-height:140px; box-sizing:border-box; }
++</style>
++<script type="text/javascript">
++// Only the preference is stored. Snapshots and identity relations live in this page.
++var ETPrivacy = (function() {
++	'use strict';
++	var enabled = false, storageOK = true, scope = null, lastKnown = null, generation = 0;
++	var maps = Object.create(null), relations = Object.create(null), hostOwners = Object.create(null), listeners = [], resetListeners = [], retired = new Set();
++	var hidden = '<%:Hidden in privacy mode%>';
++	try { enabled = sessionStorage.getItem('easytier.privacy') === '1'; }
++	catch (e) { storageOK = false; }
++	function key(s) { return String(s).trim().toLowerCase().replace(/[ _-]/g, ''); }
++	function alias(type, value) {
++		value = String(value).trim();
++		if (!value || value === '-' || value === 'None') return '-';
++		var map = maps[type] || (maps[type] = new Map());
++		if (!map.has(value)) {
++			var n = map.size, label = '';
++			do { label = String.fromCharCode(65 + n % 26) + label; n = Math.floor(n / 26) - 1; } while (n >= 0);
++			map.set(value, type + ' ' + label);
++		}
++		return map.get(value);
++	}
++	function address(value, type) {
++		var m = String(value).trim().match(/^(.+?)(\/\d{1,3})?$/), v = m ? m[1] : String(value), suffix = m && m[2] || '';
++		v = v.replace(/^\[|\]$/g, '');
++		if (v.indexOf(':') !== -1) { try { v = new URL('http://[' + v + ']').hostname.replace(/^\[|\]$/g, ''); } catch(e) {} }
++		return alias(type || '<%:Address%>', v) + suffix;
++	}
++	function node(value) { return relations[value] || (relations[value] = alias('<%:Node%>', value)); }
++	var types = {};
++	function fields(type, names) { names.split(',').forEach(function(n) { types[key(n)] = type; }); }
++	fields('node', 'hostname,host name,peer id,node id,instance id,peer name,node name,my peer id,next hop,next hop hostname,next hop hostname lat first,next hop peer id,gateway peer id,from peer id,to peer id,from instance id,to instance id');
++	fields('network', 'network name,network');
++	fields('address', 'ipv4,ipv6,ip,ip address,virtual ipv4,virtual ip,ipv4 address,ipv6 address,interface ipv4,interface ipv6,next hop ipv4,next hop ipv4 lat first,next hop ipv6,source,address,local ip,remote ip,public ip,public ipv4,public ipv6,mac,netmask,interface netmask');
++	fields('subnet', 'cidr,route,route cidr,proxy cidr,proxy cidrs,destination,source ips,destination ips,ipv4 subnet,ipv6 subnet');
++	fields('endpoint', 'url,peer url,local addr,remote addr,local address,remote address,listener,listeners,connector,stun server,server,endpoint,runtime rpc portal,configured rpc portal');
++	fields('hidden', 'name,remark,remarks,description,comment,core binary,cli binary,configuration file,pending changes,migration notice,private key,public key,wireguard public key,fingerprint,virtual interface,dev name,runtime rpc whitelist,managed pid');
++	fields('number', 'value,route cost,path len,path len lat first,path latency lat first,next hop lat,next hop lat first,path length,path latency,next hop latency,next hop latency(ms),next hop cost,rx traffic,tx traffic,latency,latency(ms),lat(ms),cost,loss,loss rate,loss rate(%),rx,tx,rx bytes,tx bytes,rx packets,tx packets,mtu,port,ports,priority,count,uptime,rx speed,tx speed,download,upload,connections,hops');
++	fields('enum', 'udp stun type,tcp stun type,tunnel,tunnel protocol,transport type,nat type,nat,protocol,proto,type,action,direction,state,status,enabled,stateful,chain type,default action,console log level,startup mode,auto configure interface,auto configure firewall,binary management');
++	fields('version', 'version,core version');
++	fields('metric', 'metric name'); fields('labels', 'labels'); fields('peers', 'direct peers');
++	fields('number', 'cachehits,cachemisses,cachemaxsize,cachesize,defaultallows,defaultdrops,totalallows,totaldrops,rulehits,matched,allowed,dropped,hits,packets,bytes');
++	function endpoint(v) {
++		// Parse only an authority. Never retain userinfo, path, query or fragment.
++		var m = String(v).trim().match(/^(?:([a-z][a-z0-9+.-]*):\/\/)?(?:[^\s/@]*@)?(\[[0-9a-fA-F:.%]+\]|[^\s/:?#]+)(?::(\d{1,5}))?(?:[/?#].*)?$/);
++		if (!m || (m[1] && !/^(udp|tcp|quic|ws|wss|wg|wireguard|http|https|stun|stuns)$/.test(m[1]))) return hidden;
++		return (m[1] ? m[1] + '://' : '') + address(m[2]) + (m[3] ? ':' + m[3] : '');
++	}
++	function field(label, value) {
++		var t = types[key(label)], v = String(value).trim();
++		if (!v || v === '-' || v === 'None' || v === '<redacted>') return v || '-';
++		if (t === 'node') return node(v);
++		if (t === 'network') return alias('<%:Network%>', v);
++		if (t === 'address') return v.split(/[,;]\s*/).map(function(a) { return address(a); }).join(', ');
++		if (t === 'subnet') return v.split(/[,;]\s*/).map(function(a) {
++			var m = a.match(/^(.+)\/(\d{1,3})$/);
++			return m ? address(m[1], '<%:Subnet%>') + '/' + m[2] : alias('<%:Subnet%>', a);
++		}).join(', ');
++		if (t === 'metric') return /^(?:easytier_)?(?:traffic_|peer_|connection_|rpc_|compression_)[a-z0-9_]+$/.test(v) ? v : hidden;
++		if (t === 'labels') {
++			var result = [], rest = v;
++			while (rest) {
++				var l = rest.match(/^\s*([a-z_]+)=(?:"((?:[^"\\]|\\.)*)"|([^,]*))\s*(?:,|$)/);
++				if (!l) return hidden;
++				result.push((types[key(l[1])] ? l[1] : 'label') + '=' + field(l[1], l[2] === undefined ? l[3] : l[2])); rest = rest.slice(l[0].length);
++			}
++			return result.join(', ');
++		}
++		if (t === 'peers') return v.split(/,\s*/).map(function(p) {
++			var m = p.match(/^(\d+)\([^[]+\[[^\]]+\]\):\s*([\d.]+)ms$/);
++			return m ? node(m[1]) + ': ' + m[2] + 'ms' : hidden;
++		}).join(', ');
++		if (t === 'endpoint') return endpoint(v);
++		if (t === 'version') return /^v?\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.]+)?$/.test(v) ? v : hidden;
++		if (t === 'number') return /^[\d.,%+\- /():]+(?:\s*(?:[KMGT]?i?B|bps|ms|us|ns|s|sec|min|h|days?|packets)(?:\/s)?)?$/i.test(v) ? v : hidden;
++		if (t === 'enum') return /^(?:\d+|true|false|yes|no|enabled|disabled|running|stopped|connected|disconnected|established|up|down|unknown|openinternet|fullcone|restrictedcone|portrestrictedcone|symmetric|symudp|tcp|udp|quic|ws|wss|wg|wireguard|allow|accept|drop|deny|reject|inbound|outbound|forward|config|etcmd|error|warn|info|debug|trace|firmwaremanaged)$/i.test(v.replace(/[ _-]/g,'')) ? v : hidden;
++		return hidden;
++	}
++	function tableRows(text) {
++		var lines = text.trim().split(/\r?\n/);
++		if (!lines.length || !lines.every(function(l) { return /^\s*\|.*\|\s*$/.test(l); })) return null;
++		return lines.filter(function(l) { return !/^\s*\|[\s:|\-]+\|\s*$/.test(l); }).map(function(l) { return l.trim().slice(1,-1).split('|').map(function(c) { return c.trim(); }); });
++	}
++	function linkNode(id, host) {
++		var owner = hostOwners[host];
++		var a = relations[id] || (!owner ? relations[host] : null) || node(id);
++		relations[id] = a;
++		if (owner && owner !== id) { hostOwners[host] = '*'; relations[host] = alias('<%:Node%>', 'hostname:' + host); }
++		else { hostOwners[host] = id; relations[host] = a; }
++	}
++	function learn(rows, vertical) {
++		if (vertical) {
++			var id, host;
++			rows.forEach(function(r) { if (key(r[0]) === 'peerid') id = r[1]; if (key(r[0]) === 'hostname') host = r[1]; });
++			if (id && host) { linkNode(id, host); }
++			return;
++		}
++		if (!rows.length) return;
++		var ids = [], hosts = [];
++		rows[0].forEach(function(h,i) { if (/^(peerid|nodeid|mypeerid)$/.test(key(h))) ids.push(i); if (key(h) === 'hostname') hosts.push(i); });
++		rows.slice(1).forEach(function(r) {
++			// Identity is proven by the same row, never by an address shared by peers.
++			if (ids.length && hosts.length && r[ids[0]] && r[hosts[0]]) {
++				linkNode(r[ids[0]], r[hosts[0]]);
++			}
++		});
++	}
++	function text(raw, tab, force) {
++		if (!enabled && !force) return raw;
++		raw = String(raw || ''); if (!raw.trim()) return '';
++		var rows = tableRows(raw);
++		if (rows && rows.length) {
++			var vertical = tab === 'node' || (rows[0].length === 2 && types[key(rows[0][0])]);
++			learn(rows, vertical);
++			var headers = rows[0];
++			return rows.map(function(r,i) {
++				if (r.length !== headers.length) return '| ' + hidden + ' |';
++				return '| ' + r.map(function(v,j) {
++					if (vertical) return j === 0 ? (types[key(v)] ? v : hidden) : field(r[0], v);
++					return i === 0 ? (types[key(v)] ? v : hidden) : field(headers[j], v);
++				}).join(' | ') + ' |';
++			}).join('\n');
++		}
++		return raw.split(/\r?\n/).map(function(line) {
++			if (!line.trim()) return '';
++			// Prometheus metrics: only numeric samples and known label types survive.
++			var m = line.match(/^((?:easytier_)?(?:traffic_|peer_|connection_|rpc_|compression_)[a-z0-9_]+)(?:\{(.*)\})?\s+(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$/);
++			if (tab === 'stats' && m) {
++				var labels = [], valid = true, rest = m[2] || '';
++				while (rest) {
++					var l = rest.match(/^\s*([a-z_]+)="((?:[^"\\]|\\.)*)"\s*(?:,\s*|$)/);
++					if (!l) { valid = false; break; }
++					labels.push((types[key(l[1])] ? l[1] : 'label') + '="' + field(l[1], l[2]) + '"'); rest = rest.slice(l[0].length);
++				}
++				return valid ? m[1] + (labels.length ? '{' + labels.join(',') + '}' : '') + ' ' + m[3] : hidden;
++			}
++			var kv = line.match(/^\s*([A-Za-z][A-Za-z0-9 _()-]*)\s*[:=]\s*(.*?)\s*,?$/);
++			if (kv && types[key(kv[1])]) return kv[1] + ': ' + field(kv[1], kv[2].replace(/^"(.*)"$/, '$1'));
++			return hidden;
++		}).join('\n');
++	}
++	function notify() { listeners.forEach(function(fn) { fn(); }); }
++	function set(value) {
++		enabled = !!value;
++		try { sessionStorage.setItem('easytier.privacy', enabled ? '1' : '0'); } catch(e) { storageOK = false; }
++		notify();
++	}
++	function instance(id) {
++		id = id || '';
++		if (scope === id || retired.has(id)) return false;
++		if (lastKnown && id && lastKnown !== id) retired.add(lastKnown);
++		scope = id; generation++;
++		if (id && lastKnown !== id) { maps = Object.create(null); relations = Object.create(null); hostOwners = Object.create(null); }
++		if (id) lastKnown = id;
++		resetListeners.forEach(function(fn) { fn(); });
++		return true;
++	}
++	function notice(raw, pending) {
++		if (!enabled) return raw;
++		return raw ? (pending ? '<%:Configuration pending; restart EasyTier to apply%>' : '<%:Runtime unavailable; check configuration and RPC status%>') : '';
++	}
++	return { accepts: function(id) { return !retired.has(id || ''); }, onReset: function(fn) { resetListeners.push(fn); }, on: function(fn) { listeners.push(fn); }, enabled: function() { return enabled; }, storageOK: function() { return storageOK; }, set:set, text:text, field:field, instance:instance, generation:function() { return generation; }, notice:notice, hidden:hidden };
++})();
++</script>
+diff --git a/luci-app-easytier/po/templates/easytier.pot b/luci-app-easytier/po/templates/easytier.pot
+index eb48ff7..a62924d 100644
+--- a/luci-app-easytier/po/templates/easytier.pot
++++ b/luci-app-easytier/po/templates/easytier.pot
+@@ -1522,3 +1522,42 @@ msgstr ""
+ 
+ msgid "Allow this web gateway instance to relay data traffic"
+ msgstr ""
++
++msgid "Privacy mode"
++msgstr ""
++
++msgid "Copy anonymized content"
++msgstr ""
++
++msgid "Privacy mode is enabled"
++msgstr ""
++
++msgid "Privacy mode is disabled"
++msgstr ""
++
++msgid "Hidden in privacy mode"
++msgstr ""
++
++msgid "Network"
++msgstr ""
++
++msgid "Node"
++msgstr ""
++
++msgid "Subnet"
++msgstr ""
++
++msgid "Only identifying information on this status page is hidden. Configuration, logs, developer tools and content outside this page may still contain original data."
++msgstr ""
++
++msgid "Copy failed. Select and copy the anonymized text manually."
++msgstr ""
++
++msgid "Storage unavailable; enable privacy mode again after reloading."
++msgstr ""
++
++msgid "Configuration pending; restart EasyTier to apply"
++msgstr ""
++
++msgid "Runtime unavailable; check configuration and RPC status"
++msgstr ""
 diff --git a/luci-app-easytier/po/zh_Hans/easytier.po b/luci-app-easytier/po/zh_Hans/easytier.po
-index ed9ea42..9234c6e 100644
+index ed9ea42..d9d9c55 100644
 --- a/luci-app-easytier/po/zh_Hans/easytier.po
 +++ b/luci-app-easytier/po/zh_Hans/easytier.po
-@@ -2386,3 +2386,90 @@ msgstr "网关转发数据"
+@@ -2386,3 +2386,129 @@ msgstr "网关转发数据"
  
  msgid "Allow this web gateway instance to relay data traffic"
  msgstr "允许本 Web 网关实例转发数据流量"
@@ -4867,6 +5374,45 @@ index ed9ea42..9234c6e 100644
 +
 +msgid "extra_args must not contain -r/--rpc-portal/--rpc-portal-whitelist"
 +msgstr "额外参数不允许包含 -r/--rpc-portal/--rpc-portal-whitelist"
++
++msgid "Privacy mode"
++msgstr "隐私模式"
++
++msgid "Copy anonymized content"
++msgstr "复制脱敏内容"
++
++msgid "Privacy mode is enabled"
++msgstr "隐私模式已开启"
++
++msgid "Privacy mode is disabled"
++msgstr "隐私模式已关闭"
++
++msgid "Hidden in privacy mode"
++msgstr "该内容在隐私模式下隐藏"
++
++msgid "Network"
++msgstr "网络"
++
++msgid "Node"
++msgstr "节点"
++
++msgid "Subnet"
++msgstr "网段"
++
++msgid "Only identifying information on this status page is hidden. Configuration, logs, developer tools and content outside this page may still contain original data."
++msgstr "仅隐藏本状态页中的识别信息。配置、日志、浏览器开发者工具及页面外内容仍可能含原始数据。"
++
++msgid "Copy failed. Select and copy the anonymized text manually."
++msgstr "复制失败，请手动选择并复制脱敏文本。"
++
++msgid "Storage unavailable; enable privacy mode again after reloading."
++msgstr "存储不可用，刷新后需重新开启隐私模式。"
++
++msgid "Configuration pending; restart EasyTier to apply"
++msgstr "配置待应用，请重启 EasyTier 生效"
++
++msgid "Runtime unavailable; check configuration and RPC status"
++msgstr "运行状态不可用，请检查配置和 RPC 状态"
 diff --git a/luci-app-easytier/root/etc/config/easytier b/luci-app-easytier/root/etc/config/easytier
 index 2fb84e3..6d83032 100644
 --- a/luci-app-easytier/root/etc/config/easytier
