@@ -95,10 +95,12 @@ class EasyTierPatchTests(unittest.TestCase):
         (self.feed / "luci-app-easytier").mkdir()
         (self.feed / "luci-app-easytier/root/etc/init.d").mkdir(parents=True)
         (self.feed / "luci-app-easytier/root/etc/init.d/easytier").write_text("check_bin() { download; }\n")
+        (self.feed / "luci-app-easytier/obsolete.htm").write_text("<div>obsolete</div>\n")
         self._git("add", ".")
         self._git("-c", "user.name=Feed Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "fixture")
         (self.feed / "easytier-noweb/Makefile").write_text("prepare: wget && unzip && rm\n")
-        (self.feed / "luci-app-easytier/root/etc/init.d/easytier").write_text("check_bin() { return 1; }\n")
+        (self.feed / "luci-app-easytier/root/etc/init.d/easytier").write_text("CORE_BIN=\"/usr/bin/easytier-core\"\n")
+        (self.feed / "luci-app-easytier/obsolete.htm").unlink()
         addition = self.feed / "luci-app-easytier/privacy.htm"
         addition.write_text("<script>/* fixture */</script>\n")
         self._git("add", "--intent-to-add", "--", "luci-app-easytier/privacy.htm")
@@ -140,6 +142,7 @@ class EasyTierPatchTests(unittest.TestCase):
         patcher.stage_patch(self.root, self.lock)
         self.assertEqual((self.feed / "luci-app-easytier/privacy.htm").read_text(),
                          "<script>/* fixture */</script>\n")
+        self.assertFalse((self.feed / "luci-app-easytier/obsolete.htm").exists())
         self.assertTrue(installer.feed_lock.easytier_patch_matches(self.feed, self.patch_path))
         self._git("diff", "--cached", "--exit-code")
         patcher.stage_patch(self.root, self.lock)
@@ -175,11 +178,16 @@ class EasyTierPatchTests(unittest.TestCase):
         cbi = app_root / "luasrc/model/cbi/easytier.lua"
         status_cbi = app_root / "luasrc/model/cbi/easytier_status.lua"
         cli_view = app_root / "luasrc/view/easytier/easytier_cli.htm"
+        status_view = app_root / "luasrc/view/easytier/easytier_status.htm"
         upload_view = app_root / "luasrc/view/easytier/easytier_upload.htm"
+        default_uci = app_root / "root/etc/config/easytier"
+        example_uci = ROOT / "package/et-route-a/files/usr/share/et-route-a/easytier.uci.example"
 
-        for sh_file in (init_script, download_sh):
-            res = subprocess.run(["sh", "-n", str(sh_file)], capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(download_sh.exists(), "obsolete download.sh must be removed")
+        self.assertFalse(upload_view.exists(), "obsolete easytier_upload.htm must be removed")
+
+        res = subprocess.run(["sh", "-n", str(init_script)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
         luac = ROOT / "staging_dir/hostpkg/bin/luac5.1"
         if luac.is_file():
@@ -188,6 +196,12 @@ class EasyTierPatchTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr)
 
         init_text = init_script.read_text()
+        self.assertIn('CORE_BIN="/usr/bin/easytier-core"', init_text)
+        self.assertIn('WEB_BIN="/usr/bin/easytier-web"', init_text)
+        self.assertNotIn("easytierbin", init_text)
+        self.assertNotIn("webbin", init_text)
+        self.assertNotIn("download.sh", init_text)
+        self.assertNotIn("check_bin(", init_text)
         self.assertIn("normalize_rpc_portal()", init_text)
         self.assertIn("normalize_rpc_portal_whitelist()", init_text)
         self.assertIn("ET_RPC_PORTAL=", init_text)
@@ -207,15 +221,22 @@ class EasyTierPatchTests(unittest.TestCase):
         self.assertNotIn('[ -z "$expected_ticks" ]', init_text)
 
         makefile_text = (app_root / "Makefile").read_text()
-        self.assertIn("PKG_RELEASE:=6", makefile_text)
+        self.assertIn("PKG_RELEASE:=7", makefile_text)
+
+        default_uci_text = default_uci.read_text()
+        self.assertNotIn("easytierbin", default_uci_text)
+        self.assertNotIn("webbin", default_uci_text)
+        self.assertNotIn("easytierbin", example_uci.read_text())
 
         ctrl_text = controller.read_text()
+        self.assertIn('FIRMWARE_CORE_BIN = "/usr/bin/easytier-core"', ctrl_text)
         self.assertIn('FIRMWARE_CLI_BIN = "/usr/bin/easytier-cli"', ctrl_text)
+        self.assertIn('FIRMWARE_WEB_BIN = "/usr/bin/easytier-web"', ctrl_text)
         self.assertNotIn('gsub("easytier%-core$", "easytier-cli")', ctrl_text)
         self.assertIn("firmware_managed = true", ctrl_text)
         self.assertNotIn("e.config_file", ctrl_text)
         self.assertIn("inspect_managed_core()", ctrl_text)
-        self.assertIn('read_proc_env_var(actual_pid, "ET_MANAGED_TOKEN")', ctrl_text)
+        self.assertIn('read_proc_env_var(pid, "ET_MANAGED_TOKEN")', ctrl_text)
         self.assertIn("check_loopback_tcp_listen_owner(", ctrl_text)
         self.assertIn('"/proc/net/tcp"', ctrl_text)
         self.assertIn("same_running_instance(", ctrl_text)
@@ -223,12 +244,20 @@ class EasyTierPatchTests(unittest.TestCase):
         self.assertIn("acquire_part_lock(", ctrl_text)
         self.assertIn('local argv = { "-p", runtime_rpc }', ctrl_text)
         self.assertIn('"Runtime RPC Portal: "', ctrl_text)
+        for deprecated in (
+            "easytierbin", "webbin", "wrapper_rpc_override", "wrapper_only_mismatch",
+            "Migration Notice", "upload_binary", "download_easytier", "download_progress",
+            "cancel_download", "get_upload_config", "save_upload_config", "get_disk_space",
+            "github_proxys", "fallback_version", "easytier_upload",
+        ):
+            self.assertNotIn(deprecated, ctrl_text, f"deprecated token {deprecated} remains in controller")
 
         cbi_text = cbi.read_text()
         self.assertIn('require "luci.controller.easytier"', cbi_text)
         self.assertIn('nixio.open_flags("wronly", "creat", "excl")', cbi_text)
         self.assertIn("nixio.fs.rename(tmp_path, file)", cbi_text)
         self.assertIn('log.default = "error"', cbi_text)
+        self.assertNotIn("Legacy configurations", cbi_text)
 
         cli_text = cli_view.read_text()
         self.assertNotIn("indexOf('<svg')", cli_text)
@@ -236,8 +265,12 @@ class EasyTierPatchTests(unittest.TestCase):
         self.assertIn("et_conninfo_pending_banner", cli_text)
         self.assertIn("lastConnInstanceId", cli_text)
 
-        status_text = (app_root / "luasrc/view/easytier/easytier_status.htm").read_text()
+        status_text = status_view.read_text()
         self.assertIn("et_status_pending_banner", status_text)
+        self.assertIn("easytier_programs_card", status_text)
+        self.assertIn("Managed by Firmware", status_text)
+        self.assertIn("clear_version_cache", status_text)
+        self.assertNotIn("compareVersion", status_text)
 
         for scan_root in (app_root / "luasrc", app_root / "root"):
             for path in scan_root.rglob("*"):
@@ -245,7 +278,6 @@ class EasyTierPatchTests(unittest.TestCase):
                     text = path.read_text(errors="replace")
                     self.assertNotIn("api.github.com", text, f"unexpected GitHub API call in {path}")
                     self.assertNotIn("img.shields.io", text, f"unexpected shields.io embed in {path}")
-        self.assertIn("Managed by Firmware", upload_view.read_text())
 
 
 class EasyTierProviderContractTests(unittest.TestCase):

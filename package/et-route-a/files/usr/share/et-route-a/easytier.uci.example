@@ -3,7 +3,6 @@
 # init script reads easytier.@easytier[0].
 config easytier 'ra_core'
 	option enabled '1'
-	option easytierbin '/usr/bin/easytier-core'
 	option etcmd 'config'
 	option rpc_portal '127.0.0.1:15888'
 	option rpc_portal_whitelist '127.0.0.1/32'
