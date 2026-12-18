@@ -16,7 +16,7 @@ index c68957f..e856eeb 100644
  endef
  
 diff --git a/luci-app-easytier/Makefile b/luci-app-easytier/Makefile
-index aaa3ca6..d0b4794 100644
+index aaa3ca6..6670c46 100644
 --- a/luci-app-easytier/Makefile
 +++ b/luci-app-easytier/Makefile
 @@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
@@ -24,7 +24,7 @@ index aaa3ca6..d0b4794 100644
  
  PKG_VERSION:=$(or $(EASYTIER_VERSION),2.7.0)
 -PKG_RELEASE:=1
-+PKG_RELEASE:=7
++PKG_RELEASE:=8
  
  PKG_PO_VERSION:=$(PKG_VERSION)
  
@@ -44,7 +44,7 @@ index aaa3ca6..d0b4794 100644
  
  include $(TOPDIR)/feeds/luci/luci.mk
 diff --git a/luci-app-easytier/luasrc/controller/easytier.lua b/luci-app-easytier/luasrc/controller/easytier.lua
-index a220795..be72202 100644
+index a220795..374cf8e 100644
 --- a/luci-app-easytier/luasrc/controller/easytier.lua
 +++ b/luci-app-easytier/luasrc/controller/easytier.lua
 @@ -1,14 +1,163 @@
@@ -963,8 +963,9 @@ index a220795..be72202 100644
  	e.port = (port or 0)
  	e.cenabled = uci:get_first("easytier", "easytier", "enabled") == "1"
  	e.wenabled = uci:get_first("easytier", "easytier", "web_enabled") == "1"
+-	
 +	e.firmware_managed = true
- 	
++
  	-- 使用 Lua 原生计算运行时长
 -	e.etsta = calc_uptime("/tmp/easytier_time")
 -	e.etwebsta = calc_uptime("/tmp/easytierweb_time")
@@ -1024,7 +1025,8 @@ index a220795..be72202 100644
 -		if e.etwebtag == "" or e.etwebtag == nil then e.etwebtag = "unknown" end
 -		local f = io.open("/tmp/easytierweb.tag", "w")
 -		if f then f:write(e.etwebtag); f:close() end
--	end
++		e.etsta = ""
+ 	end
 -	
 -	e.no_tun = uci:get_first("easytier", "easytier", "no_tun") == "1"
 -	e.dev_name = uci:get_first("easytier", "easytier", "tunname") or "tun0"
@@ -1060,7 +1062,8 @@ index a220795..be72202 100644
 -	
 -	http.write_json(config)
 -end
--
++	e.etwebsta = calc_uptime("/tmp/easytierweb_time")
+ 
 -function save_upload_config()
 -	local uci = require "luci.model.uci".cursor()
 -	local http = require "luci.http"
@@ -1075,10 +1078,8 @@ index a220795..be72202 100644
 -	if not data then
 -		http.write_json({success = false, message = "Invalid JSON data"})
 -		return
-+		e.etsta = ""
- 	end
-+	e.etwebsta = calc_uptime("/tmp/easytierweb_time")
- 	
+-	end
+-	
 -	-- 保存配置
 -	uci:set("easytier", "@easytier[0]", "easytierbin", data.easytierbin or "/usr/bin/easytier-core")
 -	uci:set("easytier", "@easytier[0]", "webbin", data.webbin or "/usr/bin/easytier-web")
@@ -1190,16 +1191,17 @@ index a220795..be72202 100644
 -			return
  		end
  	end
- 	
+-	
 -	http.write_json({success = false, message = "Unable to query disk space"})
++
 +	local command4 = io.popen('test ! -z "`pidof easytier-web`" && (top -b -n1 | grep -E "$(pidof easytier-web)" 2>/dev/null | grep -v grep | awk \'{for (i=1;i<=NF;i++) {if ($i ~ /easytier-web/) break; else cpu=i}} END {print $cpu}\')')
 +	e.etwebcpu = command4 and command4:read("*all") or ""
 +	if command4 then command4:close() end
-+	
++
 +	local command5 = io.popen("test ! -z `pidof easytier-web` && (cat /proc/$(pidof easytier-web | awk '{print $NF}')/status | grep -w VmRSS | awk '{printf \"%.2f MB\", $2/1024}')")
 +	e.etwebram = command5 and command5:read("*all") or ""
 +	if command5 then command5:close() end
-+	
++
 +	-- 固件/软件包统一托管二进制：仅检查固定标准路径安装状态与本地版本
 +	e.core_installed = is_executable_file(FIRMWARE_CORE_BIN)
 +	e.cli_installed = is_executable_file(FIRMWARE_CLI_BIN)
@@ -1219,19 +1221,20 @@ index a220795..be72202 100644
  
  function get_tun_info()
  	luci.http.prepare_content("application/json")
- 	
+-	
 -	local ifname = luci.http.formvalue("ifname") or "tun0"
 -	
 -	local exists = luci.sys.exec("ip link show " .. ifname .. " >/dev/null 2>&1 && echo 1 || echo 0")
 -	if not exists:match("1") then
 -		luci.http.write('{"success":false,"exists":false}')
++
 +	local ifname = trim_str(luci.http.formvalue("ifname"))
 +	if ifname == "" then ifname = "tun0" end
 +	if not is_valid_ifname(ifname) then
 +		luci.http.write_json({ success = false, exists = false, ifname = ifname, error = "Invalid interface name" })
  		return
  	end
- 	
+-	
 -	local ifconfig_out = luci.sys.exec("ifconfig " .. ifname .. " 2>/dev/null")
 -	
 -	local ip = ifconfig_out:match("inet addr:([%d%.]+)") or ifconfig_out:match("inet ([%d%.]+)")
@@ -1253,11 +1256,7 @@ index a220795..be72202 100644
 -		end
 -	else
 -		netmask = netmask_full
-+	local link_res = run_command_capture("/sbin/ip", { "link", "show", "dev", ifname }, 2000, 8192, 4096)
-+	if not link_res.ok then
-+		luci.http.write_json({ success = false, exists = false, ifname = ifname })
-+		return
- 	end
+-	end
 -	
 -	local ipv6_cmd = luci.sys.exec("ip -6 addr show " .. ifname .. " 2>/dev/null | grep 'inet6' | head -n1 | awk '{print $2}'")
 -	local ipv6 = ipv6_cmd:gsub("%s", "")
@@ -1265,6 +1264,12 @@ index a220795..be72202 100644
 -	
 -	local mtu = ifconfig_out:match("MTU:(%d+)") or luci.sys.exec("ip link show " .. ifname .. " 2>/dev/null | head -n1 | sed -n 's/.*mtu \\([0-9]*\\).*/\\1/p'"):gsub("%s", "")
 -	
++
++	local link_res = run_command_capture("/sbin/ip", { "link", "show", "dev", ifname }, 2000, 8192, 4096)
++	if not link_res.ok then
++		luci.http.write_json({ success = false, exists = false, ifname = ifname })
++		return
++	end
 +
 +	local link_out = link_res.stdout or ""
 +	local mtu = link_out:match("mtu%s+(%d+)") or ""
@@ -1552,7 +1557,7 @@ index a220795..be72202 100644
  function get_wlog()
      local log = ""
      local files = {"/tmp/easytierweb.log"}
-@@ -586,70 +1074,210 @@ function clear_wlog()
+@@ -586,70 +1074,206 @@ function clear_wlog()
  end
  
  function clear_version_cache()
@@ -1718,9 +1723,9 @@ index a220795..be72202 100644
 +		nixio.fs.rename(tmp, target)
 +	else
 +		nixio.fs.remove(tmp)
-+	end
-+end
-+
+ 	end
+ end
+ 
 +local function delete_conninfo_cache(scope_dir, name)
 +	nixio.fs.remove(conninfo_cache_path(scope_dir, name))
 +end
@@ -1728,7 +1733,7 @@ index a220795..be72202 100644
 +local function classify_cli_failure(part_name, rpc_portal, res)
 +	if res.timed_out then
 +		return "Error: " .. i18n.translate("RPC query timed out")
- 	end
++	end
 +	local combined = (res.stdout or "") .. "\n" .. (res.stderr or "")
 +	if part_name == "vpn_portal" and combined:find("Wireguard VPN Portal Not Started", 1, true) then
 +		return "ERROR: Wireguard VPN Portal Not Started"
@@ -1756,8 +1761,6 @@ index a220795..be72202 100644
 +	local log_level = (core_state.LOG_LEVEL and core_state.LOG_LEVEL ~= "") and core_state.LOG_LEVEL or trim_str(uci:get_first("easytier", "easytier", "log"))
 +	if log_level == "" then log_level = "error" end
 +	local no_tun, dev_name = resolve_tun_config(uci, core_info)
-+	local auto_if = (core_state.AUTO_IF and core_state.AUTO_IF ~= "") and core_state.AUTO_IF or (uci:get_first("easytier", "easytier", "auto_config_interface") or "1")
-+	local auto_fw = (core_state.AUTO_FW and core_state.AUTO_FW ~= "") and core_state.AUTO_FW or (uci:get_first("easytier", "easytier", "auto_config_firewall") or "1")
 +	local ver = get_binary_version("/tmp/easytier.tag", FIRMWARE_CORE_BIN)
 +	local rt_rpc = core_info.runtime_rpc_portal or "-"
 +	local rt_wl = core_info.runtime_rpc_whitelist or "-"
@@ -1772,8 +1775,6 @@ index a220795..be72202 100644
 +		"Runtime RPC Whitelist: " .. rt_wl,
 +		"Console Log Level: " .. log_level,
 +		"Virtual Interface: " .. (no_tun and "No TUN Mode" or dev_name),
-+		"Auto Configure Interface: " .. auto_if,
-+		"Auto Configure Firewall: " .. auto_fw,
 +		"Binary Management: Firmware Managed"
 +	}
 +	if desired and desired.valid and desired.configured_rpc_portal and desired.configured_rpc_portal ~= rt_rpc then
@@ -1786,8 +1787,8 @@ index a220795..be72202 100644
 +		lines[#lines + 1] = "Configuration File: /etc/easytier/config.toml (content omitted for security; edit in EasyTier Core tab)"
 +	end
 +	return table.concat(lines, "\n")
- end
- 
++end
++
  function act_conninfo()
  	local e = {}
  	local uci = require "luci.model.uci".cursor()
@@ -1801,7 +1802,7 @@ index a220795..be72202 100644
  	local want_cli, want_local = {}, {}
  	if parts and parts ~= "" then
  		for name in parts:gmatch("[%w_]+") do
-@@ -670,56 +1298,137 @@ function act_conninfo()
+@@ -670,56 +1294,137 @@ function act_conninfo()
  		end
  	end
  
@@ -1977,7 +1978,167 @@ index a220795..be72202 100644
  	luci.http.write_json(e)
  end
  
-@@ -961,389 +1670,3 @@ function toggle_web()
+@@ -727,18 +1432,16 @@ end
+ function get_web_config()
+ 	luci.http.prepare_content("application/json")
+ 	local uci = require "luci.model.uci".cursor()
+-	
++
+ 	local config = {
+ 		web_enabled = uci:get_first("easytier", "easytier", "web_enabled") or "0",
+ 		web_db_path = uci:get_first("easytier", "easytier", "web_db_path") or "/etc/easytier/et.db",
+ 		web_protocol = uci:get_first("easytier", "easytier", "web_protocol") or "udp",
+ 		web_port = uci:get_first("easytier", "easytier", "web_port") or "22020",
+-		web_fw_web = uci:get_first("easytier", "easytier", "web_fw_web") or "0",
+ 		web_api_port = uci:get_first("easytier", "easytier", "web_api_port") or "11211",
+ 		web_html_port = uci:get_first("easytier", "easytier", "web_html_port") or "11211",
+ 		web_api_addr = uci:get_first("easytier", "easytier", "web_api_addr") or "0.0.0.0",
+ 		web_html_addr = uci:get_first("easytier", "easytier", "web_html_addr") or "0.0.0.0",
+-		web_fw_api = uci:get_first("easytier", "easytier", "web_fw_api") or "0",
+ 		web_api_host = uci:get_first("easytier", "easytier", "web_api_host") or "",
+ 		web_geoip_db = uci:get_first("easytier", "easytier", "web_geoip_db") or "",
+ 		web_disable_registration = uci:get_first("easytier", "easytier", "web_disable_registration") or "0",
+@@ -767,24 +1470,22 @@ function get_web_config()
+ 		web_web_instance_id = uci:get_first("easytier", "easytier", "web_web_instance_id") or "",
+ 		web_web_instance_api_base_url = uci:get_first("easytier", "easytier", "web_web_instance_api_base_url") or ""
+ 	}
+-	
++
+ 	luci.http.write_json(config)
+ end
+ 
+ function save_web_config()
+ 	local uci = require "luci.model.uci".cursor()
+ 	local http = require "luci.http"
+-	
++
+ 	local web_enabled = http.formvalue("web_enabled") or "0"
+ 	local web_db_path = http.formvalue("web_db_path") or "/etc/easytier/et.db"
+ 	local web_protocol = http.formvalue("web_protocol") or "udp"
+ 	local web_port = http.formvalue("web_port") or "22020"
+-	local web_fw_web = http.formvalue("web_fw_web") or "0"
+ 	local web_api_port = http.formvalue("web_api_port") or "11211"
+ 	local web_html_port = http.formvalue("web_html_port") or "11211"
+ 	local web_api_addr = http.formvalue("web_api_addr") or "0.0.0.0"
+ 	local web_html_addr = http.formvalue("web_html_addr") or "0.0.0.0"
+-	local web_fw_api = http.formvalue("web_fw_api") or "0"
+ 	local web_api_host = http.formvalue("web_api_host") or ""
+ 	local web_geoip_db = http.formvalue("web_geoip_db") or ""
+ 	local web_disable_registration = http.formvalue("web_disable_registration") or "0"
+@@ -812,17 +1513,15 @@ function save_web_config()
+ 	local web_internal_auth_token = http.formvalue("web_internal_auth_token") or ""
+ 	local web_web_instance_id = http.formvalue("web_web_instance_id") or ""
+ 	local web_web_instance_api_base_url = http.formvalue("web_web_instance_api_base_url") or ""
+-	
++
+ 	uci:set("easytier", "@easytier[0]", "web_enabled", web_enabled)
+ 	uci:set("easytier", "@easytier[0]", "web_db_path", web_db_path)
+ 	uci:set("easytier", "@easytier[0]", "web_protocol", web_protocol)
+ 	uci:set("easytier", "@easytier[0]", "web_port", web_port)
+-	uci:set("easytier", "@easytier[0]", "web_fw_web", web_fw_web)
+ 	uci:set("easytier", "@easytier[0]", "web_api_port", web_api_port)
+ 	uci:set("easytier", "@easytier[0]", "web_html_port", web_html_port)
+ 	uci:set("easytier", "@easytier[0]", "web_api_addr", web_api_addr)
+ 	uci:set("easytier", "@easytier[0]", "web_html_addr", web_html_addr)
+-	uci:set("easytier", "@easytier[0]", "web_fw_api", web_fw_api)
+ 	uci:set("easytier", "@easytier[0]", "web_api_host", web_api_host)
+ 	uci:set("easytier", "@easytier[0]", "web_geoip_db", web_geoip_db)
+ 	uci:set("easytier", "@easytier[0]", "web_disable_registration", web_disable_registration)
+@@ -850,46 +1549,46 @@ function save_web_config()
+ 	uci:set("easytier", "@easytier[0]", "web_internal_auth_token", web_internal_auth_token)
+ 	uci:set("easytier", "@easytier[0]", "web_web_instance_id", web_web_instance_id)
+ 	uci:set("easytier", "@easytier[0]", "web_web_instance_api_base_url", web_web_instance_api_base_url)
+-	
++
+ 	uci:commit("easytier")
+-	
++
+ 	http.prepare_content("application/json")
+ 	http.write_json({success = true})
+ end
+ 
+ function reset_database()
+ 	luci.http.prepare_content("application/json")
+-	
++
+ 	local json = require "luci.jsonc"
+ 	local nixio = require "nixio"
+-	
++
+ 	-- 从请求中获取数据库路径
+ 	local req_data = json.parse(luci.http.content())
+ 	if not req_data or not req_data.db_path then
+ 		luci.http.write_json({success = false, message = "Missing db_path parameter"})
+ 		return
+ 	end
+-	
++
+ 	local db_path = req_data.db_path
+-	
++
+ 	-- 安全检查：路径必须是绝对路径且不能是根目录或系统关键目录
+-	if not db_path:match("^/") or db_path == "/" or 
+-	   db_path:match("^/bin") or db_path:match("^/sbin") or 
++	if not db_path:match("^/") or db_path == "/" or
++	   db_path:match("^/bin") or db_path:match("^/sbin") or
+ 	   db_path:match("^/usr/bin") or db_path:match("^/usr/sbin") or
+ 	   db_path:match("^/lib") or db_path:match("^/boot") then
+ 		luci.http.write_json({success = false, message = "Invalid database path"})
+ 		return
+ 	end
+-	
++
+ 	-- 构建要删除的文件列表
+ 	local files_to_delete = {
+ 		db_path,
+ 		db_path .. "-wal",
+ 		db_path .. "-shm"
+ 	}
+-	
++
+ 	local deleted_files = {}
+-	
++
+ 	-- 删除文件
+ 	for _, file in ipairs(files_to_delete) do
+ 		if nixio.fs.access(file) then
+@@ -899,7 +1598,7 @@ function reset_database()
+ 			end
+ 		end
+ 	end
+-	
++
+ 	if #deleted_files > 0 then
+ 		luci.http.write_json({
+ 			success = true,
+@@ -918,7 +1617,7 @@ function check_web_status()
+ 	local running = luci.sys.call("pgrep easytier-web >/dev/null") == 0
+ 	local uci = require "luci.model.uci".cursor()
+ 	local port = uci:get_first("easytier", "easytier", "web_html_port") or "11211"
+-	
++
+ 	luci.http.prepare_content("application/json")
+ 	luci.http.write_json({
+ 		running = running,
+@@ -937,7 +1636,7 @@ function toggle_core()
+ 	local uci = require "luci.model.uci".cursor()
+ 	uci:set("easytier", uci:get_first("easytier", "easytier"), "enabled", enabled)
+ 	uci:commit("easytier")
+-	
++
+ 	if enabled == "1" then
+ 		luci.sys.exec("/etc/init.d/easytier start >/dev/null 2>&1 &")
+ 	else
+@@ -952,7 +1651,7 @@ function toggle_web()
+ 	local uci = require "luci.model.uci".cursor()
+ 	uci:set("easytier", uci:get_first("easytier", "easytier"), "web_enabled", enabled)
+ 	uci:commit("easytier")
+-	
++
+ 	if enabled == "1" then
+ 		luci.sys.exec("/etc/init.d/easytier start >/dev/null 2>&1 &")
+ 	else
+@@ -961,389 +1660,3 @@ function toggle_web()
  	luci.http.prepare_content("application/json")
  	luci.http.write_json({success = true})
  end
@@ -2368,7 +2529,7 @@ index a220795..be72202 100644
 -	luci.http.write_json({success = true})
 -end
 diff --git a/luci-app-easytier/luasrc/model/cbi/easytier.lua b/luci-app-easytier/luasrc/model/cbi/easytier.lua
-index bfc7f18..776648c 100644
+index bfc7f18..63a78c3 100644
 --- a/luci-app-easytier/luasrc/model/cbi/easytier.lua
 +++ b/luci-app-easytier/luasrc/model/cbi/easytier.lua
 @@ -1,5 +1,112 @@
@@ -2484,7 +2645,15 @@ index bfc7f18..776648c 100644
  
  m = Map("easytier")
  
-@@ -16,7 +123,7 @@ switch.rmempty = false
+@@ -9,6 +116,7 @@ s.addremove=false
+ s.anonymous=true
+ s:tab("general", translate("General Settings"))
+ s:tab("privacy", translate("Advanced Settings"))
++s.description = translate("EasyTier manages its Core TUN device and service lifecycle only. Configure network interfaces, firewall zones, forwarding, and WAN access through OpenWrt Network and Firewall settings. Starting, stopping, or restarting EasyTier does not save or reload those settings.")
+ 
+ switch = s:taboption("general",Flag, "enabled", translate("Enable"))
+ switch.rmempty = false
+@@ -16,7 +124,7 @@ switch.rmempty = false
  etcmd = s:taboption("general", ListValue, "etcmd", translate("Startup Method"),
          translate("Official Web Console: <a href=\"https://easytier.cn/web\" target=\"_blank\">https://easytier.cn/web</a><br>"
                  .. "Official Configuration File Generator: <a href=\"https://easytier.cn/assistant\" target=\"_blank\">"
@@ -2493,8 +2662,13 @@ index bfc7f18..776648c 100644
  etcmd.default = "etcmd"
  etcmd:value("etcmd", translate("Default"))
  etcmd:value("config", translate("Configuration File"))
-@@ -28,19 +135,46 @@ et_config = s:taboption("general", TextValue, "et_config", translate("Configurat
-                 .. "Make sure to specify the TUN interface name and port to enable automatic firewall allowance"))
+@@ -24,23 +132,49 @@ etcmd:value("web", translate("Web Configuration"))
+ 
+ et_config = s:taboption("general", TextValue, "et_config", translate("Configuration File"),
+         translate("The configuration file is located at /etc/easytier/config.toml<br>"
+-                .. "The command-line startup parameters and the parameters in this configuration file are not synchronized<br>"
+-                .. "Make sure to specify the TUN interface name and port to enable automatic firewall allowance"))
++                .. "The command-line startup parameters and the parameters in this configuration file are not synchronized"))
  et_config.rows = 18
  et_config.wrap = "off"
 +et_config.rmempty = false
@@ -2581,7 +2755,62 @@ index bfc7f18..776648c 100644
  
  listenermode = s:taboption("general", ListValue, "listenermode", translate("Listener Port"),
          translate("OFF: Do not listen on any port, only connect to peer nodes (--no-listener parameter)<br>"
-@@ -513,6 +655,9 @@ extra_args.validate = function(self, value, section)
+@@ -133,39 +275,34 @@ listenermode.default = "ON"
+ listenermode:depends("etcmd", "etcmd")
+ 
+ tcp_port = s:taboption("general", Value, "tcp_port", translate("TCP/UDP Port"),
+-        translate("TCP/UDP protocol port number: 11010 means TCP/UDP will listen on port 11010.<br>"
+-                .. "If this is the Web configuration in the config file, please fill in the same listening port for firewall allowance."))
++        translate("TCP/UDP protocol port number: 11010 means TCP/UDP will listen on port 11010."))
+ tcp_port.datatype = "range(1,65535)"
+ tcp_port.default = "11010"
+ tcp_port:depends("listenermode", "ON")
+ tcp_port:depends("etcmd", "web")
+ 
+ ws_port = s:taboption("general", Value, "ws_port", translate("WS Port"),
+-        translate("WS protocol port number: 11011 means WS will listen on port 11011.<br>"
+-                .. "If this is the Web configuration in the config file, please fill in the same listening port for firewall allowance."))
++        translate("WS protocol port number: 11011 means WS will listen on port 11011."))
+ ws_port.datatype = "range(1,65535)"
+ ws_port.default = "11011"
+ ws_port:depends("listenermode", "ON")
+ ws_port:depends("etcmd", "web")
+ 
+ wss_port = s:taboption("general", Value, "wss_port", translate("WSS Port"),
+-        translate("WSS protocol port number: 11012 means WSS will listen on port 11012.<br>"
+-                .. "If this is the Web configuration in the config file, please fill in the same listening port for firewall allowance."))
++        translate("WSS protocol port number: 11012 means WSS will listen on port 11012."))
+ wss_port.datatype = "range(1,65535)"
+ wss_port.default = "11012"
+ wss_port:depends("listenermode", "ON")
+ wss_port:depends("etcmd", "web")
+ 
+ wg_port = s:taboption("general", Value, "wg_port", translate("WG Port"),
+-        translate("WireGuard protocol port number: 11011 means WG will listen on port 11011.<br>"
+-                .. "If this is the Web configuration in the config file, please fill in the same listening port for firewall allowance."))
++        translate("WireGuard protocol port number: 11011 means WG will listen on port 11011."))
+ wg_port.datatype = "range(1,65535)"
+ wg_port.placeholder = "11011"
+ wg_port:depends("listenermode", "ON")
+ wg_port:depends("etcmd", "web")
+ 
+-quic_port = s:taboption("general", Value, "quic_port", translate("QUIC Port"),
+-        translate("If this is the Web configuration in the config file, please fill in the same listening port for firewall allowance."))
++quic_port = s:taboption("general", Value, "quic_port", translate("QUIC Port"))
+ quic_port.datatype = "range(1,65535)"
+ quic_port:depends("listenermode", "ON")
+ quic_port:depends("etcmd", "web")
+@@ -263,8 +400,7 @@ default_protocol:value("wss")
+ default_protocol:depends("etcmd", "etcmd")
+ 
+ tunname = s:taboption("privacy", Value, "tunname", translate("Virtual Network Interface Name"),
+-        translate("Custom name for the virtual TUN interface (--dev-name parameter)<br>"
+-                .. "If using web configuration, please use the same virtual network interface name as in the web config for firewall allowance"))
++        translate("Custom name for the virtual TUN interface (--dev-name parameter)"))
+ tunname.placeholder = "tun0"
+ tunname:depends("etcmd", "etcmd")
+ tunname:depends("etcmd", "web")
+@@ -513,6 +649,9 @@ extra_args.validate = function(self, value, section)
                      if seen[arg] then
                          return nil, translate("Duplicate extra parameter") .. ": " .. arg
                      end
@@ -2591,7 +2820,7 @@ index bfc7f18..776648c 100644
                      seen[arg] = true
                  end
              end
-@@ -524,8 +669,9 @@ extra_args:depends("etcmd", "etcmd")
+@@ -524,8 +663,9 @@ extra_args:depends("etcmd", "etcmd")
  
  log = s:taboption("general", ListValue, "log", translate("Program Log"),
          translate("Runtime log is located at /tmp/easytier.log. View it in the log section above.<br>"
@@ -2603,6 +2832,39 @@ index bfc7f18..776648c 100644
  log:value("off", translate("Off"))
  log:value("error", translate("Error"))
  log:value("warn", translate("Warning"))
+@@ -533,32 +673,6 @@ log:value("info", translate("Info"))
+ log:value("debug", translate("Debug"))
+ log:value("trace", translate("Trace"))
+ 
+--- Network Configuration Options
+-auto_config_interface = s:taboption("privacy", Flag, "auto_config_interface", translate("Auto Configure Interface"),
+-        translate("Automatically create and configure the EasyTier network interface"))
+-auto_config_interface.default = "1"
+-
+-interface_netmask = s:taboption("privacy", Value, "interface_netmask", translate("Interface Netmask"),
+-        translate("Subnet mask for the EasyTier interface (default: 255.0.0.0)"))
+-interface_netmask.placeholder = "255.0.0.0"
+-interface_netmask.default = "255.0.0.0"
+-interface_netmask.datatype = "ip4addr"
+-interface_netmask:depends("auto_config_interface", "1")
+-
+-auto_config_firewall = s:taboption("privacy", Flag, "auto_config_firewall", translate("Auto Configure Firewall"),
+-        translate("Automatically add and manage firewall rules"))
+-auto_config_firewall.default = "1"
+-
+-et_forward = s:taboption("privacy", MultiValue, "et_forward", translate("Access Control"),
+-        translate("Set traffic permission rules between different network zones"))
+-et_forward:value("etfwlan", translate("Allow traffic from EasyTier virtual network to LAN"))
+-et_forward:value("etfwwan", translate("Allow traffic from EasyTier virtual network to WAN"))
+-et_forward:value("lanfwet", translate("Allow traffic from LAN to EasyTier virtual network"))
+-et_forward:value("wanfwet", translate("Allow traffic from WAN to EasyTier virtual network"))
+-et_forward.rmempty = true
+-et_forward.optional = true
+-et_forward:depends("auto_config_firewall", "1")
+-
+ check = s:taboption("privacy", Flag, "check", translate("Connectivity Check"),
+         translate("Enable connectivity check to specify remote device IPs; if all specified IPs fail to ping, "
+                 .. "the EasyTier program will restart."))
 diff --git a/luci-app-easytier/luasrc/model/cbi/easytier_status.lua b/luci-app-easytier/luasrc/model/cbi/easytier_status.lua
 index 2252568..6940128 100644
 --- a/luci-app-easytier/luasrc/model/cbi/easytier_status.lua
@@ -3079,7 +3341,7 @@ index 47d564e..16e8036 100644
  	
  	renderDots: function() {
 diff --git a/luci-app-easytier/luasrc/view/easytier/easytier_status.htm b/luci-app-easytier/luasrc/view/easytier/easytier_status.htm
-index 9608eef..847b39f 100644
+index 9608eef..d48fb2e 100644
 --- a/luci-app-easytier/luasrc/view/easytier/easytier_status.htm
 +++ b/luci-app-easytier/luasrc/view/easytier/easytier_status.htm
 @@ -173,30 +173,21 @@ protocol = "http://"
@@ -3126,6 +3388,20 @@ index 9608eef..847b39f 100644
  }
  
  .et-btn {
+@@ -329,11 +320,11 @@ protocol = "http://"
+ 	.et-status-card {
+ 		padding: 16px;
+ 	}
+-	
++
+ 	.et-metrics-grid {
+ 		grid-template-columns: 1fr;
+ 	}
+-	
++
+ 	.et-service-section {
+ 		padding: 12px 0;
+ 	}
 @@ -450,6 +441,31 @@ input:checked + .slider:before {
  	cursor: not-allowed;
  	pointer-events: none;
@@ -3192,7 +3468,7 @@ index 9608eef..847b39f 100644
  		<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
  			<div style="font-size:14px;font-weight:600;color:var(--text-primary);"><%=translate("Real-time Traffic")%></div>
  			<div style="display:flex;gap:16px;font-size:12px;">
-@@ -523,6 +550,13 @@ input:checked + .slider:before {
+@@ -523,18 +550,25 @@ input:checked + .slider:before {
  </div>
  
  <script type="text/javascript">//<![CDATA[
@@ -3206,6 +3482,20 @@ index 9608eef..847b39f 100644
  function createSVGCircle(percent, color, size) {
  	size = size || 36;
  	var radius = (size - 8) / 2;
+ 	var circumference = 2 * Math.PI * radius;
+ 	var offset = circumference - (percent / 100) * circumference;
+-	
++
+ 	return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 ' + size + ' ' + size + '" style="transform:rotate(-90deg)">' +
+ 		'<circle cx="' + size/2 + '" cy="' + size/2 + '" r="' + radius + '" fill="none" stroke="' + (document.documentElement.getAttribute('data-theme') === 'dark' ? '#3e3e3e' : '#e0e0e0') + '" stroke-width="3"/>' +
+ 		'<circle cx="' + size/2 + '" cy="' + size/2 + '" r="' + radius + '" fill="none" stroke="' + color + '" stroke-width="3" ' +
+ 		'stroke-dasharray="' + circumference + '" stroke-dashoffset="' + offset + '" ' +
+ 		'stroke-linecap="round" style="transition:stroke-dashoffset 0.5s ease"/>' +
+-		'<text x="' + size/2 + '" y="' + size/2 + '" text-anchor="middle" dy="0.3em" fill="' + color + '" font-size="8" font-weight="bold" transform="rotate(90 ' + size/2 + ' ' + size/2 + ')">' + 
++		'<text x="' + size/2 + '" y="' + size/2 + '" text-anchor="middle" dy="0.3em" fill="' + color + '" font-size="8" font-weight="bold" transform="rotate(90 ' + size/2 + ' ' + size/2 + ')">' +
+ 		Math.round(percent) + '</text>' +
+ 		'</svg>';
+ }
 @@ -593,14 +627,6 @@ function parseUptime(uptime) {
  	return Math.min((total / 168) * 100, 100);
  }
@@ -3221,7 +3511,7 @@ index 9608eef..847b39f 100644
  function renderService(name, data, isRunning) {
  	var html = '<div class="et-service-section' + (isRunning ? '' : ' service-stopped') + '">';
  	html += '<div class="et-service-header">';
-@@ -609,12 +635,10 @@ function renderService(name, data, isRunning) {
+@@ -609,86 +635,151 @@ function renderService(name, data, isRunning) {
  	html += '<span class="et-status-dot"></span>';
  	html += isRunning ? '<%=translate("Running")%>' : '<%=translate("Stopped")%>';
  	html += '</div></div>';
@@ -3233,16 +3523,20 @@ index 9608eef..847b39f 100644
 -		var uptimePercent = parseUptime(data.uptime || '0m');
 -		var versionInfo = compareVersion(data.version, data.latest);
  		var colors = getComputedStyle(document.documentElement);
- 		
+-		
++
  		html += '<div class="et-metrics-grid">';
-@@ -623,34 +647,31 @@ function renderService(name, data, isRunning) {
+-		
++
+ 		html += '<div class="et-metric-item">';
  		html += '<div class="et-metric-icon">' + createSVGCircle(cpuPercent, getColorByPercent(cpuPercent, 'cpu'), 36) + '</div>';
  		html += '<div class="et-metric-info">';
  		html += '<div class="et-metric-label">CPU</div>';
 -		html += '<div class="et-metric-value">' + (data.cpu || '-') + '</div>';
 +		html += '<div class="et-metric-value">' + escapeHtmlStatus(data.cpu || '-') + '</div>';
  		html += '</div></div>';
- 		
+-		
++
  		html += '<div class="et-metric-item">';
  		html += '<div class="et-metric-icon">' + createSVGIcon('memory', getMemColor(data.mem || '0 MB')) + '</div>';
  		html += '<div class="et-metric-info">';
@@ -3250,7 +3544,8 @@ index 9608eef..847b39f 100644
 -		html += '<div class="et-metric-value mem-level-' + memLevel + '">' + (data.mem || '-') + '</div>';
 +		html += '<div class="et-metric-value mem-level-' + memLevel + '">' + escapeHtmlStatus(data.mem || '-') + '</div>';
  		html += '</div></div>';
- 		
+-		
++
  		html += '<div class="et-metric-item">';
  		html += '<div class="et-metric-icon">' + createSVGIcon('clock', colors.getPropertyValue('--info').trim()) + '</div>';
  		html += '<div class="et-metric-info">';
@@ -3258,7 +3553,8 @@ index 9608eef..847b39f 100644
 -		html += '<div class="et-metric-value">' + (data.uptime || '-') + '</div>';
 +		html += '<div class="et-metric-value">' + escapeHtmlStatus(data.uptime || '-') + '</div>';
  		html += '</div></div>';
- 		
+-		
++
  		var serviceType = name.indexOf('Core') !== -1 ? 'core' : 'web';
  		html += '<div class="et-metric-item" onclick="showVersionModal(\'' + serviceType + '\')" style="cursor:pointer;">';
 -		html += '<div class="et-metric-icon">' + createSVGIcon('version', versionInfo.match ? colors.getPropertyValue('--success').trim() : colors.getPropertyValue('--warning').trim()) + '</div>';
@@ -3274,8 +3570,19 @@ index 9608eef..847b39f 100644
 +		html += '<span>' + escapeHtmlStatus(displayVersion || '-') + '</span>';
  		html += '</div>';
  		html += '</div></div>';
- 		
-@@ -666,29 +687,99 @@ function renderService(name, data, isRunning) {
+-		
++
+ 		html += '</div>';
+-		
++
+ 		if (data.port && data.port !== 0) {
+ 			html += '<button class="et-btn" onclick="window.open(\'<%=protocol%>' + window.location.hostname + ':' + data.port + '\')"><%=translate("Web Console")%></button>';
+ 		}
+ 	}
+ 	// 未运行时不显示额外内容，header的"Stopped"徽章已经足够
+-	
++
+ 	html += '</div>';
  	return html;
  }
  
@@ -3381,7 +3688,232 @@ index 9608eef..847b39f 100644
  }
  
  var actionCooldown = false;
-@@ -971,61 +1062,95 @@ function formatBytes(bytes) {
+@@ -727,26 +818,26 @@ function closeRestartModal() {
+ 
+ function confirmRestart() {
+ 	closeRestartModal();
+-	
++
+ 	if (actionCooldown) {
+ 		showToast('<%=translate("Please wait, operation in progress...")%>');
+ 		return;
+ 	}
+-	
++
+ 	actionCooldown = true;
+ 	setControlsDisabled(true);
+ 	showToast('<%=translate("Restarting service...")%>');
+-	
++
+ 	var xhr = new XMLHttpRequest();
+ 	xhr.open('GET', '<%=url("admin", "vpn", "easytier", "restart_service")%>', true);
+ 	xhr.onload = function() {
+-		setTimeout(function() { 
++		setTimeout(function() {
+ 			actionCooldown = false;
+ 			setControlsDisabled(false);
+ 		}, 5000);
+ 	};
+ 	xhr.onerror = function() {
+-		setTimeout(function() { 
++		setTimeout(function() {
+ 			actionCooldown = false;
+ 			setControlsDisabled(false);
+ 		}, 5000);
+@@ -765,20 +856,20 @@ function toggleCore(enabled) {
+ 		document.getElementById('coreSwitch').checked = !enabled;
+ 		return;
+ 	}
+-	
++
+ 	actionCooldown = true;
+ 	setControlsDisabled(true);
+-	
++
+ 	var xhr = new XMLHttpRequest();
+ 	xhr.open('GET', '<%=url("admin", "vpn", "easytier", "toggle_core")%>?enabled=' + (enabled ? '1' : '0'), true);
+ 	xhr.onload = function() {
+-		setTimeout(function() { 
++		setTimeout(function() {
+ 			actionCooldown = false;
+ 			setControlsDisabled(false);
+ 		}, 3000);
+ 	};
+ 	xhr.onerror = function() {
+-		setTimeout(function() { 
++		setTimeout(function() {
+ 			actionCooldown = false;
+ 			setControlsDisabled(false);
+ 		}, 3000);
+@@ -791,20 +882,20 @@ function toggleWeb(enabled) {
+ 		document.getElementById('webSwitch').checked = !enabled;
+ 		return;
+ 	}
+-	
++
+ 	actionCooldown = true;
+ 	setControlsDisabled(true);
+-	
++
+ 	var xhr = new XMLHttpRequest();
+ 	xhr.open('GET', '<%=url("admin", "vpn", "easytier", "toggle_web")%>?enabled=' + (enabled ? '1' : '0'), true);
+ 	xhr.onload = function() {
+-		setTimeout(function() { 
++		setTimeout(function() {
+ 			actionCooldown = false;
+ 			setControlsDisabled(false);
+ 		}, 3000);
+ 	};
+ 	xhr.onerror = function() {
+-		setTimeout(function() { 
++		setTimeout(function() {
+ 			actionCooldown = false;
+ 			setControlsDisabled(false);
+ 		}, 3000);
+@@ -840,10 +931,10 @@ var lastTunTx = 0;
+ function initTunTrafficChart() {
+ 	var canvas = document.getElementById('tun_traffic_chart');
+ 	if (!canvas || tunTrafficChart) return;
+-	
++
+ 	canvas.width = canvas.offsetWidth;
+ 	canvas.height = 200;
+-	
++
+ 	tunTrafficChart = {
+ 		canvas: canvas,
+ 		ctx: canvas.getContext('2d'),
+@@ -853,31 +944,31 @@ function initTunTrafficChart() {
+ 
+ function updateTunTrafficChart() {
+ 	if (!tunTrafficChart) return;
+-	
++
+ 	var ctx = tunTrafficChart.ctx;
+ 	var canvas = tunTrafficChart.canvas;
+ 	var data = tunTrafficChart.data;
+-	
++
+ 	canvas.width = canvas.offsetWidth;
+-	
++
+ 	var colors = getComputedStyle(document.documentElement);
+ 	var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+-	
++
+ 	ctx.clearRect(0, 0, canvas.width, canvas.height);
+-	
++
+ 	if (data.labels.length === 0) return;
+-	
++
+ 	var paddingLeft = 70;
+ 	var paddingRight = 20;
+ 	var paddingTop = 30;
+ 	var paddingBottom = 30;
+ 	var width = canvas.width - paddingLeft - paddingRight;
+ 	var height = canvas.height - paddingTop - paddingBottom;
+-	
++
+ 	var maxValue = Math.max.apply(null, data.rx.concat(data.tx));
+ 	if (maxValue === 0) maxValue = 100;
+ 	maxValue = maxValue * 1.2;
+-	
++
+ 	ctx.strokeStyle = isDark ? '#3e3e3e' : '#e8e8e8';
+ 	ctx.lineWidth = 1;
+ 	ctx.beginPath();
+@@ -887,7 +978,7 @@ function updateTunTrafficChart() {
+ 		ctx.lineTo(paddingLeft + width, y);
+ 	}
+ 	ctx.stroke();
+-	
++
+ 	ctx.fillStyle = colors.getPropertyValue('--text-secondary').trim();
+ 	ctx.font = '11px sans-serif';
+ 	ctx.textAlign = 'right';
+@@ -897,36 +988,36 @@ function updateTunTrafficChart() {
+ 		var value = maxValue * (1 - i / 5);
+ 		ctx.fillText(formatBytes(value) + '/s', paddingLeft - 10, y);
+ 	}
+-	
++
+ 	function drawLine(dataArray, color) {
+ 		if (dataArray.length < 2) return;
+-		
++
+ 		var gradient = ctx.createLinearGradient(0, paddingTop, 0, paddingTop + height);
+ 		gradient.addColorStop(0, color + '40');
+ 		gradient.addColorStop(1, color + '00');
+-		
++
+ 		ctx.beginPath();
+ 		ctx.moveTo(paddingLeft, paddingTop + height);
+-		
++
+ 		for (var i = 0; i < dataArray.length; i++) {
+ 			var x = paddingLeft + (width / (dataArray.length - 1)) * i;
+ 			var y = paddingTop + height - (dataArray[i] / maxValue) * height;
+ 			ctx.lineTo(x, y);
+ 		}
+-		
++
+ 		ctx.lineTo(paddingLeft + width, paddingTop + height);
+ 		ctx.closePath();
+ 		ctx.fillStyle = gradient;
+ 		ctx.fill();
+-		
++
+ 		ctx.strokeStyle = color;
+ 		ctx.lineWidth = 2.5;
+ 		ctx.beginPath();
+-		
++
+ 		for (var i = 0; i < dataArray.length; i++) {
+ 			var x = paddingLeft + (width / (dataArray.length - 1)) * i;
+ 			var y = paddingTop + height - (dataArray[i] / maxValue) * height;
+-			
++
+ 			if (i === 0) {
+ 				ctx.moveTo(x, y);
+ 			} else {
+@@ -934,29 +1025,29 @@ function updateTunTrafficChart() {
+ 			}
+ 		}
+ 		ctx.stroke();
+-		
++
+ 		if (dataArray.length > 0) {
+ 			var lastX = paddingLeft + width;
+ 			var lastY = paddingTop + height - (dataArray[dataArray.length - 1] / maxValue) * height;
+-			
++
+ 			ctx.beginPath();
+ 			ctx.arc(lastX, lastY, 4, 0, 2 * Math.PI);
+ 			ctx.fillStyle = color;
+ 			ctx.fill();
+ 		}
+ 	}
+-	
++
+ 	drawLine(data.rx, colors.getPropertyValue('--success').trim());
+ 	drawLine(data.tx, colors.getPropertyValue('--info').trim());
+-	
++
+ 	ctx.fillStyle = colors.getPropertyValue('--text-secondary').trim();
+ 	ctx.font = '10px sans-serif';
+ 	ctx.textAlign = 'center';
+-	
++
+ 	var isMobile = canvas.width < 600;
+ 	var maxLabels = isMobile ? 4 : 6;
+ 	var step = Math.max(1, Math.floor(data.labels.length / maxLabels));
+-	
++
+ 	for (var i = 0; i < data.labels.length; i += step) {
+ 		var x = paddingLeft + (width / (data.labels.length - 1)) * i;
+ 		ctx.fillText(data.labels[i], x, paddingTop + height + 20);
+@@ -971,99 +1062,132 @@ function formatBytes(bytes) {
  	return (bytes / Math.pow(k, i)).toFixed(2) + ' ' + sizes[i];
  }
  
@@ -3410,10 +3942,11 @@ index 9608eef..847b39f 100644
  				if (response.success && response.exists) {
  					card.style.display = 'block';
 -					document.getElementById('tun_interface_name').textContent = ifname;
+-					
 +					if (badge) badge.className = 'et-status-badge et-status-running';
 +					if (trafficBox) trafficBox.style.display = 'block';
 +					nameEl.textContent = ETPrivacy.enabled() ? ETPrivacy.hidden : ifname;
- 					
++
  					var html = '';
  					html += '<div class="et-metric-item">';
  					html += '<div class="et-metric-info">';
@@ -3421,14 +3954,16 @@ index 9608eef..847b39f 100644
 -					html += '<div class="et-metric-value">' + (response.ip || '-') + '</div>';
 +					html += '<div class="et-metric-value">' + escapeHtmlStatus(ETPrivacy.enabled() ? ETPrivacy.field('ipv4', response.ip || '-') : response.ip || '-') + '</div>';
  					html += '</div></div>';
- 					
+-					
++
  					html += '<div class="et-metric-item">';
  					html += '<div class="et-metric-info">';
  					html += '<div class="et-metric-label"><%=translate("Interface Netmask")%></div>';
 -					html += '<div class="et-metric-value">' + (response.netmask || '-') + '</div>';
 +					html += '<div class="et-metric-value">' + escapeHtmlStatus(ETPrivacy.enabled() ? ETPrivacy.field('netmask', response.netmask || '-') : response.netmask || '-') + '</div>';
  					html += '</div></div>';
- 					
+-					
++
  					if (response.ipv6) {
  						html += '<div class="et-metric-item">';
  						html += '<div class="et-metric-info">';
@@ -3437,24 +3972,28 @@ index 9608eef..847b39f 100644
 +						html += '<div class="et-metric-value">' + escapeHtmlStatus(ETPrivacy.enabled() ? ETPrivacy.field('ipv6', response.ipv6) : response.ipv6) + '</div>';
  						html += '</div></div>';
  					}
- 					
+-					
++
  					html += '<div class="et-metric-item">';
  					html += '<div class="et-metric-info">';
  					html += '<div class="et-metric-label">MTU</div>';
 -					html += '<div class="et-metric-value">' + (response.mtu || '-') + '</div>';
 +					html += '<div class="et-metric-value">' + escapeHtmlStatus(response.mtu || '-') + '</div>';
  					html += '</div></div>';
- 					
+-					
++
  					html += '<div class="et-metric-item">';
  					html += '<div class="et-metric-info">';
  					html += '<div class="et-metric-label"><%=translate("State")%></div>';
 -					html += '<div class="et-metric-value">' + (response.state || '-') + '</div>';
 +					html += '<div class="et-metric-value">' + escapeHtmlStatus(response.state || '-') + '</div>';
  					html += '</div></div>';
- 					
+-					
 -					document.getElementById('tun_interface_info').innerHTML = html;
+-					
++
 +					infoEl.innerHTML = html;
- 					
++
 +				} else {
 +					card.style.display = 'block';
 +					if (badge) badge.className = 'et-status-badge et-status-stopped';
@@ -3484,9 +4023,9 @@ index 9608eef..847b39f 100644
 +		if (trafficBox) trafficBox.style.display = 'none';
 +		return;
 +	}
-+	
++
 +	var ifname = devName || 'tun0';
-+	
++
 +	var xhr = new XMLHttpRequest();
 +	xhr.open('GET', '<%=url("admin", "vpn", "easytier", "get_tun_info")%>?ifname=' + encodeURIComponent(ifname), true);
 +	xhr.onload = function() {
@@ -3500,9 +4039,46 @@ index 9608eef..847b39f 100644
  					if (!tunTrafficChart) {
  						initTunTrafficChart();
  					}
-@@ -1062,8 +1187,7 @@ function updateTunInterface(coreRunning, noTun, devName) {
+-					
++
+ 					var now = new Date();
+ 					var timeStr = now.getHours() + ':' + ('0' + now.getMinutes()).slice(-2) + ':' + ('0' + now.getSeconds()).slice(-2);
+-					
++
+ 					var rxSpeed = 0;
+ 					var txSpeed = 0;
+-					
++
+ 					if (lastTunRx > 0 && response.rx_bytes > lastTunRx) {
+ 						rxSpeed = (response.rx_bytes - lastTunRx) / 3;
  					}
- 					
+ 					if (lastTunTx > 0 && response.tx_bytes > lastTunTx) {
+ 						txSpeed = (response.tx_bytes - lastTunTx) / 3;
+ 					}
+-					
++
+ 					lastTunRx = response.rx_bytes;
+ 					lastTunTx = response.tx_bytes;
+-					
++
+ 					document.getElementById('tun_rx_speed').textContent = formatBytes(rxSpeed) + '/s';
+ 					document.getElementById('tun_tx_speed').textContent = formatBytes(txSpeed) + '/s';
+ 					document.getElementById('tun_total_rx').textContent = formatBytes(response.rx_bytes);
+ 					document.getElementById('tun_total_tx').textContent = formatBytes(response.tx_bytes);
+-					
++
+ 					tunTrafficData.labels.push(timeStr);
+ 					tunTrafficData.rx.push(rxSpeed);
+ 					tunTrafficData.tx.push(txSpeed);
+-					
++
+ 					if (tunTrafficData.labels.length > 20) {
+ 						tunTrafficData.labels.shift();
+ 						tunTrafficData.rx.shift();
+ 						tunTrafficData.tx.shift();
+ 					}
+-					
++
  					updateTunTrafficChart();
 -				} else {
 -					card.style.display = 'none';
@@ -3510,7 +4086,7 @@ index 9608eef..847b39f 100644
  				}
  			} catch (e) {
  				card.style.display = 'none';
-@@ -1075,9 +1199,14 @@ function updateTunInterface(coreRunning, noTun, devName) {
+@@ -1075,18 +1199,23 @@ function updateTunInterface(coreRunning, noTun, devName) {
  
  var firstLoad = true;
  XHR.poll(3, '<%=url("admin", "vpn", "easytier", "api_status")%>', null, function(x, data) {
@@ -3525,8 +4101,20 @@ index 9608eef..847b39f 100644
  	updateStatus(data);
 -	
  	updateTunInterface(data.crunning, data.no_tun, data.dev_name);
- 	
+-	
++
  	// 使用配置值初始化开关状态
+ 	var coreSwitch = document.getElementById('coreSwitch');
+ 	var webSwitch = document.getElementById('webSwitch');
+-	
++
+ 	coreSwitch.checked = data.cenabled;
+ 	webSwitch.checked = data.wenabled;
+-	
++
+ 	// 首次加载完成后启用控件
+ 	if (firstLoad && !actionCooldown) {
+ 		setControlsDisabled(false);
 @@ -1099,7 +1228,7 @@ XHR.poll(3, '<%=url("admin", "vpn", "easytier", "api_status")%>', null, function
  <div class="version-modal" id="version_modal">
  	<div class="version-modal-content">
@@ -5061,9 +5649,75 @@ index f3ed048..0000000
 -</script>
 -
 -<%+footer%>
+diff --git a/luci-app-easytier/luasrc/view/easytier/easytier_web.htm b/luci-app-easytier/luasrc/view/easytier/easytier_web.htm
+index e92b18d..3e918ea 100644
+--- a/luci-app-easytier/luasrc/view/easytier/easytier_web.htm
++++ b/luci-app-easytier/luasrc/view/easytier/easytier_web.htm
+@@ -593,17 +593,6 @@ input:disabled + .slider {
+ 				<span class="description"><%:Configure the server's listening port for easytier-core to connect. (-c parameter)%></span>
+ 			</div>
+ 		
+-			<div class="form-group">
+-				<div class="checkbox-wrapper">
+-					<label for="web_fw_web"><%:WAN access to WEB%></label>
+-					<label class="switch">
+-						<input type="checkbox" id="web_fw_web" name="web_fw_web">
+-						<span class="slider"></span>
+-					</label>
+-				</div>
+-				<span class="description"><%:Automatically add firewall rules to allow WAN access to this WEB console%></span>
+-			</div>
+-
+ 			<div class="form-group">
+ 				<label for="web_api_port"><%:API Port%></label>
+ 				<input type="number" class="form-control" id="web_api_port" name="web_api_port" placeholder="11211" min="1" max="65535">
+@@ -630,17 +619,6 @@ input:disabled + .slider {
+ 					<%:Only effective when web port differs from API port or addresses differ%></span>
+ 			</div>
+ 
+-			<div class="form-group">
+-				<div class="checkbox-wrapper">
+-					<label for="web_fw_api"><%:WAN access to API%></label>
+-					<label class="switch">
+-						<input type="checkbox" id="web_fw_api" name="web_fw_api">
+-						<span class="slider"></span>
+-					</label>
+-				</div>
+-				<span class="description"><%:Automatically add firewall rules to allow WAN access to the API control page%></span>
+-			</div>
+-
+ 			<div class="form-group">
+ 				<label for="web_api_host"><%:Default API Server URL%></label>
+ 				<input type="text" class="form-control" id="web_api_host" name="web_api_host" placeholder="http://192.168.1.1:11211">
+@@ -924,12 +902,10 @@ function loadConfig() {
+ 			document.getElementById('web_db_path').value = data.web_db_path || '/etc/easytier/et.db';
+ 			document.getElementById('web_protocol').value = data.web_protocol || 'udp';
+ 			document.getElementById('web_port').value = data.web_port || '22020';
+-			document.getElementById('web_fw_web').checked = data.web_fw_web === '1';
+ 			document.getElementById('web_api_port').value = data.web_api_port || '11211';
+ 			document.getElementById('web_api_addr').value = data.web_api_addr || '0.0.0.0';
+ 			document.getElementById('web_html_port').value = data.web_html_port || '11211';
+ 			document.getElementById('web_html_addr').value = data.web_html_addr || '0.0.0.0';
+-			document.getElementById('web_fw_api').checked = data.web_fw_api === '1';
+ 			document.getElementById('web_api_host').value = data.web_api_host || '';
+ 			document.getElementById('web_geoip_db').value = data.web_geoip_db || '';
+ 			document.getElementById('web_disable_registration').checked = data.web_disable_registration === '1';
+@@ -977,12 +953,10 @@ function getCurrentConfig() {
+ 		web_db_path: document.getElementById('web_db_path').value,
+ 		web_protocol: document.getElementById('web_protocol').value,
+ 		web_port: document.getElementById('web_port').value,
+-		web_fw_web: document.getElementById('web_fw_web').checked ? '1' : '0',
+ 		web_api_port: document.getElementById('web_api_port').value,
+ 		web_api_addr: document.getElementById('web_api_addr').value,
+ 		web_html_port: document.getElementById('web_html_port').value,
+ 		web_html_addr: document.getElementById('web_html_addr').value,
+-		web_fw_api: document.getElementById('web_fw_api').checked ? '1' : '0',
+ 		web_api_host: document.getElementById('web_api_host').value,
+ 		web_geoip_db: document.getElementById('web_geoip_db').value,
+ 		web_disable_registration: document.getElementById('web_disable_registration').checked ? '1' : '0',
 diff --git a/luci-app-easytier/luasrc/view/easytier/privacy.htm b/luci-app-easytier/luasrc/view/easytier/privacy.htm
 new file mode 100644
-index 0000000..0e3a3f1
+index 0000000..7a62a2d
 --- /dev/null
 +++ b/luci-app-easytier/luasrc/view/easytier/privacy.htm
 @@ -0,0 +1,230 @@
@@ -5110,7 +5764,7 @@ index 0000000..0e3a3f1
 +	fields('endpoint', 'url,peer url,local addr,remote addr,local address,remote address,src,dst,bind addr,dst addr,listener,listeners,connector,stun server,server,endpoint,runtime rpc portal,configured rpc portal');
 +	fields('hidden', 'name,remark,remarks,description,comment,core binary,cli binary,configuration file,pending changes,private key,public key,wireguard public key,fingerprint,virtual interface,dev name,runtime rpc whitelist,managed pid');
 +	fields('number', 'value,route cost,path len,path len lat first,path latency lat first,next hop lat,next hop lat first,path length,path latency,next hop latency,next hop latency(ms),next hop cost,rx traffic,tx traffic,latency,latency(ms),lat(ms),cost,loss,loss rate,loss rate(%),rx,tx,rx bytes,tx bytes,rx packets,tx packets,mtu,port,ports,priority,count,uptime,rx speed,tx speed,download,upload,connections,hops');
-+	fields('enum', 'udp stun type,tcp stun type,tunnel,tunnel protocol,transport type,nat type,nat,protocol,proto,type,action,direction,state,status,enabled,stateful,chain type,default action,console log level,startup mode,auto configure interface,auto configure firewall,binary management');
++	fields('enum', 'udp stun type,tcp stun type,tunnel,tunnel protocol,transport type,nat type,nat,protocol,proto,type,action,direction,state,status,enabled,stateful,chain type,default action,console log level,startup mode,binary management');
 +	fields('version', 'version,core version');
 +	fields('metric', 'metric name'); fields('labels', 'labels'); fields('peers', 'direct peers');
 +	fields('number', 'cachehits,cachemisses,cachemaxsize,cachesize,defaultallows,defaultdrops,totalallows,totaldrops,rulehits,matched,allowed,dropped,hits,packets,bytes');
@@ -5298,10 +5952,179 @@ index 0000000..0e3a3f1
 +})();
 +</script>
 diff --git a/luci-app-easytier/po/templates/easytier.pot b/luci-app-easytier/po/templates/easytier.pot
-index eb48ff7..4631340 100644
+index eb48ff7..84fecac 100644
 --- a/luci-app-easytier/po/templates/easytier.pot
 +++ b/luci-app-easytier/po/templates/easytier.pot
-@@ -1522,3 +1522,57 @@ msgstr ""
+@@ -40,10 +40,6 @@ msgstr ""
+ msgid "API Port"
+ msgstr ""
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:381
+-msgid "Access Control"
+-msgstr ""
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:18
+ msgid "Advanced Settings"
+ msgstr ""
+@@ -56,22 +52,6 @@ msgstr ""
+ msgid "Allow this node to act as an exit node (--enable-exit-node parameter)"
+ msgstr ""
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:383
+-msgid "Allow traffic from EasyTier virtual network to LAN"
+-msgstr ""
+-
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:384
+-msgid "Allow traffic from EasyTier virtual network to WAN"
+-msgstr ""
+-
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:385
+-msgid "Allow traffic from LAN to EasyTier virtual network"
+-msgstr ""
+-
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:386
+-msgid "Allow traffic from WAN to EasyTier virtual network"
+-msgstr ""
+-
+ #: applications/luci-app-easytier/luasrc/view/easytier/easytier_unified_log.htm:210
+ msgid "Stop Auto Refresh"
+ msgstr ""
+@@ -220,13 +200,6 @@ msgid ""
+ "(--enable-quic-proxy parameter)"
+ msgstr ""
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:236
+-msgid ""
+-"Custom name for the virtual TUN interface (--dev-name parameter)<br>If using "
+-"web configuration, please use the same virtual network interface name as in "
+-"the web config for firewall allowance"
+-msgstr ""
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:581
+ msgid ""
+ "Customize the storage path for easytier-core. Make sure to provide the full "
+@@ -751,27 +724,12 @@ msgstr ""
+ msgid "TCP/UDP Port"
+ msgstr ""
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:150
+-msgid ""
+-"TCP/UDP protocol port number: 11010 means TCP/UDP will listen on port 11010."
+-"<br>If this is the Web configuration in the config file, please fill in the "
+-"same listening port for firewall allowance."
+-msgstr ""
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:95
+ msgid ""
+ "The IPv4 address of this VPN node. If left empty, this node will only "
+ "forward packets and will not create a TUN device. (-i parameter)"
+ msgstr ""
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:44
+-msgid ""
+-"The configuration file is located at /etc/easytier/config.toml<br>The "
+-"command-line startup parameters and the parameters in this configuration "
+-"file are not synchronized<br>Make sure to specify the TUN interface name and "
+-"port to enable automatic firewall allowance"
+-msgstr ""
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:227
+ msgid ""
+ "The default protocol used when connecting to peer nodes (--default-protocol "
+@@ -865,24 +823,10 @@ msgstr ""
+ msgid "WS Port"
+ msgstr ""
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:158
+-msgid ""
+-"WS protocol port number: 11011 means WS will listen on port 11011.<br>If "
+-"this is the Web configuration in the config file, please fill in the same "
+-"listening port for firewall allowance."
+-msgstr ""
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:165
+ msgid "WSS Port"
+ msgstr ""
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:166
+-msgid ""
+-"WSS protocol port number: 11012 means WSS will listen on port 11012.<br>If "
+-"this is the Web configuration in the config file, please fill in the same "
+-"listening port for firewall allowance."
+-msgstr ""
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:365
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:730
+ msgid "Warning"
+@@ -924,13 +868,6 @@ msgstr ""
+ msgid "Whitelisted Networks"
+ msgstr ""
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:174
+-msgid ""
+-"WireGuard protocol port number: 11011 means WG will listen on port 11011."
+-"<br>If this is the Web configuration in the config file, please fill in the "
+-"same listening port for firewall allowance."
+-msgstr ""
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:360
+ msgid ""
+ "With Magic DNS, you can access other nodes using domain names, e.g., "
+@@ -999,9 +936,6 @@ msgstr ""
+ msgid "QUIC Port"
+ msgstr ""
+ 
+-msgid "If this is the Web configuration in the config file, please fill in the same listening port for firewall allowance."
+-msgstr ""
+-
+ msgid "Number of Threads"
+ msgstr ""
+ 
+@@ -1046,18 +980,6 @@ msgstr ""
+ msgid "Click the button to refresh and view statistics information"
+ msgstr ""
+ 
+-msgid "WAN access to WEB"
+-msgstr ""
+-
+-msgid "Automatically add firewall rules to allow WAN access to this WEB console"
+-msgstr ""
+-
+-msgid "WAN access to API"
+-msgstr ""
+-
+-msgid "Automatically add firewall rules to allow WAN access to the API control page"
+-msgstr ""
+-
+ msgid "P2P only"
+ msgstr ""
+ 
+@@ -1100,24 +1022,9 @@ msgstr ""
+ msgid "If true, allow relay kcp packets from foreign network. default is false (not forward foreign network kcp packets). (--enable-relay-foreign-network-kcp parameter)"
+ msgstr ""
+ 
+-msgid "Auto Configure Interface"
+-msgstr ""
+-
+-msgid "Automatically create and configure the EasyTier network interface"
+-msgstr ""
+-
+ msgid "Interface Netmask"
+ msgstr ""
+ 
+-msgid "Subnet mask for the EasyTier interface (default: 255.0.0.0)"
+-msgstr ""
+-
+-msgid "Auto Configure Firewall"
+-msgstr ""
+-
+-msgid "Automatically add and manage firewall rules"
+-msgstr ""
+-
+ msgid "GitHub Proxy URLs"
+ msgstr ""
+ 
+@@ -1522,3 +1429,78 @@ msgstr ""
  
  msgid "Allow this web gateway instance to relay data traffic"
  msgstr ""
@@ -5359,11 +6182,203 @@ index eb48ff7..4631340 100644
 +
 +msgid "Managed EasyTier runtime RPC (%s) does not match startup state (%s); refusing to query unverified endpoint. Please restart EasyTier."
 +msgstr ""
++
++msgid "EasyTier manages its Core TUN device and service lifecycle only. Configure network interfaces, firewall zones, forwarding, and WAN access through OpenWrt Network and Firewall settings. Starting, stopping, or restarting EasyTier does not save or reload those settings."
++msgstr ""
++
++msgid "The configuration file is located at /etc/easytier/config.toml<br>The command-line startup parameters and the parameters in this configuration file are not synchronized"
++msgstr ""
++
++msgid "TCP/UDP protocol port number: 11010 means TCP/UDP will listen on port 11010."
++msgstr ""
++
++msgid "WS protocol port number: 11011 means WS will listen on port 11011."
++msgstr ""
++
++msgid "WSS protocol port number: 11012 means WSS will listen on port 11012."
++msgstr ""
++
++msgid "WireGuard protocol port number: 11011 means WG will listen on port 11011."
++msgstr ""
++
++msgid "Custom name for the virtual TUN interface (--dev-name parameter)"
++msgstr ""
 diff --git a/luci-app-easytier/po/zh_Hans/easytier.po b/luci-app-easytier/po/zh_Hans/easytier.po
-index ed9ea42..8a7b377 100644
+index ed9ea42..2cca8db 100644
 --- a/luci-app-easytier/po/zh_Hans/easytier.po
 +++ b/luci-app-easytier/po/zh_Hans/easytier.po
-@@ -2386,3 +2386,120 @@ msgstr "网关转发数据"
+@@ -17,10 +17,6 @@ msgstr ""
+ msgid "API Port"
+ msgstr "API端口"
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:381
+-msgid "Access Control"
+-msgstr "访问控制"
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:18
+ msgid "Advanced Settings"
+ msgstr "高级设置"
+@@ -33,22 +29,6 @@ msgstr "允许转发"
+ msgid "Allow this node to act as an exit node (--enable-exit-node parameter)"
+ msgstr "允许此节点成为出口节点 （--enable-exit-node 参数）"
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:383
+-msgid "Allow traffic from EasyTier virtual network to LAN"
+-msgstr "允许从虚拟网络 EasyTier 到局域网 lan 的流量"
+-
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:384
+-msgid "Allow traffic from EasyTier virtual network to WAN"
+-msgstr "允许从虚拟网络 EasyTier 到广域网 wan 的流量"
+-
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:385
+-msgid "Allow traffic from LAN to EasyTier virtual network"
+-msgstr "允许从局域网 lan 到虚拟网络 EasyTier 的流量"
+-
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:386
+-msgid "Allow traffic from WAN to EasyTier virtual network"
+-msgstr "允许从广域网 wan 到虚拟网络 EasyTier 的流量"
+-
+ msgid "System lacks unzip package, cannot extract zip archive"
+ msgstr "当前系统缺少unzip包无法解压zip程序包"
+ 
+@@ -158,13 +138,6 @@ msgid ""
+ "(--enable-quic-proxy parameter)"
+ msgstr "使用 QUIC 代理 TCP 流，提高在 UDP 丢包网络上的延迟和吞吐量。<br>QUIC 代理功能需要虚拟网内所有节点的 EasyTier 版本在 v2.3.2 以上。（ --enable-quic-proxy 参数）"
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:236
+-msgid ""
+-"Custom name for the virtual TUN interface (--dev-name parameter)<br>If using "
+-"web configuration, please use the same virtual network interface name as in "
+-"the web config for firewall allowance"
+-msgstr "自定义虚拟网卡TUN接口的名称（--dev-name 参数）<br>如果是WEB配置请填写和WEB配置一样的虚拟网卡名称用于防火墙放行"
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:581
+ msgid ""
+ "Customize the storage path for easytier-core. Make sure to provide the full "
+@@ -669,29 +642,12 @@ msgstr "TCP/KCP代理信息"
+ msgid "TCP/UDP Port"
+ msgstr "TCP/UDP端口"
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:150
+-msgid ""
+-"TCP/UDP protocol port number: 11010 means TCP/UDP will listen on port 11010."
+-"<br>If this is the Web configuration in the config file, please fill in the "
+-"same listening port for firewall allowance."
+-msgstr "tcp/udp协议，端口号：11010，表示 tcp/udp 将在 11010 上监听 <br>如果是配置文件Web配置请填写一样的监听端口用于防火墙放行"
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:95
+ msgid ""
+ "The IPv4 address of this VPN node. If left empty, this node will only "
+ "forward packets and will not create a TUN device. (-i parameter)"
+ msgstr "此VPN节点的IPv4地址，如果为空，则此节点将仅转发数据包，不会创建TUN设备（-i 参数）"
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:44
+-msgid ""
+-"The configuration file is located at /etc/easytier/config.toml<br>The "
+-"command-line startup parameters and the parameters in this configuration "
+-"file are not synchronized<br>Make sure to specify the TUN interface name and "
+-"port to enable automatic firewall allowance"
+-msgstr ""
+-"配置文件在/etc/easytier/config.toml<br>命令行的启动参数和此配置文件的参数不会同步<br>"
+-"注意填写tun网卡名和端口用以自动防火墙放行"
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:227
+ msgid ""
+ "The default protocol used when connecting to peer nodes (--default-protocol "
+@@ -781,24 +737,10 @@ msgstr "WireGuard端口"
+ msgid "WS Port"
+ msgstr "WS端口"
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:158
+-msgid ""
+-"WS protocol port number: 11011 means WS will listen on port 11011.<br>If "
+-"this is the Web configuration in the config file, please fill in the same "
+-"listening port for firewall allowance."
+-msgstr "ws协议，端口号：11011，表示 ws 将在 11011 上监听 <br>如果是配置文件Web配置请填写一样的监听端口用于防火墙放行"
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:165
+ msgid "WSS Port"
+ msgstr "WSS端口"
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:166
+-msgid ""
+-"WSS protocol port number: 11012 means WSS will listen on port 11012.<br>If "
+-"this is the Web configuration in the config file, please fill in the same "
+-"listening port for firewall allowance."
+-msgstr "wss协议，端口号：11012，表示 wss 将在 11012 上监听 <br>如果是配置文件Web配置请填写一样的监听端口用于防火墙放行"
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:365
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:730
+ msgid "Warning"
+@@ -839,13 +781,6 @@ msgstr "启用后则不允许使用了与本网络不相同的网络名称和密
+ msgid "Whitelisted Networks"
+ msgstr "白名单网络"
+ 
+-#: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:174
+-msgid ""
+-"WireGuard protocol port number: 11011 means WG will listen on port 11011."
+-"<br>If this is the Web configuration in the config file, please fill in the "
+-"same listening port for firewall allowance."
+-msgstr "WireGuard协议，端口号：11011，表示 wg 将在 11011 上监听 <br>如果是配置文件Web配置请填写一样的监听端口用于防火墙放行"
+-
+ #: applications/luci-app-easytier/luasrc/model/cbi/easytier.lua:360
+ msgid ""
+ "With Magic DNS, you can access other nodes using domain names, e.g., "
+@@ -921,9 +856,6 @@ msgstr "RPC门户白名单，仅允许这些地址访问RPC门户，例如：127
+ msgid "QUIC Port"
+ msgstr "QUIC 端口"
+ 
+-msgid "If this is the Web configuration in the config file, please fill in the same listening port for firewall allowance."
+-msgstr "如果是配置文件Web配置请填写一样的监听端口用于防火墙放行"
+-
+ msgid "Number of Threads"
+ msgstr "线程数"
+ 
+@@ -955,18 +887,6 @@ msgstr "加密算法"
+ msgid "encryption algorithm to use, supported: xor, chacha20, aes-gcm, aes-256-gcm, openssl-aes-gcm, openssl-chacha20, openssl-aes-256-gcm. default (aes-gcm) (--encryption-algorithm parameter)"
+ msgstr "使用的加密算法，支持：xor、chacha20、aes-gcm、aes-256-gcm、openssl-aes-gcm、openssl-chacha20、openssl-aes-256-gcm。默认（aes-gcm）(--encryption-algorithm 参数)"
+ 
+-msgid "WAN access to WEB"
+-msgstr "外网连接WEB"
+-
+-msgid "Automatically add firewall rules to allow WAN access to this WEB console"
+-msgstr "自动添加防火墙端口放行规则，外网可通过服务端口连接此WEB控制台"
+-
+-msgid "WAN access to API"
+-msgstr "外网访问API"
+-
+-msgid "Automatically add firewall rules to allow WAN access to the API control page"
+-msgstr "自动添加防火墙端口放行规则，外网可通过API端口访问API控制页面"
+-
+ msgid "P2P only"
+ msgstr "仅P2P"
+ 
+@@ -1714,24 +1634,9 @@ msgstr "节点/服务器"
+ msgid "Route CIDR"
+ msgstr "路由CIDR"
+ 
+-msgid "Auto Configure Interface"
+-msgstr "自动配置接口"
+-
+-msgid "Automatically create and configure the EasyTier network interface"
+-msgstr "自动创建并配置 EasyTier 网络接口"
+-
+ msgid "Interface Netmask"
+ msgstr "接口子网掩码"
+ 
+-msgid "Subnet mask for the EasyTier interface (default: 255.0.0.0)"
+-msgstr "EasyTier 接口的子网掩码（默认值：255.0.0.0）"
+-
+-msgid "Auto Configure Firewall"
+-msgstr "自动配置防火墙"
+-
+-msgid "Automatically add and manage firewall rules"
+-msgstr "自动添加和管理防火墙规则"
+-
+ msgid "Invalid JSON data"
+ msgstr "无效的 JSON 数据"
+ 
+@@ -2386,3 +2291,141 @@ msgstr "网关转发数据"
  
  msgid "Allow this web gateway instance to relay data traffic"
  msgstr "允许本 Web 网关实例转发数据流量"
@@ -5484,36 +6499,78 @@ index ed9ea42..8a7b377 100644
 +
 +msgid "Runtime unavailable; check configuration and RPC status"
 +msgstr "运行状态不可用，请检查配置和 RPC 状态"
++
++msgid "EasyTier manages its Core TUN device and service lifecycle only. Configure network interfaces, firewall zones, forwarding, and WAN access through OpenWrt Network and Firewall settings. Starting, stopping, or restarting EasyTier does not save or reload those settings."
++msgstr "EasyTier 仅管理 Core 自建的 TUN 设备和服务生命周期。网络接口、防火墙区域、转发和 WAN 访问策略请在 OpenWrt 的网络与防火墙页面配置。启动、停止或重启 EasyTier 不会保存或重载这些配置。"
++
++msgid "The configuration file is located at /etc/easytier/config.toml<br>The command-line startup parameters and the parameters in this configuration file are not synchronized"
++msgstr "配置文件位于 /etc/easytier/config.toml<br>命令行启动参数与此配置文件中的参数不会同步"
++
++msgid "TCP/UDP protocol port number: 11010 means TCP/UDP will listen on port 11010."
++msgstr "TCP/UDP 协议端口号：11010 表示 TCP/UDP 将在 11010 端口监听。"
++
++msgid "WS protocol port number: 11011 means WS will listen on port 11011."
++msgstr "WS 协议端口号：11011 表示 WS 将在 11011 端口监听。"
++
++msgid "WSS protocol port number: 11012 means WSS will listen on port 11012."
++msgstr "WSS 协议端口号：11012 表示 WSS 将在 11012 端口监听。"
++
++msgid "WireGuard protocol port number: 11011 means WG will listen on port 11011."
++msgstr "WireGuard 协议端口号：11011 表示 WG 将在 11011 端口监听。"
++
++msgid "Custom name for the virtual TUN interface (--dev-name parameter)"
++msgstr "自定义虚拟 TUN 接口名称（--dev-name 参数）"
 diff --git a/luci-app-easytier/root/etc/config/easytier b/luci-app-easytier/root/etc/config/easytier
-index 2fb84e3..2d0e9d2 100644
+index 2fb84e3..f28d4c9 100644
 --- a/luci-app-easytier/root/etc/config/easytier
 +++ b/luci-app-easytier/root/etc/config/easytier
-@@ -1,9 +1,10 @@
+@@ -1,9 +1,7 @@
  
  config easytier
  	option enabled '0'
 -	option easytierbin '/usr/bin/easytier-core'
+-	option auto_config_interface '1'
+-	option auto_config_firewall '1'
+-	option interface_netmask '255.0.0.0'
 +	option rpc_portal '127.0.0.1:15888'
 +	option rpc_portal_whitelist '127.0.0.1/32'
 +	option log 'error'
- 	option auto_config_interface '1'
- 	option auto_config_firewall '1'
- 	option interface_netmask '255.0.0.0'
  	option web_enabled '0'
 -	option webbin '/usr/bin/easytier-web'
 diff --git a/luci-app-easytier/root/etc/init.d/easytier b/luci-app-easytier/root/etc/init.d/easytier
-index c0a4ab6..3117e95 100644
+old mode 100644
+new mode 100755
+index c0a4ab6..baf2664
 --- a/luci-app-easytier/root/etc/init.d/easytier
 +++ b/luci-app-easytier/root/etc/init.d/easytier
-@@ -8,7 +8,6 @@ USE_PROCD=1
+@@ -7,20 +7,18 @@ USE_PROCD=1
+ # 引入模块化脚本
  EASYTIER_LIB_DIR="/usr/share/easytier"
  [ -f "${EASYTIER_LIB_DIR}/utils.sh" ] && . "${EASYTIER_LIB_DIR}/utils.sh"
- [ -f "${EASYTIER_LIB_DIR}/firewall.sh" ] && . "${EASYTIER_LIB_DIR}/firewall.sh"
+-[ -f "${EASYTIER_LIB_DIR}/firewall.sh" ] && . "${EASYTIER_LIB_DIR}/firewall.sh"
 -[ -f "${EASYTIER_LIB_DIR}/download.sh" ] && . "${EASYTIER_LIB_DIR}/download.sh"
  
  check() {
      if [ ! -z "$checkip" ]; then
-@@ -75,84 +74,439 @@ shell_quote() {
+         echo ' ' >/tmp/easytier_check
+         cat > /tmp/easytier_check <<'EOF'
+ #!/bin/sh
+-time="$(($(uci -q get easytier.@easytier[0].checktime) * 60))"
+-if [ -z "$time" ]; then
+-    time=120
+-    uci -q set easytier.@easytier[0].checktime=2
+-    uci commit easytier
+-fi
++checktime="$(uci -q get easytier.@easytier[0].checktime)"
++case "$checktime" in
++    ''|*[!0-9]*) checktime=2 ;;
++esac
++[ "$checktime" -ge 1 ] 2>/dev/null || checktime=2
++time=$((checktime * 60))
+ 
+ while true; do
+     if [ "$(uci -q get easytier.@easytier[0].enabled)" = "1" ]; then
+@@ -75,84 +73,439 @@ shell_quote() {
  	printf "'%s'" "$(printf "%s" "$1" | sed "s/'/'\\\\''/g")"
  }
  
@@ -5992,10 +7049,10 @@ index c0a4ab6..3117e95 100644
 +			STATE_TMP=\"${CORE_STATE_FILE}.tmp.\$\$\"
 +			PID_TMP=\"${CORE_PID_FILE}.tmp.\$\$\"
 +			TIME_TMP=\"/tmp/easytier_time.tmp.\$\$\"
-+			printf 'PID=%s\nPROC_START_TICKS=%s\nSTART_TIME=%s\nMANAGED_TOKEN=%s\nRPC_PORTAL=%s\nRPC_WHITELIST=%s\nETCMD=%s\nDEV_NAME=%s\nNO_TUN=%s\nLOG_LEVEL=%s\nAUTO_IF=%s\nAUTO_FW=%s\n' \
-+				\"\$ET_CORE_PID\" \"\$PROC_START_TICKS\" \"\$START_TS\" \"\$ET_MANAGED_TOKEN\" $(shell_quote "$eff_rpc_portal") $(shell_quote "$eff_rpc_wl") \
++			printf 'PID=%s\nPROC_START_TICKS=%s\nSTART_TIME=%s\nMANAGED_TOKEN=%s\nRPC_PORTAL=%s\nRPC_WHITELIST=%s\nETCMD=%s\nDEV_NAME=%s\nNO_TUN=%s\nLOG_LEVEL=%s\n' \
++				"\$ET_CORE_PID" "\$PROC_START_TICKS" "\$START_TS" "\$ET_MANAGED_TOKEN" $(shell_quote "$eff_rpc_portal") $(shell_quote "$eff_rpc_wl") \
 +				$(shell_quote "$etcmd") $(shell_quote "$eff_dev_name") $(shell_quote "$eff_no_tun") \
-+				$(shell_quote "$eff_log") $(shell_quote "${auto_config_interface:-1}") $(shell_quote "${auto_config_firewall:-1}") > \"\$STATE_TMP\" && \
++				$(shell_quote "$eff_log") > "\$STATE_TMP" && \
 +				mv -f \"\$STATE_TMP\" ${CORE_STATE_FILE} || rm -f \"\$STATE_TMP\"
 +			printf '%s\n' \"\$ET_CORE_PID\" > \"\$PID_TMP\" && mv -f \"\$PID_TMP\" ${CORE_PID_FILE} || rm -f \"\$PID_TMP\"
 +			printf '%s\n' \"\$START_TS\" > \"\$TIME_TMP\" && mv -f \"\$TIME_TMP\" /tmp/easytier_time || rm -f \"\$TIME_TMP\"
@@ -6020,7 +7077,7 @@ index c0a4ab6..3117e95 100644
                     instance_name=$(cat $config_file | grep "instance_name =" | awk '{print $3}'| tr -d '" ')
                     socks_port=$(cat $config_file | grep "socks5_proxy" | awk -F ":" '{print $3}'| tr -d '" ')
                     [ -z "$(grep -F 'listeners = []' $config_file)" ] && listenermode="ON"
-@@ -162,40 +516,22 @@ check_config() {
+@@ -162,40 +515,22 @@ check_config() {
                     wss_port=$(grep -oE '"wss://(\[::\]|0\.0\.0\.0):[0-9]+"' "$config_file" | head -n1 | sed -E 's/.*:([0-9]+)"/\1/')
                     wg_port=$(grep -oE '"wg://(\[::\]|0\.0\.0\.0):[0-9]+"' "$config_file" | head -n1 | sed -E 's/.*:([0-9]+)"/\1/')
                     quic_port=$(grep -oE '"quic://(\[::\]|0\.0\.0\.0):[0-9]+"' "$config_file" | head -n1 | sed -E 's/.*:([0-9]+)"/\1/')
@@ -6072,7 +7129,7 @@ index c0a4ab6..3117e95 100644
  }
  
  get_etconfig() {
-@@ -207,7 +543,7 @@ get_etconfig() {
+@@ -207,7 +542,7 @@ get_etconfig() {
  		ip6addr="$(uci -q get easytier.@easytier[0].ip6addr)"
  		external_node="$(uci -q get easytier.@easytier[0].external_node)"
  		proxy_network="$(uci -q get easytier.@easytier[0].proxy_network)"
@@ -6081,7 +7138,7 @@ index c0a4ab6..3117e95 100644
  		rpc_portal_whitelist="$(uci -q get easytier.@easytier[0].rpc_portal_whitelist)"
  		listenermode="$(uci -q get easytier.@easytier[0].listenermode)"
  		tunname="$(uci -q get easytier.@easytier[0].tunname)"
-@@ -236,7 +572,7 @@ get_etconfig() {
+@@ -236,7 +571,7 @@ get_etconfig() {
  		exit_nodes="$(uci -q get easytier.@easytier[0].exit_nodes || echo 0)"
  		no_tun="$(uci -q get easytier.@easytier[0].no_tun || echo 0)"
  		manual_routes="$(uci -q get easytier.@easytier[0].manual_routes)"
@@ -6090,9 +7147,166 @@ index c0a4ab6..3117e95 100644
  		check="$(uci -q get easytier.@easytier[0].check || echo 0)"
  		disable_p2p="$(uci -q get easytier.@easytier[0].disable_p2p || echo 0)"
  		disable_udp="$(uci -q get easytier.@easytier[0].disable_udp || echo 0)"
-@@ -429,48 +765,43 @@ set_firewall() {
+@@ -265,9 +600,6 @@ get_etconfig() {
+ 		tcp_white_port="$(uci -q get easytier.@easytier[0].tcp_white_port)"
+ 		disable_relay_kcp="$(uci -q get easytier.@easytier[0].disable_relay_kcp || echo 0)"
+ 		relay_kcp="$(uci -q get easytier.@easytier[0].relay_kcp || echo 0)"
+-		auto_config_interface="$(uci -q get easytier.@easytier[0].auto_config_interface || echo 1)"
+-		interface_netmask="$(uci -q get easytier.@easytier[0].interface_netmask)"
+-		auto_config_firewall="$(uci -q get easytier.@easytier[0].auto_config_firewall || echo 1)"
+ 		# EasyTier 2.7.0 新增参数
+ 		tld_dns_zone="$(uci -q get easytier.@easytier[0].tld_dns_zone)"
+ 		instance_recv_bps_limit="$(uci -q get easytier.@easytier[0].instance_recv_bps_limit)"
+@@ -282,195 +614,44 @@ get_etconfig() {
+ 
  }
  
+-set_firewall() {
+-		# Check if auto_config_firewall is enabled
+-		if [ "$auto_config_firewall" != "1" ]; then
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 自动防火墙配置已禁用，跳过配置" >>/tmp/easytier.log
+-			return
+-		fi
+-		
+-			if [ ! -z "$tcp_port" ] ; then
+-		    		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加防火墙规则 easytier_tcp_udp 放行端口 ${tcp_port} " >>/tmp/easytier.log
+-                    		uci -q delete firewall.easytier_tcp_udp
+-		    		uci set firewall.easytier_tcp_udp=rule
+-		    		uci set firewall.easytier_tcp_udp.name="easytier_tcp_udp"
+-		    		uci set firewall.easytier_tcp_udp.target="ACCEPT"
+-		    		uci set firewall.easytier_tcp_udp.src="wan"
+-		    		uci set firewall.easytier_tcp_udp.proto="tcp udp"
+-		    		uci set firewall.easytier_tcp_udp.dest_port="$tcp_port"
+-		    		uci set firewall.easytier_tcp_udp.enabled="1"
+-		 	fi
+-		 	if [ ! -z "$udp_port" ] ; then
+-		      		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加防火墙规则 easytier_udp 放行UDP端口 ${udp_port} " >>/tmp/easytier.log
+-                      		uci -q delete firewall.easytier_udp
+-		      		uci set firewall.easytier_udp=rule
+-		      		uci set firewall.easytier_udp.name="easytier_udp"
+-		      		uci set firewall.easytier_udp.target="ACCEPT"
+-		      		uci set firewall.easytier_udp.src="wan"
+-		      		uci set firewall.easytier_udp.proto="udp"
+-		      		uci set firewall.easytier_udp.dest_port="$udp_port"
+-		      		uci set firewall.easytier_udp.enabled="1"
+-	           	fi
+-                 	if [ ! -z "$wss_port" ] ; then
+-		   		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加防火墙规则 easytier_wss 放行端口 ${wss_port} " >>/tmp/easytier.log
+-		    		uci -q delete firewall.easytier_wss
+-		    		uci set firewall.easytier_wss=rule
+-		    		uci set firewall.easytier_wss.name="easytier_wss"
+-		    		uci set firewall.easytier_wss.target="ACCEPT"
+-		    		uci set firewall.easytier_wss.src="wan"
+-		    		uci set firewall.easytier_wss.proto="tcp"
+-		    		uci set firewall.easytier_wss.dest_port="$wss_port"
+-		    		uci set firewall.easytier_wss.enabled="1"
+-		 	fi
+-                   	if [ ! -z "$ws_port" ] ; then
+-		    		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加防火墙规则 easytier_ws 放行端口 ${ws_port} " >>/tmp/easytier.log
+-		    		uci -q delete firewall.easytier_ws
+-		    		uci set firewall.easytier_ws=rule
+-		    		uci set firewall.easytier_ws.name="easytier_ws"
+-		   		uci set firewall.easytier_ws.target="ACCEPT"
+-		    		uci set firewall.easytier_ws.src="wan"
+-		    		uci set firewall.easytier_ws.proto="tcp"
+-		    		uci set firewall.easytier_ws.dest_port="$ws_port"
+-		    		uci set firewall.easytier_ws.enabled="1"
+-		   	fi
+-                   	if [ ! -z "$wg_port" ] ; then
+-		    		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加防火墙规则 easytier_wg 放行端口 ${wg_port} " >>/tmp/easytier.log
+-		    		uci -q delete firewall.easytier_wg
+-		    		uci set firewall.easytier_wg=rule
+-		    		uci set firewall.easytier_wg.name="easytier_wg"
+-		    		uci set firewall.easytier_wg.target="ACCEPT"
+-		    		uci set firewall.easytier_wg.src="wan"
+-		    		uci set firewall.easytier_wg.proto="udp"
+-		    		uci set firewall.easytier_wg.dest_port="$wg_port"
+-		    		uci set firewall.easytier_wg.enabled="1"
+-		   	fi
+-		   	if [ ! -z "$quic_port" ] ; then
+-		    		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加防火墙规则 easytier_quic 放行端口 ${quic_port} " >>/tmp/easytier.log
+-		    		uci -q delete firewall.easytier_quic
+-		    		uci set firewall.easytier_quic=rule
+-		    		uci set firewall.easytier_quic.name="easytier_quic"
+-		    		uci set firewall.easytier_quic.target="ACCEPT"
+-		    		uci set firewall.easytier_quic.src="wan"
+-		    		uci set firewall.easytier_quic.proto="tcp udp"
+-		    		uci set firewall.easytier_quic.dest_port="$quic_port"
+-		    		uci set firewall.easytier_quic.enabled="1"
+-		   	fi
+-                
+-		[ -z "$tunname" ] && tunname="tun0"
+-		
+-		# Check if auto_config_interface is enabled
+-		if [ "$auto_config_interface" = "1" ]; then
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 自动网络接口配置已启用" >>/tmp/easytier.log
+-                	uci -q delete network.EasyTier >/dev/null 2>&1
+-		        if [ -z "$(uci -q get network.EasyTier)" ];  then				
+-			       uci set network.EasyTier='interface'
+-                       		if [ -z "$ipaddr" ]; then
+-						uci set network.EasyTier.proto='none'
+-					else
+-						uci set network.EasyTier.proto='static'
+-						uci set network.EasyTier.ipaddr=$ipaddr
+-						[ -z "$interface_netmask" ] && interface_netmask="255.0.0.0"
+-						uci set network.EasyTier.netmask="$interface_netmask"
+-			       		fi
+-			       		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加网络接口 EasyTier 绑定虚拟接口 ${tunname}，子网掩码: ${interface_netmask:-255.0.0.0}" >>/tmp/easytier.log
+-                       		uci set network.EasyTier.device="$tunname"
+-                       		uci set network.EasyTier.ifname="$tunname"
+-			fi
+-			if [ -z "$(uci -q get firewall.easytierzone)" ];  then
+-					echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加防火墙规则，放行网络接口 EasyTier 允许出入转发，开启IP动态伪装 MSS钳制" >>/tmp/easytier.log
+-					uci set firewall.easytierzone='zone'
+-					uci set firewall.easytierzone.input='ACCEPT'
+-					uci set firewall.easytierzone.output='ACCEPT'
+-					uci set firewall.easytierzone.forward='ACCEPT'
+-					uci set firewall.easytierzone.masq='1'
+-                                	uci set firewall.easytierzone.mtu_fix='1'
+-					uci set firewall.easytierzone.name='EasyTier'
+-					uci set firewall.easytierzone.network='EasyTier'
+-			fi
+-		else
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 自动网络接口配置已禁用，不创建网络接口" >>/tmp/easytier.log
+-			uci -q delete network.EasyTier >/dev/null 2>&1
+-			uci -q delete firewall.easytierzone >/dev/null 2>&1
+-		fi
+-		
+-		et_forward="$(uci -q get easytier.@easytier[0].et_forward)"
+-		if [ "${et_forward//etfwlan/}" != "$et_forward" ]; then
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 允许从虚拟网络 EasyTier 到局域网 lan 的流量" >>/tmp/easytier.log
+-			uci set firewall.easytierfwlan=forwarding
+-			uci set firewall.easytierfwlan.dest='lan'
+-			uci set firewall.easytierfwlan.src='EasyTier'
+-		else
+-			uci -q delete firewall.easytierfwlan
+-		fi
+-		if [ "${et_forward//etfwwan/}" != "$et_forward" ]; then
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 允许从虚拟网络 EasyTier 到广域网 wan 的流量" >>/tmp/easytier.log
+-			uci set firewall.easytierfwwan=forwarding
+-			uci set firewall.easytierfwwan.dest='wan'
+-			uci set firewall.easytierfwwan.src='EasyTier'
+-		else
+-			uci -q delete firewall.easytierfwwan
+-		fi
+-                if [ "${et_forward//lanfwet/}" != "$et_forward" ]; then
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 允许从局域网 lan 到虚拟网络 EasyTier 的流量" >>/tmp/easytier.log
+-			uci set firewall.lanfweasytier=forwarding
+-			uci set firewall.lanfweasytier.dest='EasyTier'
+-			uci set firewall.lanfweasytier.src='lan'
+-		else
+-			uci -q delete firewall.lanfweasytier
+-		fi
+-                if [ "${et_forward//wanfwet/}" != "$et_forward" ]; then
+-			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 允许从广域网 wan 到虚拟网络 EasyTier 的流量" >>/tmp/easytier.log
+-			uci set firewall.wanfweasytier=forwarding
+-			uci set firewall.wanfweasytier.dest='EasyTier'
+-			uci set firewall.wanfweasytier.src='wan'
+-		else
+-			uci -q delete firewall.wanfweasytier
+-		fi
+-}
+-
  start_et() {
 -                easytierbin="$(uci -q get easytier.@easytier[0].easytierbin)"
 -		[ -z "$easytierbin" ] && easytierbin="/usr/bin/easytier-core" && uci -q set easytier.@easytier[0].easytierbin=/usr/bin/easytier-core
@@ -6168,7 +7382,7 @@ index c0a4ab6..3117e95 100644
  				[ -z "$ipaddr" ] || core_cmd="${core_cmd} -i $ipaddr"
  				[ -z "$ip6addr" ] || core_cmd="${core_cmd} --ipv6 $ip6addr"
  				[ "$ip_dhcp" = "0" ] || core_cmd="${core_cmd} -d"
-@@ -541,8 +872,7 @@ start_et() {
+@@ -541,8 +722,7 @@ start_et() {
                     				done
                     			fi
                  		fi
@@ -6178,7 +7392,7 @@ index c0a4ab6..3117e95 100644
  				[ -z "$tcp_port" ] || core_cmd="${core_cmd} -l tcp:$tcp_port"
  				[ -z "$tcp_port" ] || core_cmd="${core_cmd} -l udp:$tcp_port"
  				[ -z "$ws_port" ] || core_cmd="${core_cmd} -l ws:$ws_port"
-@@ -584,7 +914,7 @@ start_et() {
+@@ -584,7 +764,7 @@ start_et() {
  					fi
  				fi
  				[ -z "$mtu" ] || core_cmd="${core_cmd} --mtu $mtu"
@@ -6187,7 +7401,7 @@ index c0a4ab6..3117e95 100644
  				[ -z "$tunname" ] || core_cmd="${core_cmd} --dev-name $tunname"
  				[ "$disable_encryption" = "0" ] || core_cmd="${core_cmd} -u"
  				# 2.7.0 起 multi_thread 的默认值由 false 改为 true，这里始终显式传值，保证升级后行为与界面勾选一致
-@@ -645,20 +975,29 @@ start_et() {
+@@ -645,20 +825,29 @@ start_et() {
  					done
  				fi
  				if [ -n "$extra_args" ] ; then
@@ -6222,7 +7436,7 @@ index c0a4ab6..3117e95 100644
  				[ -f /etc/easytier/et_machine_id ] || touch /etc/easytier/et_machine_id
  				if [ ! -s /etc/easytier/et_machine_id ]; then
  					cat /proc/sys/kernel/random/uuid > /etc/easytier/et_machine_id
-@@ -680,35 +1019,18 @@ EOF
+@@ -680,51 +869,20 @@ EOF
  				esac
  				[ -z "$desvice_name" ] || core_cmd="${core_cmd} --hostname $(shell_quote "$desvice_name")"
  			fi
@@ -6263,10 +7477,29 @@ index c0a4ab6..3117e95 100644
 +		procd_set_param respawn 3600 5 5
  		procd_close_instance
  		
-                 # 不再自动放行 SOCKS5 端口到 WAN —— 无认证 SOCKS5 代理暴露给公网有严重安全风险
-@@ -736,30 +1058,15 @@ EOF
- 		set_firewall 
- 		sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+-                # 不再自动放行 SOCKS5 端口到 WAN —— 无认证 SOCKS5 代理暴露给公网有严重安全风险
+-                # 如需公网访问，请手动在 LuCI 防火墙页面添加规则
+-                # 如需恢复自动放行，去掉下面各行行首的 # 即可
+-                # if [ ! -z "$socks_port" ] ; then
+-		    # echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加防火墙规则 easytier_socks5 放行端口 ${socks_port} " >>/tmp/easytier.log
+-		    # uci -q delete firewall.easytier_socks5
+-		    # uci set firewall.easytier_socks5=rule
+-		    # uci set firewall.easytier_socks5.name="easytier_socks5"
+-		    # uci set firewall.easytier_socks5.target="ACCEPT"
+-		    # uci set firewall.easytier_socks5.src="wan"
+-		    # uci set firewall.easytier_socks5.proto="tcp"
+-		    # uci set firewall.easytier_socks5.dest_port="$socks_port"
+-		    # uci set firewall.easytier_socks5.enabled="1"
+-                # fi
+                 if [ "$listenermode" = "ON" ] || [ "$etcmd" = "web" ] ; then
+                   	if [ -z "$tcp_port" ] && [ -z "$ws_port" ] && [ -z "$wss_port" ] && [ -z "$wg_port" ] ; then
+                      		tcp_port="11010"
+@@ -733,33 +891,16 @@ EOF
+                     		 wg_port="11011"
+                   	fi
+ 		fi
+-		set_firewall 
+-		sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
                  [ ! -z "$checkip" ] && check
 -                echo `date +%s` > /tmp/easytier_time
  		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 启动完成!" >>/tmp/easytier.log
@@ -6298,7 +7531,16 @@ index c0a4ab6..3117e95 100644
  	db_path="$(uci -q get easytier.@easytier[0].web_db_path)"
  	web_protocol="$(uci -q get easytier.@easytier[0].web_protocol)"
  	web_port="$(uci -q get easytier.@easytier[0].web_port)"
-@@ -848,7 +1155,7 @@ start_web() {
+@@ -769,8 +910,6 @@ start_web() {
+ 	weblog="${weblog:-off}"
+ 	api_host="$(uci -q get easytier.@easytier[0].web_api_host)"
+ 	geoip_db="$(uci -q get easytier.@easytier[0].web_geoip_db)"
+-	fw_web="$(uci -q get easytier.@easytier[0].web_fw_web || echo 0)"
+-	fw_api="$(uci -q get easytier.@easytier[0].web_fw_api || echo 0)"
+ 	
+ 	api_addr="$(uci -q get easytier.@easytier[0].web_api_addr)"
+ 	html_addr="$(uci -q get easytier.@easytier[0].web_html_addr)"
+@@ -848,7 +987,7 @@ start_web() {
  		web_cmd="${web_cmd} --console-log-level $weblog"	
  	fi
  	procd_set_param command /bin/sh -c "
@@ -6307,42 +7549,177 @@ index c0a4ab6..3117e95 100644
  		ET_WEB_PID=\$!
  		{
  			while true; do
-@@ -953,10 +1260,13 @@ start_service() {
+@@ -872,39 +1011,6 @@ start_web() {
+ 	# 存活满 1 小时后崩溃计数归零；1 小时内崩溃超过 20 次（即第 21 次）才判定崩溃循环并放弃拉起
+ 	procd_set_param respawn 3600 5 20
+ 	procd_close_instance
+-	if [ ! -z "$web_port" ] && [ "$fw_web" = "1" ] ; then
+-		      echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加防火墙规则 easytier_web 放行服务端口 ${web_port} " >>/tmp/easytierweb.log
+-                      uci -q delete firewall.easytier_webserver
+-		      uci set firewall.easytier_webserver=rule
+-		      uci set firewall.easytier_webserver.name="easytier_webserver"
+-		      uci set firewall.easytier_webserver.target="ACCEPT"
+-		      uci set firewall.easytier_webserver.src="wan"
+-		      uci set firewall.easytier_webserver.proto="tcp udp"
+-		      uci set firewall.easytier_webserver.dest_port="$web_port"
+-		      uci set firewall.easytier_webserver.enabled="1"
+-	fi
+-	if [ ! -z "$api_port" ] && [ "$fw_api" = "1" ] ; then
+-		      echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加防火墙规则 easytier_web 放行API端口 ${api_port} " >>/tmp/easytierweb.log
+-                      uci -q delete firewall.easytier_webapi
+-		      uci set firewall.easytier_webapi=rule
+-		      uci set firewall.easytier_webapi.name="easytier_webapi"
+-		      uci set firewall.easytier_webapi.target="ACCEPT"
+-		      uci set firewall.easytier_webapi.src="wan"
+-		      uci set firewall.easytier_webapi.proto="tcp"
+-		      uci set firewall.easytier_webapi.dest_port="$api_port"
+-		      uci set firewall.easytier_webapi.enabled="1"
+-	fi
+-	if [ ! -z "$html_port" ] && [ "$fw_api" = "1" ] && [ "$html_port" != "$api_port" ] ; then
+-		      echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 添加防火墙规则 easytier_web 放行html端口 ${html_port} " >>/tmp/easytierweb.log
+-                      uci -q delete firewall.easytier_webhtml
+-		      uci set firewall.easytier_webhtml=rule
+-		      uci set firewall.easytier_webhtml.name="easytier_webhtml"
+-		      uci set firewall.easytier_webhtml.target="ACCEPT"
+-		      uci set firewall.easytier_webhtml.src="wan"
+-		      uci set firewall.easytier_webhtml.proto="tcp"
+-		      uci set firewall.easytier_webhtml.dest_port="$html_port"
+-		      uci set firewall.easytier_webhtml.enabled="1"
+-	fi
+ 	echo `date +%s` > /tmp/easytierweb_time
+ 	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 启动完成！ " >>/tmp/easytierweb.log
+ }
+@@ -925,81 +1031,35 @@ start_service() {
+ 	echo "" >/tmp/easytierweb.log
+         size="$(df -k | awk '/\/overlay$/ {sub(/K$/, "", $4); print $4}')"
+ 	[ -z "$size" ] && size="$(df -kP /usr/bin | awk 'NR==2 {print $(NF-2) }')"
+-	if [ -z "$(uci -q get easytier.@easytier[0].web_enabled)" ] ; then
+-		uci -q set easytier.@easytier[0].web_enabled='0'
+-		uci commit easytier
+-	fi
+-	[ "$(uci -q get easytier.@easytier[0].web_enabled)" = "1" ] && start_web 
++	web_enabled="$(uci -q get easytier.@easytier[0].web_enabled || echo 0)"
++	[ "$web_enabled" = "1" ] && start_web
+ 	[ "$(uci -q get easytier.@easytier[0].enabled)" = "1" ] && start_et easytier
+ 	
+-	# 延迟重载网络配置，避免与拨号等网络事件冲突
+-	if [ -n "$(uci changes network)" ] || [ -n "$(uci changes firewall)" ]; then
+-		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 检测到配置变更，将在5秒后后台重载网络、防火墙... " >>/tmp/easytier.log
+-		(
+-			sleep 5
+-			# 使用锁文件防止重复重载
+-			LOCK_FILE="/var/lock/easytier_reload.lock"
+-			if [ ! -f "$LOCK_FILE" ]; then
+-				touch "$LOCK_FILE"
+-				[ -n "$(uci changes network)" ] && uci commit network && /etc/init.d/network reload >/dev/null 2>&1
+-				[ -n "$(uci changes firewall)" ] && uci commit firewall && /etc/init.d/firewall reload >/dev/null 2>&1
+-				echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 网络配置重载完成 " >>/tmp/easytier.log
+-				rm -f "$LOCK_FILE"
+-			fi
+-		) &
+-	fi
  
- stop_service() {
- 		echo "stop.."
-+		PROCD_STOP_PID="$(get_procd_core_pid)"
-+		PROCD_STOP_TICKS=""
-+		if [ -n "$PROCD_STOP_PID" ]; then
-+			PROCD_STOP_TICKS="$(read_proc_start_ticks "$PROCD_STOP_PID")"
-+		fi
- 		if [ "$(uci -q get easytier.@easytier[0].enabled)" = "0" ] ; then
-                 	pgrep -f easytier_check | xargs kill -9 >/dev/null 2>&1
--                	ps | grep 'easytier-core' | grep -v grep | awk '{print $1}' | xargs kill >/dev/null 2>&1
--                	ps | grep 'easytier-core' | grep -v grep | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1
-                 	uci -q delete network.EasyTier >/dev/null 2>&1
-                 	uci -q delete firewall.easytierzone >/dev/null 2>&1
- 	        	uci -q delete firewall.easytierfwlan >/dev/null 2>&1
-@@ -990,7 +1300,7 @@ stop_service() {
-                 	
-                 	rm -rf /tmp/easytier-cli_peer /tmp/easytier-cli_connector /tmp/easytier-cli_stun /tmp/easytier-cli_route /tmp/easytier-cli_acl >/dev/null 2>&1
-                 	rm -rf /tmp/easytier-cli_peer-center /tmp/easytier-cli_vpn-portal /tmp/easytier_cmd /tmp/easytier-cli_node /tmp/easytier-cli_mapped_listener >/dev/null 2>&1
--                	rm -rf /tmp/easytier-*.* /tmp/easytier.log >/dev/null 2>&1
-+                	rm -rf /tmp/easytier-*.* /tmp/easytier_conninfo /tmp/easytier.log >/dev/null 2>&1
-                 	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : easytier-core 停止运行" >>/tmp/easytier.log
- 		fi
- 		if [ "$(uci -q get easytier.@easytier[0].web_enabled)" = "0" ] ; then
-@@ -1002,6 +1312,10 @@ stop_service() {
- 		fi
  }
  
-+service_stopped() {
-+	wait_and_cleanup_stopped_core "$PROCD_STOP_PID" "$PROCD_STOP_TICKS"
+ stop_service() {
+-		echo "stop.."
+-		if [ "$(uci -q get easytier.@easytier[0].enabled)" = "0" ] ; then
+-                	pgrep -f easytier_check | xargs kill -9 >/dev/null 2>&1
+-                	ps | grep 'easytier-core' | grep -v grep | awk '{print $1}' | xargs kill >/dev/null 2>&1
+-                	ps | grep 'easytier-core' | grep -v grep | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1
+-                	uci -q delete network.EasyTier >/dev/null 2>&1
+-                	uci -q delete firewall.easytierzone >/dev/null 2>&1
+-	        	uci -q delete firewall.easytierfwlan >/dev/null 2>&1
+-	        	uci -q delete firewall.easytierfwwan >/dev/null 2>&1
+-	        	uci -q delete firewall.lanfweasytier >/dev/null 2>&1
+-	        	uci -q delete firewall.wanfweasytier >/dev/null 2>&1
+-	        	uci -q delete firewall.easytier_tcp >/dev/null 2>&1
+-                	uci -q delete firewall.easytier_udp >/dev/null 2>&1
+-                	uci -q delete firewall.easytier_tcp_udp >/dev/null 2>&1
+-                	uci -q delete firewall.easytier_wss >/dev/null 2>&1
+-                	uci -q delete firewall.easytier_ws >/dev/null 2>&1
+-                	uci -q delete firewall.easytier_wg >/dev/null 2>&1
+-                	uci -q delete firewall.easytier_quic >/dev/null 2>&1
+-                	uci -q delete firewall.easytier_wireguard >/dev/null 2>&1
+-                	uci -q delete firewall.easytier_socks5 >/dev/null 2>&1
+-                	
+-                	# 延迟重载，避免与网络事件冲突
+-                	if [ -n "$(uci changes network)" ] || [ -n "$(uci changes firewall)" ]; then
+-                		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 停止服务，将在5秒后后台重载配置... " >>/tmp/easytier.log
+-                		(
+-                			sleep 5
+-                			LOCK_FILE="/var/lock/easytier_reload.lock"
+-                			if [ ! -f "$LOCK_FILE" ]; then
+-                				touch "$LOCK_FILE"
+-                				[ -n "$(uci changes network)" ] && uci commit network && /etc/init.d/network reload >/dev/null 2>&1
+-                				[ -n "$(uci changes firewall)" ] && uci commit firewall && /etc/init.d/firewall reload >/dev/null 2>&1
+-                				rm -f "$LOCK_FILE"
+-                			fi
+-                		) &
+-                	fi
+-                	
+-                	rm -rf /tmp/easytier-cli_peer /tmp/easytier-cli_connector /tmp/easytier-cli_stun /tmp/easytier-cli_route /tmp/easytier-cli_acl >/dev/null 2>&1
+-                	rm -rf /tmp/easytier-cli_peer-center /tmp/easytier-cli_vpn-portal /tmp/easytier_cmd /tmp/easytier-cli_node /tmp/easytier-cli_mapped_listener >/dev/null 2>&1
+-                	rm -rf /tmp/easytier-*.* /tmp/easytier.log >/dev/null 2>&1
+-                	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : easytier-core 停止运行" >>/tmp/easytier.log
+-		fi
+-		if [ "$(uci -q get easytier.@easytier[0].web_enabled)" = "0" ] ; then
+-                	ps | grep 'easytier-web' | grep -v grep | awk '{print $1}' | xargs kill >/dev/null 2>&1
+-                	ps | grep 'easytier-web' | grep -v grep | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1
+-			uci -q delete firewall.easytier_webserver
+-			uci -q delete firewall.easytier_webapi
+-			uci -q delete firewall.easytier_webhtml
+-		fi
++	echo "stop.."
++	PROCD_STOP_PID="$(get_procd_core_pid)"
++	PROCD_STOP_TICKS=""
++	if [ -n "$PROCD_STOP_PID" ]; then
++		PROCD_STOP_TICKS="$(read_proc_start_ticks "$PROCD_STOP_PID")"
++	fi
++	if [ "$(uci -q get easytier.@easytier[0].enabled)" = "0" ]; then
++		pgrep -f easytier_check | xargs kill -9 >/dev/null 2>&1
++		rm -rf /tmp/easytier-cli_peer /tmp/easytier-cli_connector /tmp/easytier-cli_stun /tmp/easytier-cli_route /tmp/easytier-cli_acl >/dev/null 2>&1
++		rm -rf /tmp/easytier-cli_peer-center /tmp/easytier-cli_vpn-portal /tmp/easytier_cmd /tmp/easytier-cli_node /tmp/easytier-cli_mapped_listener >/dev/null 2>&1
++		rm -rf /tmp/easytier-*.* /tmp/easytier_conninfo /tmp/easytier.log >/dev/null 2>&1
++		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : easytier-core 停止运行" >>/tmp/easytier.log
++	fi
++	if [ "$(uci -q get easytier.@easytier[0].web_enabled)" = "0" ]; then
++		ps | grep 'easytier-web' | grep -v grep | awk '{print $1}' | xargs kill >/dev/null 2>&1
++		ps | grep 'easytier-web' | grep -v grep | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1
++	fi
 +}
 +
++service_stopped() {
++	wait_and_cleanup_stopped_core "$PROCD_STOP_PID" "$PROCD_STOP_TICKS"
+ }
+ 
  reload_service() {
- 	stop
- 	start
+@@ -1009,6 +1069,4 @@ reload_service() {
+ 
+ service_triggers() {
+ 	procd_add_reload_trigger "easytier"
+-	#如果WAN网络接口上线则触发重新启动easytier
+-        # procd_add_interface_trigger "interface.*.up" wan /etc/init.d/easytier reload
+ }
+diff --git a/luci-app-easytier/root/etc/uci-defaults/luci-easytier b/luci-app-easytier/root/etc/uci-defaults/luci-easytier
+deleted file mode 100644
+index 0d48673..0000000
+--- a/luci-app-easytier/root/etc/uci-defaults/luci-easytier
++++ /dev/null
+@@ -1,13 +0,0 @@
+-#!/bin/sh
+-
+-uci -q batch <<-EOF >/dev/null
+-	delete ucitrack.@easytier[-1]
+-	add ucitrack easytier
+-	set ucitrack.@easytier[-1].init=easytier
+-	commit ucitrack
+-EOF
+-
+-chmod +x /etc/init.d/easytier
+-/etc/init.d/easytier enable
+-rm -rf /tmp/luci-indexcache /tmp/luci-modulecache
+-exit 0
 diff --git a/luci-app-easytier/root/usr/share/easytier/download.sh b/luci-app-easytier/root/usr/share/easytier/download.sh
 deleted file mode 100644
 index c95fda0..0000000
@@ -6499,6 +7876,218 @@ index c95fda0..0000000
 -	fi
 -	
 -	return 1
+-}
+diff --git a/luci-app-easytier/root/usr/share/easytier/firewall.sh b/luci-app-easytier/root/usr/share/easytier/firewall.sh
+deleted file mode 100644
+index c58742a..0000000
+--- a/luci-app-easytier/root/usr/share/easytier/firewall.sh
++++ /dev/null
+@@ -1,206 +0,0 @@
+-#!/bin/sh
+-# EasyTier Firewall Management
+-# Manages firewall rules and network interfaces for EasyTier
+-
+-# 引入工具函数
+-. /usr/share/easytier/utils.sh 2>/dev/null || true
+-
+-# 添加单条防火墙规则
+-# 参数: $1=规则名称 $2=协议 $3=端口 $4=描述
+-add_firewall_rule() {
+-	local rule_name="$1"
+-	local proto="$2"
+-	local port="$3"
+-	local desc="$4"
+-	
+-	[ -z "$port" ] && return 1
+-	
+-	log_message "INFO" "easytier" "添加防火墙规则 ${rule_name} 放行端口 ${port}" "/tmp/easytier.log"
+-	
+-	uci -q delete "firewall.${rule_name}"
+-	uci set "firewall.${rule_name}=rule"
+-	uci set "firewall.${rule_name}.name=${rule_name}"
+-	uci set "firewall.${rule_name}.target=ACCEPT"
+-	uci set "firewall.${rule_name}.src=wan"
+-	uci set "firewall.${rule_name}.proto=${proto}"
+-	uci set "firewall.${rule_name}.dest_port=${port}"
+-	uci set "firewall.${rule_name}.enabled=1"
+-}
+-
+-# 设置所有 EasyTier 防火墙规则
+-# 需要设置的变量: tcp_port, udp_port, ws_port, wss_port, wg_port, quic_port, socks_port
+-set_firewall_rules() {
+-	[ -n "$tcp_port" ] && add_firewall_rule "easytier_tcp_udp" "tcp udp" "$tcp_port" "EasyTier TCP/UDP"
+-	[ -n "$udp_port" ] && add_firewall_rule "easytier_udp" "udp" "$udp_port" "EasyTier UDP"
+-	[ -n "$ws_port" ] && add_firewall_rule "easytier_ws" "tcp" "$ws_port" "EasyTier WS"
+-	[ -n "$wss_port" ] && add_firewall_rule "easytier_wss" "tcp" "$wss_port" "EasyTier WSS"
+-	[ -n "$wg_port" ] && add_firewall_rule "easytier_wg" "udp" "$wg_port" "EasyTier WG"
+-	[ -n "$quic_port" ] && add_firewall_rule "easytier_quic" "tcp udp" "$quic_port" "EasyTier QUIC"
+-	# 不再自动放行 SOCKS5 端口到 WAN —— 无认证 SOCKS5 代理暴露给公网有严重安全风险
+-	# 如需恢复自动放行，去掉下面一行行首的 # 即可
+-	# [ -n "$socks_port" ] && add_firewall_rule "easytier_socks5" "tcp" "$socks_port" "EasyTier SOCKS5"
+-}
+-
+-# 设置网络接口
+-# 参数: $1=接口名称 $2=IP地址(可选)
+-setup_network_interface() {
+-	local tunname="${1:-tun0}"
+-	local ipaddr="$2"
+-	
+-	uci -q delete network.EasyTier >/dev/null 2>&1
+-	
+-	if [ -z "$(uci -q get network.EasyTier)" ]; then
+-		uci set network.EasyTier='interface'
+-		if [ -z "$ipaddr" ]; then
+-			uci set network.EasyTier.proto='none'
+-		else
+-			uci set network.EasyTier.proto='static'
+-			uci set network.EasyTier.ipaddr="$ipaddr"
+-			uci set network.EasyTier.netmask='255.0.0.0'
+-		fi
+-		log_message "INFO" "easytier" "添加网络接口 EasyTier 绑定虚拟接口 ${tunname}" "/tmp/easytier.log"
+-		uci set network.EasyTier.device="$tunname"
+-		uci set network.EasyTier.ifname="$tunname"
+-	fi
+-}
+-
+-# 设置防火墙区域
+-setup_firewall_zone() {
+-	if [ -z "$(uci -q get firewall.easytierzone)" ]; then
+-		log_message "INFO" "easytier" "添加防火墙规则，放行网络接口 EasyTier 允许出入转发，开启IP动态伪装 MSS钳制" "/tmp/easytier.log"
+-		uci set firewall.easytierzone='zone'
+-		uci set firewall.easytierzone.input='ACCEPT'
+-		uci set firewall.easytierzone.output='ACCEPT'
+-		uci set firewall.easytierzone.forward='ACCEPT'
+-		uci set firewall.easytierzone.masq='1'
+-		uci set firewall.easytierzone.mtu_fix='1'
+-		uci set firewall.easytierzone.name='EasyTier'
+-		uci set firewall.easytierzone.network='EasyTier'
+-	fi
+-}
+-
+-# 设置转发规则
+-# 参数: $1=et_forward 配置值
+-setup_forwarding_rules() {
+-	local et_forward="$1"
+-	
+-	if [ "${et_forward#*etfwlan}" != "$et_forward" ]; then
+-		log_message "INFO" "easytier" "允许从虚拟网络 EasyTier 到局域网 lan 的流量" "/tmp/easytier.log"
+-		uci set firewall.easytierfwlan=forwarding
+-		uci set firewall.easytierfwlan.dest='lan'
+-		uci set firewall.easytierfwlan.src='EasyTier'
+-	else
+-		uci -q delete firewall.easytierfwlan
+-	fi
+-	
+-	if [ "${et_forward#*etfwwan}" != "$et_forward" ]; then
+-		log_message "INFO" "easytier" "允许从虚拟网络 EasyTier 到广域网 wan 的流量" "/tmp/easytier.log"
+-		uci set firewall.easytierfwwan=forwarding
+-		uci set firewall.easytierfwwan.dest='wan'
+-		uci set firewall.easytierfwwan.src='EasyTier'
+-	else
+-		uci -q delete firewall.easytierfwwan
+-	fi
+-	
+-	if [ "${et_forward#*lanfwet}" != "$et_forward" ]; then
+-		log_message "INFO" "easytier" "允许从局域网 lan 到虚拟网络 EasyTier 的流量" "/tmp/easytier.log"
+-		uci set firewall.lanfweasytier=forwarding
+-		uci set firewall.lanfweasytier.dest='EasyTier'
+-		uci set firewall.lanfweasytier.src='lan'
+-	else
+-		uci -q delete firewall.lanfweasytier
+-	fi
+-	
+-	if [ "${et_forward#*wanfwet}" != "$et_forward" ]; then
+-		log_message "INFO" "easytier" "允许从广域网 wan 到虚拟网络 EasyTier 的流量" "/tmp/easytier.log"
+-		uci set firewall.wanfweasytier=forwarding
+-		uci set firewall.wanfweasytier.dest='EasyTier'
+-		uci set firewall.wanfweasytier.src='wan'
+-	else
+-		uci -q delete firewall.wanfweasytier
+-	fi
+-}
+-
+-# 清理所有 EasyTier 防火墙规则
+-clean_firewall_rules() {
+-	uci -q delete network.EasyTier >/dev/null 2>&1
+-	uci -q delete firewall.easytierzone >/dev/null 2>&1
+-	uci -q delete firewall.easytierfwlan >/dev/null 2>&1
+-	uci -q delete firewall.easytierfwwan >/dev/null 2>&1
+-	uci -q delete firewall.lanfweasytier >/dev/null 2>&1
+-	uci -q delete firewall.wanfweasytier >/dev/null 2>&1
+-	uci -q delete firewall.easytier_tcp >/dev/null 2>&1
+-	uci -q delete firewall.easytier_udp >/dev/null 2>&1
+-	uci -q delete firewall.easytier_tcp_udp >/dev/null 2>&1
+-	uci -q delete firewall.easytier_wss >/dev/null 2>&1
+-	uci -q delete firewall.easytier_ws >/dev/null 2>&1
+-	uci -q delete firewall.easytier_wg >/dev/null 2>&1
+-	uci -q delete firewall.easytier_quic >/dev/null 2>&1
+-	uci -q delete firewall.easytier_wireguard >/dev/null 2>&1
+-	uci -q delete firewall.easytier_socks5 >/dev/null 2>&1
+-	uci -q delete firewall.easytier_webserver >/dev/null 2>&1
+-	uci -q delete firewall.easytier_webapi >/dev/null 2>&1
+-	uci -q delete firewall.easytier_webhtml >/dev/null 2>&1
+-}
+-
+-# 设置 Web 控制台防火墙规则
+-# 参数: $1=web_port $2=api_port $3=html_port $4=fw_web $5=fw_api
+-setup_web_firewall() {
+-	local web_port="$1"
+-	local api_port="$2"
+-	local html_port="$3"
+-	local fw_web="$4"
+-	local fw_api="$5"
+-	
+-	if [ -n "$web_port" ] && [ "$fw_web" = "1" ]; then
+-		log_message "INFO" "easytier" "添加防火墙规则 easytier_web 放行服务端口 ${web_port}" "/tmp/easytierweb.log"
+-		uci -q delete firewall.easytier_webserver
+-		uci set firewall.easytier_webserver=rule
+-		uci set firewall.easytier_webserver.name="easytier_webserver"
+-		uci set firewall.easytier_webserver.target="ACCEPT"
+-		uci set firewall.easytier_webserver.src="wan"
+-		uci set firewall.easytier_webserver.proto="tcp udp"
+-		uci set firewall.easytier_webserver.dest_port="$web_port"
+-		uci set firewall.easytier_webserver.enabled="1"
+-	fi
+-	
+-	if [ -n "$api_port" ] && [ "$fw_api" = "1" ]; then
+-		log_message "INFO" "easytier" "添加防火墙规则 easytier_web 放行API端口 ${api_port}" "/tmp/easytierweb.log"
+-		uci -q delete firewall.easytier_webapi
+-		uci set firewall.easytier_webapi=rule
+-		uci set firewall.easytier_webapi.name="easytier_webapi"
+-		uci set firewall.easytier_webapi.target="ACCEPT"
+-		uci set firewall.easytier_webapi.src="wan"
+-		uci set firewall.easytier_webapi.proto="tcp"
+-		uci set firewall.easytier_webapi.dest_port="$api_port"
+-		uci set firewall.easytier_webapi.enabled="1"
+-	fi
+-	
+-	if [ -n "$html_port" ] && [ "$fw_api" = "1" ] && [ "$html_port" != "$api_port" ]; then
+-		log_message "INFO" "easytier" "添加防火墙规则 easytier_web 放行html端口 ${html_port}" "/tmp/easytierweb.log"
+-		uci -q delete firewall.easytier_webhtml
+-		uci set firewall.easytier_webhtml=rule
+-		uci set firewall.easytier_webhtml.name="easytier_webhtml"
+-		uci set firewall.easytier_webhtml.target="ACCEPT"
+-		uci set firewall.easytier_webhtml.src="wan"
+-		uci set firewall.easytier_webhtml.proto="tcp"
+-		uci set firewall.easytier_webhtml.dest_port="$html_port"
+-		uci set firewall.easytier_webhtml.enabled="1"
+-	fi
+-}
+-
+-# 应用防火墙和网络配置更改（延迟后台执行）
+-apply_network_changes() {
+-	if [ -n "$(uci changes network)" ] || [ -n "$(uci changes firewall)" ]; then
+-		(
+-			sleep 5
+-			LOCK_FILE="/var/lock/easytier_reload.lock"
+-			if [ ! -f "$LOCK_FILE" ]; then
+-				touch "$LOCK_FILE"
+-				[ -n "$(uci changes network)" ] && uci commit network && /etc/init.d/network reload >/dev/null 2>&1
+-				[ -n "$(uci changes firewall)" ] && uci commit firewall && /etc/init.d/firewall reload >/dev/null 2>&1
+-				rm -f "$LOCK_FILE"
+-			fi
+-		) &
+-	fi
 -}
 diff --git a/luci-app-easytier/root/usr/share/rpcd/acl.d/luci-app-easytier.json b/luci-app-easytier/root/usr/share/rpcd/acl.d/luci-app-easytier.json
 index 508bf9e..d65f1cf 100644

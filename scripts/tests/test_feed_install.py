@@ -180,11 +180,21 @@ class EasyTierPatchTests(unittest.TestCase):
         cli_view = app_root / "luasrc/view/easytier/easytier_cli.htm"
         status_view = app_root / "luasrc/view/easytier/easytier_status.htm"
         upload_view = app_root / "luasrc/view/easytier/easytier_upload.htm"
+        web_view = app_root / "luasrc/view/easytier/easytier_web.htm"
+        privacy_view = app_root / "luasrc/view/easytier/privacy.htm"
         default_uci = app_root / "root/etc/config/easytier"
+        firewall_helper = app_root / "root/usr/share/easytier/firewall.sh"
+        uci_defaults = app_root / "root/etc/uci-defaults/luci-easytier"
         example_uci = ROOT / "package/et-route-a/files/usr/share/et-route-a/easytier.uci.example"
 
         self.assertFalse(download_sh.exists(), "obsolete download.sh must be removed")
         self.assertFalse(upload_view.exists(), "obsolete easytier_upload.htm must be removed")
+        self.assertFalse(firewall_helper.exists(), "obsolete automatic firewall helper must be removed")
+        self.assertFalse(uci_defaults.exists(), "package must not invoke global UCI commit through uci-defaults")
+        self.assertTrue(init_script.stat().st_mode & 0o111,
+                        "init script must be executable when default_postinst starts it")
+        self.assertFalse(init_script.stat().st_mode & 0o022,
+                         "init script must not be group or world writable")
 
         res = subprocess.run(["sh", "-n", str(init_script)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -219,14 +229,39 @@ class EasyTierPatchTests(unittest.TestCase):
         self.assertIn("stop_verified_tracked_core()", init_text)
         self.assertIn("service_stopped()", init_text)
         self.assertNotIn('[ -z "$expected_ticks" ]', init_text)
+        self.assertNotIn("auto_config_interface", init_text)
+        self.assertNotIn("auto_config_firewall", init_text)
+        self.assertNotIn("interface_netmask", init_text)
+        self.assertNotIn("AUTO_IF", init_text)
+        self.assertNotIn("AUTO_FW", init_text)
+        self.assertNotIn("web_fw_web", init_text)
+        self.assertNotIn("web_fw_api", init_text)
+        self.assertNotIn("firewall.sh", init_text)
+        self.assertNotIn("net.ipv4.ip_forward", init_text)
+        self.assertNotIn("uci set", init_text)
+        self.assertNotIn("uci -q delete", init_text)
+        self.assertNotIn("uci commit", init_text)
+        self.assertNotIn("uci changes network", init_text)
+        self.assertNotIn("uci changes firewall", init_text)
+        self.assertNotIn("/etc/init.d/network", init_text)
+        self.assertNotIn("/etc/init.d/firewall", init_text)
 
         makefile_text = (app_root / "Makefile").read_text()
-        self.assertIn("PKG_RELEASE:=7", makefile_text)
+        self.assertIn("PKG_RELEASE:=8", makefile_text)
+        self.assertNotIn("uci commit", makefile_text)
 
         default_uci_text = default_uci.read_text()
         self.assertNotIn("easytierbin", default_uci_text)
         self.assertNotIn("webbin", default_uci_text)
+        for removed_option in (
+            "auto_config_interface", "auto_config_firewall", "interface_netmask",
+            "et_forward", "web_fw_web", "web_fw_api",
+        ):
+            self.assertNotIn(removed_option, default_uci_text)
         self.assertNotIn("easytierbin", example_uci.read_text())
+        example_text = example_uci.read_text()
+        for removed_option in ("auto_config_interface", "auto_config_firewall", "et_forward"):
+            self.assertNotIn(removed_option, example_text)
 
         ctrl_text = controller.read_text()
         self.assertIn('FIRMWARE_CORE_BIN = "/usr/bin/easytier-core"', ctrl_text)
@@ -244,6 +279,11 @@ class EasyTierPatchTests(unittest.TestCase):
         self.assertIn("acquire_part_lock(", ctrl_text)
         self.assertIn('local argv = { "-p", runtime_rpc }', ctrl_text)
         self.assertIn('"Runtime RPC Portal: "', ctrl_text)
+        for removed_option in (
+            "auto_config_interface", "auto_config_firewall", "AUTO_IF", "AUTO_FW",
+            "web_fw_web", "web_fw_api", "Auto Configure Interface", "Auto Configure Firewall",
+        ):
+            self.assertNotIn(removed_option, ctrl_text)
         for deprecated in (
             "easytierbin", "webbin", "wrapper_rpc_override", "wrapper_only_mismatch",
             "Migration Notice", "upload_binary", "download_easytier", "download_progress",
@@ -258,6 +298,19 @@ class EasyTierPatchTests(unittest.TestCase):
         self.assertIn("nixio.fs.rename(tmp_path, file)", cbi_text)
         self.assertIn('log.default = "error"', cbi_text)
         self.assertNotIn("Legacy configurations", cbi_text)
+        for removed_option in (
+            "auto_config_interface", "auto_config_firewall", "interface_netmask",
+            "et_forward", "Auto Configure Interface", "Auto Configure Firewall",
+            "Automatically add and manage firewall rules", "firewall allowance",
+        ):
+            self.assertNotIn(removed_option, cbi_text)
+        self.assertIn("EasyTier manages its Core TUN device and service lifecycle only", cbi_text)
+
+        web_text = web_view.read_text()
+        self.assertNotIn("web_fw_web", web_text)
+        self.assertNotIn("web_fw_api", web_text)
+        self.assertNotIn("WAN access to WEB", web_text)
+        self.assertNotIn("WAN access to API", web_text)
 
         cli_text = cli_view.read_text()
         self.assertNotIn("indexOf('<svg')", cli_text)
@@ -271,6 +324,22 @@ class EasyTierPatchTests(unittest.TestCase):
         self.assertIn("Managed by Firmware", status_text)
         self.assertIn("clear_version_cache", status_text)
         self.assertNotIn("compareVersion", status_text)
+
+        privacy_text = privacy_view.read_text()
+        self.assertNotIn("auto configure interface", privacy_text)
+        self.assertNotIn("auto configure firewall", privacy_text)
+
+        for catalog in (app_root / "po/templates/easytier.pot", app_root / "po/zh_Hans/easytier.po"):
+            catalog_text = catalog.read_text()
+            for removed_translation in (
+                "Auto Configure Interface", "Auto Configure Firewall", "WAN access to WEB",
+                "WAN access to API", "Automatically add firewall rules", "firewall allowance",
+                "Automatically create and configure the EasyTier network interface",
+                "Subnet mask for the EasyTier interface (default: 255.0.0.0)",
+            ):
+                self.assertNotIn(removed_translation, catalog_text)
+            self.assertIn("EasyTier manages its Core TUN device and service lifecycle only", catalog_text)
+            self.assertIn("Interface Netmask", catalog_text)
 
         for scan_root in (app_root / "luasrc", app_root / "root"):
             for path in scan_root.rglob("*"):
