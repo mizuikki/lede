@@ -16,7 +16,7 @@ index c68957f..e856eeb 100644
  endef
  
 diff --git a/luci-app-easytier/Makefile b/luci-app-easytier/Makefile
-index aaa3ca6..8629fb2 100644
+index aaa3ca6..d0b4794 100644
 --- a/luci-app-easytier/Makefile
 +++ b/luci-app-easytier/Makefile
 @@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
@@ -24,7 +24,7 @@ index aaa3ca6..8629fb2 100644
  
  PKG_VERSION:=$(or $(EASYTIER_VERSION),2.7.0)
 -PKG_RELEASE:=1
-+PKG_RELEASE:=6
++PKG_RELEASE:=7
  
  PKG_PO_VERSION:=$(PKG_VERSION)
  
@@ -44,30 +44,36 @@ index aaa3ca6..8629fb2 100644
  
  include $(TOPDIR)/feeds/luci/luci.mk
 diff --git a/luci-app-easytier/luasrc/controller/easytier.lua b/luci-app-easytier/luasrc/controller/easytier.lua
-index a220795..7abb6b9 100644
+index a220795..be72202 100644
 --- a/luci-app-easytier/luasrc/controller/easytier.lua
 +++ b/luci-app-easytier/luasrc/controller/easytier.lua
-@@ -1,8 +1,166 @@
+@@ -1,14 +1,163 @@
  
  module("luci.controller.easytier", package.seeall)
  local i18n = require "luci.i18n"
 +local nixio = require "nixio"
  
 --- 安全执行命令并返回结果
+-local function safe_exec(cmd)
+-    local handle = io.popen(cmd)
+-    if not handle then return "" end
+-    local result = handle:read("*all") or ""
+-    handle:close()
+-    return result:gsub("[\r\n]+$", "")
 +local CORE_PID_FILE = "/var/run/easytier_core.pid"
 +local CORE_STATE_FILE = "/var/run/easytier_core.state"
++local FIRMWARE_CORE_BIN = "/usr/bin/easytier-core"
 +local FIRMWARE_CLI_BIN = "/usr/bin/easytier-cli"
++local FIRMWARE_WEB_BIN = "/usr/bin/easytier-web"
 +
 +local function trim_str(s)
 +	if s == nil then return "" end
 +	return tostring(s):match("^%s*(.-)%s*$") or ""
 +end
 +
-+local function is_valid_abs_path(p)
-+	if type(p) ~= "string" or p == "" or #p > 256 then return false end
-+	if not p:match("^/[%w%._/%-]+$") then return false end
-+	if p:find("%.%.", 1, true) then return false end
-+	return true
++local function is_executable_file(path)
++	local st = nixio.fs.stat(path)
++	return st ~= nil and st.type == "reg" and nixio.fs.access(path, "x") == true
 +end
 +
 +local function is_valid_ifname(name)
@@ -209,13 +215,10 @@ index a220795..7abb6b9 100644
 +		stderr = table.concat(err_chunks),
 +		truncated = truncated
 +	}
-+end
-+
-+-- 安全执行命令并返回结果（仅用于受控静态命令）
- local function safe_exec(cmd)
-     local handle = io.popen(cmd)
-     if not handle then return "" end
-@@ -20,26 +178,707 @@ local function safe_read_file(path)
+ end
+ 
+ -- 安全读取文件内容
+@@ -20,44 +169,684 @@ local function safe_read_file(path)
      return content
  end
  
@@ -404,31 +407,6 @@ index a220795..7abb6b9 100644
 +	return nil
 +end
 +
-+local function find_managed_core_pid(root_pid, root_argv)
-+	local arg0 = (root_argv and root_argv[1]) or ""
-+	if arg0:find("easytier-core", 1, true) then
-+		return root_pid, root_argv
-+	end
-+	local iter = nixio.fs.dir("/proc")
-+	if iter then
-+		for entry in iter do
-+			if entry:match("^%d+$") then
-+				local cpid = tonumber(entry)
-+				if cpid and cpid ~= root_pid then
-+					local st = read_proc_stat_info(cpid)
-+					if st and st.ppid == root_pid and st.state ~= "Z" and st.state ~= "X" then
-+						local cargv, craw = read_proc_cmdline_argv(cpid)
-+						if craw and craw:find("easytier-core", 1, true) then
-+							return cpid, cargv
-+						end
-+					end
-+				end
-+			end
-+		end
-+	end
-+	return root_pid, root_argv
-+end
-+
 +local function extract_cmdline_rpc_portal(argv)
 +	if not argv then return false, nil end
 +	local found = false
@@ -588,13 +566,17 @@ index a220795..7abb6b9 100644
 +		return { status = "state_invalid", rpc_verified = false, pid = state.PID, error_message = state_invalid_msg }
 +	end
 +
-+	local actual_pid, actual_argv = find_managed_core_pid(pid, argv)
-+	local proc_token = read_proc_env_var(actual_pid, "ET_MANAGED_TOKEN")
++	local proc_token = read_proc_env_var(pid, "ET_MANAGED_TOKEN")
 +	if proc_token ~= state.MANAGED_TOKEN then
 +		return { status = "state_invalid", rpc_verified = false, pid = state.PID, error_message = state_invalid_msg }
 +	end
-+	local has_cli_rpc, raw_cli_rpc = extract_cmdline_rpc_portal(actual_argv)
-+	local runtime_rpc, rpc_source
++
++	local has_cli_rpc, raw_cli_rpc = extract_cmdline_rpc_portal(argv)
++	local env_rpc = read_proc_env_var(pid, "ET_RPC_PORTAL")
++	local runtime_rpc = nil
++	local mismatch_msg = "Error: " .. i18n.translate("Managed EasyTier runtime RPC (%s) does not match startup state (%s); refusing to query unverified endpoint. Please restart EasyTier.")
++	local invalid_rpc_msg = "Error: " .. i18n.translate("Managed EasyTier process is using an unsupported or non-loopback RPC portal; refusing query.")
++
 +	if has_cli_rpc then
 +		local norm_cli_rpc = normalize_rpc_portal(raw_cli_rpc)
 +		if not norm_cli_rpc then
@@ -603,48 +585,63 @@ index a220795..7abb6b9 100644
 +				rpc_verified = false,
 +				state = state,
 +				pid = state.PID,
-+				actual_pid = tostring(actual_pid),
 +				start_ticks = state.PROC_START_TICKS,
-+				error_message = "Error: " .. i18n.translate("Managed EasyTier process is using an unsupported or non-loopback RPC portal; refusing query.")
++				error_message = invalid_rpc_msg
++			}
++		end
++		if norm_cli_rpc ~= state.RPC_PORTAL then
++			return {
++				status = "state_invalid",
++				rpc_verified = false,
++				state = state,
++				pid = state.PID,
++				start_ticks = state.PROC_START_TICKS,
++				error_message = string.format(mismatch_msg, norm_cli_rpc, state.RPC_PORTAL)
 +			}
 +		end
 +		runtime_rpc = norm_cli_rpc
-+		rpc_source = "cmdline"
-+	else
-+		local env_rpc = read_proc_env_var(actual_pid, "ET_RPC_PORTAL")
-+		if env_rpc and trim_str(env_rpc) ~= "" then
-+			local norm_env_rpc = normalize_rpc_portal(env_rpc)
-+			if not norm_env_rpc then
-+				return {
-+					status = "rpc_invalid",
-+					rpc_verified = false,
-+					state = state,
-+					pid = state.PID,
-+					actual_pid = tostring(actual_pid),
-+					start_ticks = state.PROC_START_TICKS,
-+					error_message = "Error: " .. i18n.translate("Managed EasyTier process is using an unsupported or non-loopback RPC portal; refusing query.")
-+				}
-+			end
-+			runtime_rpc = norm_env_rpc
-+			rpc_source = "environ"
-+		else
-+			runtime_rpc = state.RPC_PORTAL
-+			rpc_source = "state"
++	elseif env_rpc and trim_str(env_rpc) ~= "" then
++		local norm_env_rpc = normalize_rpc_portal(env_rpc)
++		if not norm_env_rpc then
++			return {
++				status = "rpc_invalid",
++				rpc_verified = false,
++				state = state,
++				pid = state.PID,
++				start_ticks = state.PROC_START_TICKS,
++				error_message = invalid_rpc_msg
++			}
 +		end
++		if norm_env_rpc ~= state.RPC_PORTAL then
++			return {
++				status = "state_invalid",
++				rpc_verified = false,
++				state = state,
++				pid = state.PID,
++				start_ticks = state.PROC_START_TICKS,
++				error_message = string.format(mismatch_msg, norm_env_rpc, state.RPC_PORTAL)
++			}
++		end
++		runtime_rpc = norm_env_rpc
++	else
++		return {
++			status = "state_invalid",
++			rpc_verified = false,
++			state = state,
++			pid = state.PID,
++			start_ticks = state.PROC_START_TICKS,
++			error_message = state_invalid_msg
++		}
 +	end
 +
-+	local wrapper_rpc_override = (runtime_rpc ~= state.RPC_PORTAL)
-+	local owner_state = check_loopback_tcp_listen_owner(actual_pid, runtime_rpc)
++	local owner_state = check_loopback_tcp_listen_owner(pid, runtime_rpc)
 +	local base = {
 +		state = state,
 +		pid = state.PID,
-+		actual_pid = tostring(actual_pid),
 +		start_ticks = state.PROC_START_TICKS,
 +		instance_id = state.PID .. "_" .. state.PROC_START_TICKS,
 +		runtime_rpc_portal = runtime_rpc,
-+		runtime_rpc_whitelist = state.RPC_WHITELIST,
-+		rpc_source = rpc_source,
-+		wrapper_rpc_override = wrapper_rpc_override
++		runtime_rpc_whitelist = state.RPC_WHITELIST
 +	}
 +	if owner_state == "owned" then
 +		base.status = "running"
@@ -674,17 +671,8 @@ index a220795..7abb6b9 100644
 +	local cur = inspect_managed_core()
 +	return cur.status == "running"
 +		and cur.pid == core_info.pid
-+		and cur.actual_pid == core_info.actual_pid
 +		and cur.start_ticks == core_info.start_ticks
 +		and cur.runtime_rpc_portal == core_info.runtime_rpc_portal
-+end
-+
-+local function get_managed_core_state()
-+	local info = inspect_managed_core()
-+	if info.status == "running" then
-+		return info.state, info
-+	end
-+	return nil, info
 +end
 +
 +local function evaluate_desired_and_pending(uci, core_info)
@@ -692,8 +680,6 @@ index a220795..7abb6b9 100644
 +	local raw_wl = uci:get_first("easytier", "easytier", "rpc_portal_whitelist")
 +	local cfg_etcmd = trim_str(uci:get_first("easytier", "easytier", "etcmd"))
 +	if cfg_etcmd == "" then cfg_etcmd = "etcmd" end
-+	local cfg_bin = trim_str(uci:get_first("easytier", "easytier", "easytierbin"))
-+	if cfg_bin == "" then cfg_bin = "/usr/bin/easytier-core" end
 +	local cfg_log = trim_str(uci:get_first("easytier", "easytier", "log"))
 +	if cfg_log == "" then cfg_log = "error" end
 +
@@ -723,26 +709,20 @@ index a220795..7abb6b9 100644
 +		configured_rpc_portal = cfg_rpc,
 +		configured_rpc_whitelist = cfg_wl,
 +		configured_etcmd = cfg_etcmd,
-+		configured_binary = cfg_bin,
 +		configured_log = cfg_log,
 +		config_pending = false,
 +		pending_diffs = {},
 +		config_pending_message = ""
 +	}
 +
-+	if core_info and core_info.state then
++	if core_info and core_info.state and (core_info.status == "running" or core_info.status == "rpc_not_ready" or core_info.status == "rpc_conflict") then
 +		local st = core_info.state
 +		local rt_rpc = core_info.runtime_rpc_portal or st.RPC_PORTAL
 +		local rt_wl = core_info.runtime_rpc_whitelist or st.RPC_WHITELIST
 +		local rpc_mismatch = (rt_rpc and cfg_rpc ~= rt_rpc)
-+		local wrapper_only_mismatch = (rpc_mismatch and core_info.wrapper_rpc_override and st.RPC_PORTAL == cfg_rpc)
 +
 +		if rpc_mismatch then
-+			if wrapper_only_mismatch then
-+				res.pending_diffs[#res.pending_diffs + 1] = string.format("RPC portal overridden by custom binary (%s -> %s)", cfg_rpc, rt_rpc)
-+			else
-+				res.pending_diffs[#res.pending_diffs + 1] = string.format("RPC portal (%s -> %s)", rt_rpc, cfg_rpc)
-+			end
++			res.pending_diffs[#res.pending_diffs + 1] = string.format("RPC portal (%s -> %s)", rt_rpc, cfg_rpc)
 +		end
 +		if rt_wl and cfg_wl ~= rt_wl then
 +			res.pending_diffs[#res.pending_diffs + 1] = string.format("RPC whitelist (%s -> %s)", rt_wl, cfg_wl)
@@ -750,21 +730,13 @@ index a220795..7abb6b9 100644
 +		if st.ETCMD and st.ETCMD ~= "" and cfg_etcmd ~= st.ETCMD then
 +			res.pending_diffs[#res.pending_diffs + 1] = string.format("Startup mode (%s -> %s)", st.ETCMD, cfg_etcmd)
 +		end
-+		if st.BINARY and st.BINARY ~= "" and cfg_bin ~= st.BINARY then
-+			res.pending_diffs[#res.pending_diffs + 1] = string.format("Core binary (%s -> %s)", st.BINARY, cfg_bin)
-+		end
 +		if st.LOG_LEVEL and st.LOG_LEVEL ~= "" and cfg_log ~= st.LOG_LEVEL then
 +			res.pending_diffs[#res.pending_diffs + 1] = string.format("Log level (%s -> %s)", st.LOG_LEVEL, cfg_log)
 +		end
 +
 +		if #res.pending_diffs > 0 then
 +			res.config_pending = true
-+			if wrapper_only_mismatch then
-+				res.config_pending_message = string.format(
-+					i18n.translate("Custom core binary overrode RPC portal: running RPC is %s, configured RPC is %s. Migrate to /usr/bin/easytier-core and restart."),
-+					rt_rpc, cfg_rpc
-+				)
-+			elseif rpc_mismatch then
++			if rpc_mismatch then
 +				res.config_pending_message = string.format(
 +					i18n.translate("Pending configuration changes (restart EasyTier to apply): running RPC is %s, configured RPC is %s."),
 +					rt_rpc, cfg_rpc
@@ -786,7 +758,7 @@ index a220795..7abb6b9 100644
 +		if core_state.NO_TUN == "1" then
 +			return true, ""
 +		end
-+		local pid_num = tonumber(core_info.actual_pid or core_info.pid)
++		local pid_num = tonumber(core_info.pid)
 +		if pid_num then
 +			local rt_iff = detect_runtime_tun_ifname(pid_num)
 +			if rt_iff then
@@ -824,14 +796,7 @@ index a220795..7abb6b9 100644
 +end
 +
 +local function resolve_clibin()
-+	local st = nixio.fs.stat(FIRMWARE_CLI_BIN)
-+	if not st or st.type ~= "reg" then
-+		return nil
-+	end
-+	if not nixio.fs.access(FIRMWARE_CLI_BIN, "x") then
-+		return nil
-+	end
-+	return FIRMWARE_CLI_BIN
++	return is_executable_file(FIRMWARE_CLI_BIN) and FIRMWARE_CLI_BIN or nil
 +end
 +
 +local function sanitize_cli_output(part_name, text)
@@ -920,6 +885,10 @@ index a220795..7abb6b9 100644
 +end
 +
 +local function get_binary_version(cache_file, bin_path)
++	if not is_executable_file(bin_path) then
++		nixio.fs.remove(cache_file)
++		return "unknown"
++	end
 +	local cached = safe_read_file(cache_file)
 +	if cached and cached ~= "" then
 +		local clean = trim_str(cached:gsub("[\r\n]+", ""))
@@ -928,12 +897,10 @@ index a220795..7abb6b9 100644
 +		end
 +	end
 +	local ver_out = "unknown"
-+	if is_valid_abs_path(bin_path) and nixio.fs.access(bin_path, "x") then
-+		local vres = run_command_capture(bin_path, { "-V" }, 2000, 4096, 4096)
-+		if vres.ok and vres.stdout ~= "" then
-+			local ver = trim_str(vres.stdout):gsub("^[^0-9]*", "")
-+			if ver ~= "" then ver_out = ver end
-+		end
++	local vres = run_command_capture(bin_path, { "-V" }, 2000, 4096, 4096)
++	if vres.ok and vres.stdout ~= "" then
++		local ver = trim_str(vres.stdout):gsub("^[^0-9]*", "")
++		if ver ~= "" then ver_out = ver end
 +	end
 +	local f = io.open(cache_file, "w")
 +	if f then f:write(ver_out); f:close() end
@@ -941,7 +908,33 @@ index a220795..7abb6b9 100644
  end
  
  function index()
-@@ -82,74 +921,96 @@ end
+ 	if not nixio.fs.access("/etc/config/easytier") then
+ 		return
+ 	end
+-	
++
+ 	entry({"admin", "vpn"}, firstchild(), "VPN", 45).dependent = false
+ 	entry({"admin", "vpn", "easytier"}, firstchild(),_("EasyTier"), 46).dependent = true
+ 	entry({"admin", "vpn", "easytier", "status"}, cbi("easytier_status"),_("Status"), 1).leaf = true
+ 	entry({"admin", "vpn", "easytier", "config"}, cbi("easytier"),_("EasyTier Core"), 2).leaf = true
+ 	entry({"admin", "vpn", "easytier", "webconsole"}, template("easytier/easytier_web"),_("EasyTier Web"), 3).leaf = true
+ 	entry({"admin", "vpn", "easytier", "log"}, template("easytier/easytier_log"),_("Logs"), 4).leaf = true
+-	entry({"admin", "vpn", "easytier", "upload"}, template("easytier/easytier_upload"),_("Upload Program"), 5).leaf = true
+-	entry({"admin", "vpn", "easytier", "upload_binary"}, call("upload_binary")).leaf = true
+-	entry({"admin", "vpn", "easytier", "get_upload_config"}, call("get_upload_config")).leaf = true
+-	entry({"admin", "vpn", "easytier", "save_upload_config"}, call("save_upload_config")).leaf = true
+-	entry({"admin", "vpn", "easytier", "get_disk_space"}, call("get_disk_space")).leaf = true
+ 	entry({"admin", "vpn", "easytier", "get_tun_info"}, call("get_tun_info")).leaf = true
+ 	entry({"admin", "vpn", "easytier", "get_log"}, call("get_log")).leaf = true
+ 	entry({"admin", "vpn", "easytier", "get_log_size"}, call("get_log_size")).leaf = true
+@@ -75,282 +864,171 @@ function index()
+ 	entry({"admin", "vpn", "easytier", "restart_service"}, call("restart_service")).leaf = true
+ 	entry({"admin", "vpn", "easytier", "toggle_core"}, call("toggle_core")).leaf = true
+ 	entry({"admin", "vpn", "easytier", "toggle_web"}, call("toggle_web")).leaf = true
+-	entry({"admin", "vpn", "easytier", "download_easytier"}, call("download_easytier")).leaf = true
+-	entry({"admin", "vpn", "easytier", "download_progress"}, call("download_progress")).leaf = true
+-	entry({"admin", "vpn", "easytier", "cancel_download"}, call("cancel_download")).leaf = true
+ end
  
  function act_status()
  	local e = {}
@@ -974,18 +967,8 @@ index a220795..7abb6b9 100644
  	
  	-- 使用 Lua 原生计算运行时长
 -	e.etsta = calc_uptime("/tmp/easytier_time")
-+	if core_alive and core_state and core_state.START_TIME and core_state.START_TIME ~= "" then
-+		local start_time = tonumber(core_state.START_TIME)
-+		if start_time then
-+			e.etsta = format_uptime_seconds(start_time)
-+		else
-+			e.etsta = calc_uptime("/tmp/easytier_time")
-+		end
-+	else
-+		e.etsta = ""
-+	end
- 	e.etwebsta = calc_uptime("/tmp/easytierweb_time")
- 	
+-	e.etwebsta = calc_uptime("/tmp/easytierweb_time")
+-	
 -	-- 获取 CPU 和内存使用率（使用原始命令）
 -	local command2 = io.popen('test ! -z "`pidof easytier-core`" && (top -b -n1 | grep -E "$(pidof easytier-core)" 2>/dev/null | grep -v grep | awk \'{for (i=1;i<=NF;i++) {if ($i ~ /easytier-core/) break; else cpu=i}} END {print $cpu}\')')
 -	e.etcpu = command2:read("*all")
@@ -994,47 +977,15 @@ index a220795..7abb6b9 100644
 -	local command3 = io.popen("test ! -z `pidof easytier-core` && (cat /proc/$(pidof easytier-core | awk '{print $NF}')/status | grep -w VmRSS | awk '{printf \"%.2f MB\", $2/1024}')")
 -	e.etram = command3:read("*all")
 -	command3:close()
-+	-- 获取受管 easytier-core 进程的 CPU 和内存使用率
-+	e.etcpu = ""
-+	e.etram = ""
-+	if core_alive and (core_info.actual_pid or core_info.pid) then
-+		local pid_str = core_info.actual_pid or core_info.pid
-+		local proc_status = safe_read_file("/proc/" .. pid_str .. "/status") or ""
-+		local rss_kb = proc_status:match("VmRSS:%s*(%d+)%s*kB")
-+		if rss_kb then
-+			e.etram = string.format("%.2f MB", tonumber(rss_kb) / 1024)
-+		end
-+		local top_res = run_command_capture("/usr/bin/top", { "-b", "-n1" }, 3000, 65536, 4096)
-+		if top_res.ok and top_res.stdout ~= "" then
-+			for line in top_res.stdout:gmatch("[^\r\n]+") do
-+				if line:match("^%s*" .. pid_str .. "%s+") then
-+					local pcts = {}
-+					for pct in line:gmatch("(%d+%%)") do
-+						pcts[#pcts + 1] = pct
-+					end
-+					if #pcts >= 2 then
-+						e.etcpu = pcts[2]
-+					elseif #pcts == 1 then
-+						e.etcpu = pcts[1]
-+					end
-+					break
-+				end
-+			end
-+		end
-+	end
- 	
- 	local command4 = io.popen('test ! -z "`pidof easytier-web`" && (top -b -n1 | grep -E "$(pidof easytier-web)" 2>/dev/null | grep -v grep | awk \'{for (i=1;i<=NF;i++) {if ($i ~ /easytier-web/) break; else cpu=i}} END {print $cpu}\')')
+-	
+-	local command4 = io.popen('test ! -z "`pidof easytier-web`" && (top -b -n1 | grep -E "$(pidof easytier-web)" 2>/dev/null | grep -v grep | awk \'{for (i=1;i<=NF;i++) {if ($i ~ /easytier-web/) break; else cpu=i}} END {print $cpu}\')')
 -	e.etwebcpu = command4:read("*all")
 -	command4:close()
-+	e.etwebcpu = command4 and command4:read("*all") or ""
-+	if command4 then command4:close() end
- 	
- 	local command5 = io.popen("test ! -z `pidof easytier-web` && (cat /proc/$(pidof easytier-web | awk '{print $NF}')/status | grep -w VmRSS | awk '{printf \"%.2f MB\", $2/1024}')")
+-	
+-	local command5 = io.popen("test ! -z `pidof easytier-web` && (cat /proc/$(pidof easytier-web | awk '{print $NF}')/status | grep -w VmRSS | awk '{printf \"%.2f MB\", $2/1024}')")
 -	e.etwebram = command5:read("*all")
 -	command5:close()
-+	e.etwebram = command5 and command5:read("*all") or ""
-+	if command5 then command5:close() end
- 	
+-	
 -	-- 获取版本信息
 -	local cached_newtag = safe_read_file("/tmp/easytiernew.tag")
 -	if cached_newtag and cached_newtag ~= "" then
@@ -1044,24 +995,26 @@ index a220795..7abb6b9 100644
 -		if e.etnewtag ~= "" then
 -			local f = io.open("/tmp/easytiernew.tag", "w")
 -			if f then f:write(e.etnewtag); f:close() end
--		end
++	if core_alive and core_state and core_state.START_TIME and core_state.START_TIME ~= "" then
++		local start_time = tonumber(core_state.START_TIME)
++		if start_time then
++			e.etsta = format_uptime_seconds(start_time)
++		else
++			e.etsta = calc_uptime("/tmp/easytier_time")
+ 		end
 -	end
-+	-- 固件统一托管二进制：禁用向 GitHub 发起自动版本检测
-+	e.etnewtag = ""
- 	
+-	
 -	local cached_tag = safe_read_file("/tmp/easytier.tag")
 -	if cached_tag and cached_tag ~= "" then
 -		e.ettag = cached_tag:gsub("[\r\n]+", "")
--	else
+ 	else
 -		local easytierbin = uci:get_first("easytier", "easytier", "easytierbin") or "/usr/bin/easytier-core"
 -		e.ettag = safe_exec(easytierbin .. " -V 2>/dev/null | sed 's/^[^0-9]*//'")
 -		if e.ettag == "" or e.ettag == nil then e.ettag = "unknown" end
 -		local f = io.open("/tmp/easytier.tag", "w")
 -		if f then f:write(e.ettag); f:close() end
 -	end
-+	local core_bin = (core_state and core_state.BINARY) or uci:get_first("easytier", "easytier", "easytierbin") or "/usr/bin/easytier-core"
-+	e.ettag = get_binary_version("/tmp/easytier.tag", core_bin)
- 	
+-	
 -	local cached_webtag = safe_read_file("/tmp/easytierweb.tag")
 -	if cached_webtag and cached_webtag ~= "" then
 -		e.etwebtag = cached_webtag:gsub("[\r\n]+", "")
@@ -1072,31 +1025,27 @@ index a220795..7abb6b9 100644
 -		local f = io.open("/tmp/easytierweb.tag", "w")
 -		if f then f:write(e.etwebtag); f:close() end
 -	end
-+	local easytierwebbin = uci:get_first("easytier", "easytier", "webbin") or "/usr/bin/easytier-web"
-+	e.etwebtag = get_binary_version("/tmp/easytierweb.tag", easytierwebbin)
- 	
+-	
 -	e.no_tun = uci:get_first("easytier", "easytier", "no_tun") == "1"
 -	e.dev_name = uci:get_first("easytier", "easytier", "tunname") or "tun0"
-+	local no_tun, dev_name = resolve_tun_config(uci, core_info)
-+	e.no_tun = no_tun
-+	e.dev_name = dev_name
- 
- 	luci.http.prepare_content("application/json")
-+	for k, v in pairs(e) do if type(v) == "string" then e[k] = sanitize_cli_output(k, v) end end
- 	luci.http.write_json(e)
- end
- 
-@@ -162,22 +1023,12 @@ function get_upload_config()
- 	local config = {
- 		easytierbin = uci:get_first("easytier", "easytier", "easytierbin") or "/usr/bin/easytier-core",
- 		webbin = uci:get_first("easytier", "easytier", "webbin") or "/usr/bin/easytier-web",
-+		clibin = FIRMWARE_CLI_BIN,
-+		firmware_managed = true,
- 		github_proxys = {},
+-
+-	luci.http.prepare_content("application/json")
+-	luci.http.write_json(e)
+-end
+-
+-function get_upload_config()
+-	local uci = require "luci.model.uci".cursor()
+-	local http = require "luci.http"
+-	
+-	http.prepare_content("application/json")
+-	
+-	local config = {
+-		easytierbin = uci:get_first("easytier", "easytier", "easytierbin") or "/usr/bin/easytier-core",
+-		webbin = uci:get_first("easytier", "easytier", "webbin") or "/usr/bin/easytier-web",
+-		github_proxys = {},
 -		fallback_version = uci:get_first("easytier", "easytier", "fallback_version") or "v2.7.0"
-+		fallback_version = ""
- 	}
- 	
+-	}
+-	
 -	-- 读取代理列表（list 类型）
 -	uci:foreach("easytier", "easytier", function(s)
 -		local proxys = s.github_proxys
@@ -1109,22 +1058,27 @@ index a220795..7abb6b9 100644
 -		end
 -	end)
 -	
- 	http.write_json(config)
- end
- 
-@@ -188,7 +1039,6 @@ function save_upload_config()
- 	
- 	http.prepare_content("application/json")
- 	
--	-- 读取 POST 数据
- 	local content = http.content()
- 	local data = json.parse(content)
- 	
-@@ -196,45 +1046,52 @@ function save_upload_config()
- 		http.write_json({success = false, message = "Invalid JSON data"})
- 		return
- 	end
+-	http.write_json(config)
+-end
+-
+-function save_upload_config()
+-	local uci = require "luci.model.uci".cursor()
+-	local http = require "luci.http"
+-	local json = require "luci.jsonc"
 -	
+-	http.prepare_content("application/json")
+-	
+-	-- 读取 POST 数据
+-	local content = http.content()
+-	local data = json.parse(content)
+-	
+-	if not data then
+-		http.write_json({success = false, message = "Invalid JSON data"})
+-		return
++		e.etsta = ""
+ 	end
++	e.etwebsta = calc_uptime("/tmp/easytierweb_time")
+ 	
 -	-- 保存配置
 -	uci:set("easytier", "@easytier[0]", "easytierbin", data.easytierbin or "/usr/bin/easytier-core")
 -	uci:set("easytier", "@easytier[0]", "webbin", data.webbin or "/usr/bin/easytier-web")
@@ -1144,63 +1098,41 @@ index a220795..7abb6b9 100644
 -				table.insert(current, proxy)
 -				uci:set("easytier", "@easytier[0]", "github_proxys", current)
 -			end
--		end
-+
-+	local easytierbin = trim_str(data.easytierbin)
-+	if easytierbin == "" then easytierbin = "/usr/bin/easytier-core" end
-+	local webbin = trim_str(data.webbin)
-+	if webbin == "" then webbin = "/usr/bin/easytier-web" end
-+
-+	if not is_valid_abs_path(easytierbin) or not is_valid_abs_path(webbin) then
-+		http.status(400, "Bad Request")
-+		http.write_json({success = false, message = i18n.translate("Invalid binary path")})
-+		return
- 	end
- 	
-+	uci:set("easytier", "@easytier[0]", "easytierbin", easytierbin)
-+	uci:set("easytier", "@easytier[0]", "webbin", webbin)
- 	uci:commit("easytier")
-+	nixio.fs.remove("/tmp/easytier.tag")
-+	nixio.fs.remove("/tmp/easytierweb.tag")
- 	
++	-- 获取受管 easytier-core 进程的 CPU 和内存使用率
++	e.etcpu = ""
++	e.etram = ""
++	if core_alive and core_info.pid then
++		local pid_str = core_info.pid
++		local proc_status = safe_read_file("/proc/" .. pid_str .. "/status") or ""
++		local rss_kb = proc_status:match("VmRSS:%s*(%d+)%s*kB")
++		if rss_kb then
++			e.etram = string.format("%.2f MB", tonumber(rss_kb) / 1024)
+ 		end
+-	end
+-	
+-	uci:commit("easytier")
+-	
 -	http.write_json({success = true, message = "Configuration saved successfully"})
-+	http.write_json({success = true, firmware_managed = true, message = "Configuration saved successfully"})
-+end
-+
-+local function format_bytes_human(bytes)
-+	if not bytes or bytes < 0 then return nil end
-+	local units = { "B", "K", "M", "G" }
-+	local v = bytes
-+	local idx = 1
-+	while v >= 1024 and idx < #units do
-+		v = v / 1024
-+		idx = idx + 1
-+	end
-+	if idx == 1 then
-+		return string.format("%d%s", v, units[idx])
-+	end
-+	return string.format("%.1f%s", v, units[idx])
- end
- 
- function get_disk_space()
- 	local http = require "luci.http"
- 	local json = require "luci.jsonc"
+-end
+-
+-function get_disk_space()
+-	local http = require "luci.http"
+-	local json = require "luci.jsonc"
 -	local nixio = require "nixio"
- 	
- 	http.prepare_content("application/json")
- 	
- 	local content = http.content()
- 	local data = json.parse(content)
- 	
+-	
+-	http.prepare_content("application/json")
+-	
+-	local content = http.content()
+-	local data = json.parse(content)
+-	
 -	if not data or not data.path then
-+	if not data or not data.path or not is_valid_abs_path(data.path) then
- 		http.write_json({success = false, message = "Invalid path"})
- 		return
- 	end
-@@ -242,50 +1099,40 @@ function get_disk_space()
- 	local path = data.path
- 	local full_path = data.full_path
- 	local input_type = data.type
+-		http.write_json({success = false, message = "Invalid path"})
+-		return
+-	end
+-	
+-	local path = data.path
+-	local full_path = data.full_path
+-	local input_type = data.type
 -	
 -	local df_output = luci.sys.exec("df -h '" .. path .. "' 2>/dev/null | tail -n 1")
 -	local df_kb = luci.sys.exec("df -k '" .. path .. "' 2>/dev/null | tail -n 1")
@@ -1222,7 +1154,14 @@ index a220795..7abb6b9 100644
 -					local size = luci.sys.exec("ls -lh '" .. full_path .. "' 2>/dev/null | awk '{print $5}'")
 -					if size and size ~= "" then
 -						result.core_size = size:gsub("[\r\n]+$", "")
--					end
++		local top_res = run_command_capture("/usr/bin/top", { "-b", "-n1" }, 3000, 65536, 4096)
++		if top_res.ok and top_res.stdout ~= "" then
++			for line in top_res.stdout:gmatch("[^\r\n]+") do
++				if line:match("^%s*" .. pid_str .. "%s+") then
++					local pcts = {}
++					for pct in line:gmatch("(%d+%%)") do
++						pcts[#pcts + 1] = pct
+ 					end
 -				end
 -				
 -				local dir = full_path:match("(.*/)")
@@ -1238,49 +1177,46 @@ index a220795..7abb6b9 100644
 -					local size = luci.sys.exec("ls -lh '" .. full_path .. "' 2>/dev/null | awk '{print $5}'")
 -					if size and size ~= "" then
 -						result.web_size = size:gsub("[\r\n]+$", "")
--					end
--				end
-+
-+	local df_res = run_command_capture("/bin/df", { "-kP", path }, 3000, 4096, 4096)
-+	local last_line = ""
-+	if df_res.ok and df_res.stdout ~= "" then
-+		for line in df_res.stdout:gmatch("[^\r\n]+") do
-+			last_line = line
-+		end
-+	end
-+	local available_kb = last_line:match("%S+%s+%d+%s+%d+%s+(%d+)%s+")
-+	if available_kb then
-+		local avail_num = tonumber(available_kb) or 0
-+		local available_mb = math.floor(avail_num / 1024)
-+		local result = {
-+			success = true,
-+			available = format_bytes_human(avail_num * 1024) or (tostring(available_mb) .. "M"),
-+			available_mb = available_mb
-+		}
-+		if input_type == "easytierbin" and full_path and is_valid_abs_path(full_path) then
-+			local st = nixio.fs.stat(full_path)
-+			if st and st.size then
-+				result.core_size = format_bytes_human(st.size)
-+			end
-+			local cli_st = nixio.fs.stat(FIRMWARE_CLI_BIN)
-+			if cli_st and cli_st.size then
-+				result.cli_size = format_bytes_human(cli_st.size)
-+			end
-+		elseif input_type == "webbin" and full_path and is_valid_abs_path(full_path) then
-+			local st = nixio.fs.stat(full_path)
-+			if st and st.size then
-+				result.web_size = format_bytes_human(st.size)
++					if #pcts >= 2 then
++						e.etcpu = pcts[2]
++					elseif #pcts == 1 then
++						e.etcpu = pcts[1]
+ 					end
++					break
+ 				end
  			end
 -			
 -			http.write_json(result)
 -			return
  		end
-+		http.write_json(result)
-+		return
  	end
  	
- 	http.write_json({success = false, message = "Unable to query disk space"})
-@@ -294,63 +1141,72 @@ end
+-	http.write_json({success = false, message = "Unable to query disk space"})
++	local command4 = io.popen('test ! -z "`pidof easytier-web`" && (top -b -n1 | grep -E "$(pidof easytier-web)" 2>/dev/null | grep -v grep | awk \'{for (i=1;i<=NF;i++) {if ($i ~ /easytier-web/) break; else cpu=i}} END {print $cpu}\')')
++	e.etwebcpu = command4 and command4:read("*all") or ""
++	if command4 then command4:close() end
++	
++	local command5 = io.popen("test ! -z `pidof easytier-web` && (cat /proc/$(pidof easytier-web | awk '{print $NF}')/status | grep -w VmRSS | awk '{printf \"%.2f MB\", $2/1024}')")
++	e.etwebram = command5 and command5:read("*all") or ""
++	if command5 then command5:close() end
++	
++	-- 固件/软件包统一托管二进制：仅检查固定标准路径安装状态与本地版本
++	e.core_installed = is_executable_file(FIRMWARE_CORE_BIN)
++	e.cli_installed = is_executable_file(FIRMWARE_CLI_BIN)
++	e.web_installed = is_executable_file(FIRMWARE_WEB_BIN)
++	e.ettag = get_binary_version("/tmp/easytier.tag", FIRMWARE_CORE_BIN)
++	e.etclitag = get_binary_version("/tmp/easytiercli.tag", FIRMWARE_CLI_BIN)
++	e.etwebtag = get_binary_version("/tmp/easytierweb.tag", FIRMWARE_WEB_BIN)
++
++	local no_tun, dev_name = resolve_tun_config(uci, core_info)
++	e.no_tun = no_tun
++	e.dev_name = dev_name
++
++	luci.http.prepare_content("application/json")
++	for k, v in pairs(e) do if type(v) == "string" then e[k] = sanitize_cli_output(k, v) end end
++	luci.http.write_json(e)
+ end
+ 
  function get_tun_info()
  	luci.http.prepare_content("application/json")
  	
@@ -1317,7 +1253,11 @@ index a220795..7abb6b9 100644
 -		end
 -	else
 -		netmask = netmask_full
--	end
++	local link_res = run_command_capture("/sbin/ip", { "link", "show", "dev", ifname }, 2000, 8192, 4096)
++	if not link_res.ok then
++		luci.http.write_json({ success = false, exists = false, ifname = ifname })
++		return
+ 	end
 -	
 -	local ipv6_cmd = luci.sys.exec("ip -6 addr show " .. ifname .. " 2>/dev/null | grep 'inet6' | head -n1 | awk '{print $2}'")
 -	local ipv6 = ipv6_cmd:gsub("%s", "")
@@ -1325,11 +1265,6 @@ index a220795..7abb6b9 100644
 -	
 -	local mtu = ifconfig_out:match("MTU:(%d+)") or luci.sys.exec("ip link show " .. ifname .. " 2>/dev/null | head -n1 | sed -n 's/.*mtu \\([0-9]*\\).*/\\1/p'"):gsub("%s", "")
 -	
-+	local link_res = run_command_capture("/sbin/ip", { "link", "show", "dev", ifname }, 2000, 8192, 4096)
-+	if not link_res.ok then
-+		luci.http.write_json({ success = false, exists = false, ifname = ifname })
-+		return
-+	end
 +
 +	local link_out = link_res.stdout or ""
 +	local mtu = link_out:match("mtu%s+(%d+)") or ""
@@ -1401,7 +1336,7 @@ index a220795..7abb6b9 100644
  end
  
  function get_log()
-@@ -365,209 +1221,30 @@ function get_log()
+@@ -365,211 +1043,21 @@ function get_log()
  end
  
  function get_log_size()
@@ -1443,8 +1378,8 @@ index a220795..7abb6b9 100644
 -	end
 -end
 -
- function upload_binary()
- 	local http = require "luci.http"
+-function upload_binary()
+-	local http = require "luci.http"
 -	local uci = require "luci.model.uci".cursor()
 -	local nixio = require "nixio"
 -	local translate = i18n.translate
@@ -1471,8 +1406,7 @@ index a220795..7abb6b9 100644
 -		end
 -	)
 -	
-+	http.status(403, "Forbidden")
- 	http.prepare_content("application/json")
+-	http.prepare_content("application/json")
 -	
 -	if not http.formvalue("file") or tmp_file == "" then
 -		http.write_json({success = false, message = translate("No file uploaded")})
@@ -1613,15 +1547,12 @@ index a220795..7abb6b9 100644
 -		nixio.fs.remove("/tmp/easytierweb.tag")
 -		http.write_json({success = true, message = translate("Binary uploaded successfully to") .. " " .. final_path})
 -	end
-+	http.write_json({
-+		success = false,
-+		firmware_managed = true,
-+		message = i18n.translate("EasyTier binaries are managed by firmware; online upload is disabled.")
-+	})
- end
- 
+-end
+-
  function get_wlog()
-@@ -586,70 +1263,212 @@ function clear_wlog()
+     local log = ""
+     local files = {"/tmp/easytierweb.log"}
+@@ -586,70 +1074,210 @@ function clear_wlog()
  end
  
  function clear_version_cache()
@@ -1633,10 +1564,16 @@ index a220795..7abb6b9 100644
 +	local vtype = luci.http.formvalue("type")
 +	if vtype == "core" then
 +		nixio.fs.remove("/tmp/easytier.tag")
++		nixio.fs.remove("/tmp/easytiercli.tag")
++	elseif vtype == "cli" then
++		nixio.fs.remove("/tmp/easytiercli.tag")
 +	elseif vtype == "web" then
 +		nixio.fs.remove("/tmp/easytierweb.tag")
++	else
++		nixio.fs.remove("/tmp/easytier.tag")
++		nixio.fs.remove("/tmp/easytiercli.tag")
++		nixio.fs.remove("/tmp/easytierweb.tag")
  	end
-+	nixio.fs.remove("/tmp/easytiernew.tag")
  	luci.http.write("OK")
  end
  
@@ -1791,7 +1728,7 @@ index a220795..7abb6b9 100644
 +local function classify_cli_failure(part_name, rpc_portal, res)
 +	if res.timed_out then
 +		return "Error: " .. i18n.translate("RPC query timed out")
-+	end
+ 	end
 +	local combined = (res.stdout or "") .. "\n" .. (res.stderr or "")
 +	if part_name == "vpn_portal" and combined:find("Wireguard VPN Portal Not Started", 1, true) then
 +		return "ERROR: Wireguard VPN Portal Not Started"
@@ -1816,27 +1753,22 @@ index a220795..7abb6b9 100644
 +local function build_startup_summary(uci, core_info, desired)
 +	local core_state = core_info.state or {}
 +	local etcmd = (core_state.ETCMD and core_state.ETCMD ~= "") and core_state.ETCMD or (uci:get_first("easytier", "easytier", "etcmd") or "etcmd")
-+	local easytierbin = (core_state.BINARY and core_state.BINARY ~= "") and core_state.BINARY or (uci:get_first("easytier", "easytier", "easytierbin") or "/usr/bin/easytier-core")
 +	local log_level = (core_state.LOG_LEVEL and core_state.LOG_LEVEL ~= "") and core_state.LOG_LEVEL or trim_str(uci:get_first("easytier", "easytier", "log"))
 +	if log_level == "" then log_level = "error" end
 +	local no_tun, dev_name = resolve_tun_config(uci, core_info)
 +	local auto_if = (core_state.AUTO_IF and core_state.AUTO_IF ~= "") and core_state.AUTO_IF or (uci:get_first("easytier", "easytier", "auto_config_interface") or "1")
 +	local auto_fw = (core_state.AUTO_FW and core_state.AUTO_FW ~= "") and core_state.AUTO_FW or (uci:get_first("easytier", "easytier", "auto_config_firewall") or "1")
-+	local ver = get_binary_version("/tmp/easytier.tag", easytierbin)
++	local ver = get_binary_version("/tmp/easytier.tag", FIRMWARE_CORE_BIN)
 +	local rt_rpc = core_info.runtime_rpc_portal or "-"
 +	local rt_wl = core_info.runtime_rpc_whitelist or "-"
-+	local rpc_line = rt_rpc
-+	if core_info.wrapper_rpc_override then
-+		rpc_line = rt_rpc .. " (overridden by custom binary)"
-+	end
 +
 +	local lines = {
 +		"Startup Mode: " .. etcmd,
-+		"Core Binary: " .. easytierbin,
++		"Core Binary: " .. FIRMWARE_CORE_BIN,
 +		"CLI Binary: " .. FIRMWARE_CLI_BIN,
 +		"Core Version: " .. ver,
 +		"Managed PID: " .. (core_info.pid or "-"),
-+		"Runtime RPC Portal: " .. rpc_line,
++		"Runtime RPC Portal: " .. rt_rpc,
 +		"Runtime RPC Whitelist: " .. rt_wl,
 +		"Console Log Level: " .. log_level,
 +		"Virtual Interface: " .. (no_tun and "No TUN Mode" or dev_name),
@@ -1846,15 +1778,12 @@ index a220795..7abb6b9 100644
 +	}
 +	if desired and desired.valid and desired.configured_rpc_portal and desired.configured_rpc_portal ~= rt_rpc then
 +		lines[#lines + 1] = "Configured RPC Portal: " .. desired.configured_rpc_portal .. " (Pending Restart)"
- 	end
++	end
 +	if desired and desired.config_pending and desired.pending_diffs and #desired.pending_diffs > 0 then
 +		lines[#lines + 1] = "Pending Changes: " .. table.concat(desired.pending_diffs, "; ") .. " (restart EasyTier to apply)"
 +	end
 +	if etcmd == "config" then
 +		lines[#lines + 1] = "Configuration File: /etc/easytier/config.toml (content omitted for security; edit in EasyTier Core tab)"
-+	end
-+	if easytierbin ~= "/usr/bin/easytier-core" then
-+		lines[#lines + 1] = "Migration Notice: Custom core binary is configured; migrate to /usr/bin/easytier-core to use native loopback RPC and logging."
 +	end
 +	return table.concat(lines, "\n")
  end
@@ -1872,7 +1801,7 @@ index a220795..7abb6b9 100644
  	local want_cli, want_local = {}, {}
  	if parts and parts ~= "" then
  		for name in parts:gmatch("[%w_]+") do
-@@ -670,56 +1489,139 @@ function act_conninfo()
+@@ -670,56 +1298,137 @@ function act_conninfo()
  		end
  	end
  
@@ -2040,8 +1969,6 @@ index a220795..7abb6b9 100644
 +	e.instance_id = core_info.instance_id
 +	e.runtime_rpc_portal = runtime_rpc
 +	e.configured_rpc_portal = desired.configured_rpc_portal
-+	e.rpc_source = core_info.rpc_source
-+	e.wrapper_rpc_override = core_info.wrapper_rpc_override
 +	e.config_pending = desired.config_pending
 +	e.config_pending_message = desired.config_pending_message
 +
@@ -2050,7 +1977,7 @@ index a220795..7abb6b9 100644
  	luci.http.write_json(e)
  end
  
-@@ -961,389 +1863,34 @@ function toggle_web()
+@@ -961,389 +1670,3 @@ function toggle_web()
  	luci.http.prepare_content("application/json")
  	luci.http.write_json({success = true})
  end
@@ -2172,9 +2099,8 @@ index a220795..7abb6b9 100644
 -	return false
 -end
 -
- function download_easytier()
-+	luci.http.status(403, "Forbidden")
- 	luci.http.prepare_content("application/json")
+-function download_easytier()
+-	luci.http.prepare_content("application/json")
 -	
 -	local json = require "luci.jsonc"
 -	local progress_file = "/tmp/easytier_download_progress"
@@ -2397,18 +2323,15 @@ index a220795..7abb6b9 100644
 -	nixio.fs.remove("/tmp/easytier.tag")
 -	nixio.fs.remove("/tmp/easytierweb.tag")
 -	
- 	luci.http.write_json({
+-	luci.http.write_json({
 -		success = true,
 -		progress = 100,
 -		message = i18n.translate("Download and installation completed")
-+		success = false,
-+		firmware_managed = true,
-+		message = i18n.translate("EasyTier binaries are managed by firmware; online download is disabled.")
- 	})
- end
- 
- function download_progress()
- 	luci.http.prepare_content("application/json")
+-	})
+-end
+-
+-function download_progress()
+-	luci.http.prepare_content("application/json")
 -	
 -	local progress_file = "/tmp/easytier_download_progress"
 -	local content = safe_read_file(progress_file)
@@ -2428,35 +2351,24 @@ index a220795..7abb6b9 100644
 -		end
 -	end
 -	
- 	luci.http.write_json({
+-	luci.http.write_json({
 -		success = true,
-+		success = false,
-+		firmware_managed = true,
- 		progress = 0,
+-		progress = 0,
 -		message = i18n.translate("Preparing..."),
-+		message = i18n.translate("EasyTier binaries are managed by firmware; online download is disabled."),
- 		url = "",
+-		url = "",
 -		error = false
-+		error = true
- 	})
- end
-+
- function cancel_download()
-+	luci.http.status(403, "Forbidden")
- 	luci.http.prepare_content("application/json")
+-	})
+-end
+-function cancel_download()
+-	luci.http.prepare_content("application/json")
 -	
 -	-- 创建取消标志文件
 -	os.execute("touch /tmp/easytier_download_cancel")
 -	
 -	luci.http.write_json({success = true})
-+	luci.http.write_json({
-+		success = false,
-+		firmware_managed = true,
-+		message = i18n.translate("EasyTier binaries are managed by firmware; online download is disabled.")
-+	})
- end
+-end
 diff --git a/luci-app-easytier/luasrc/model/cbi/easytier.lua b/luci-app-easytier/luasrc/model/cbi/easytier.lua
-index bfc7f18..90ec762 100644
+index bfc7f18..776648c 100644
 --- a/luci-app-easytier/luasrc/model/cbi/easytier.lua
 +++ b/luci-app-easytier/luasrc/model/cbi/easytier.lua
 @@ -1,5 +1,112 @@
@@ -2634,7 +2546,7 @@ index bfc7f18..90ec762 100644
  end
  
  web_config = s:taboption("general", Value, "web_config", translate("Web Server Address"),
-@@ -111,18 +245,27 @@ mapped_listeners = s:taboption("privacy", DynamicList, "mapped_listeners", trans
+@@ -111,18 +245,26 @@ mapped_listeners = s:taboption("privacy", DynamicList, "mapped_listeners", trans
  mapped_listeners:depends("listenermode", "ON")
  
  rpc_portal = s:taboption("privacy", Value, "rpc_portal", translate("Portal Address Port"),
@@ -2646,8 +2558,7 @@ index bfc7f18..90ec762 100644
 -rpc_portal.datatype = "range(1,65535)"
 +        translate("Loopback RPC portal address used for local management. Leave blank for 127.0.0.1:15888.<br>"
 +                .. "Accepts a decimal port (1-65535, normalized to 127.0.0.1:&lt;port&gt;) or 127.0.0.1:&lt;port&gt;. "
-+                .. "Port 0, non-loopback addresses, hostnames, and IPv6 are rejected. "
-+                .. "Legacy configurations using 0 or non-loopback values must be updated to 127.0.0.1:&lt;port&gt;."))
++                .. "Port 0, non-loopback addresses, hostnames, and IPv6 are rejected."))
 +rpc_portal.placeholder = "127.0.0.1:15888"
 +rpc_portal.default = "127.0.0.1:15888"
 +rpc_portal.validate = function(self, value, section)
@@ -2670,7 +2581,7 @@ index bfc7f18..90ec762 100644
  
  listenermode = s:taboption("general", ListValue, "listenermode", translate("Listener Port"),
          translate("OFF: Do not listen on any port, only connect to peer nodes (--no-listener parameter)<br>"
-@@ -513,6 +656,9 @@ extra_args.validate = function(self, value, section)
+@@ -513,6 +655,9 @@ extra_args.validate = function(self, value, section)
                      if seen[arg] then
                          return nil, translate("Duplicate extra parameter") .. ": " .. arg
                      end
@@ -2680,7 +2591,7 @@ index bfc7f18..90ec762 100644
                      seen[arg] = true
                  end
              end
-@@ -524,8 +670,9 @@ extra_args:depends("etcmd", "etcmd")
+@@ -524,8 +669,9 @@ extra_args:depends("etcmd", "etcmd")
  
  log = s:taboption("general", ListValue, "log", translate("Program Log"),
          translate("Runtime log is located at /tmp/easytier.log. View it in the log section above.<br>"
@@ -3168,10 +3079,54 @@ index 47d564e..16e8036 100644
  	
  	renderDots: function() {
 diff --git a/luci-app-easytier/luasrc/view/easytier/easytier_status.htm b/luci-app-easytier/luasrc/view/easytier/easytier_status.htm
-index 9608eef..bc97726 100644
+index 9608eef..847b39f 100644
 --- a/luci-app-easytier/luasrc/view/easytier/easytier_status.htm
 +++ b/luci-app-easytier/luasrc/view/easytier/easytier_status.htm
-@@ -450,6 +450,31 @@ input:checked + .slider:before {
+@@ -173,30 +173,21 @@ protocol = "http://"
+ .et-metric-value.mem-level-4 { color: var(--mem-4); }
+ .et-metric-value.mem-level-5 { color: var(--mem-5); }
+ 
+-.et-version-badge {
+-	display: inline-block;
+-	padding: 6px 12px;
+-	background: rgba(255, 152, 0, 0.15);
+-	color: var(--warning);
+-	border-radius: 12px;
+-	font-size: 11px;
+-	font-weight: 500;
+-	white-space: nowrap;
+-	margin-left: 8px;
+-	position: relative;
++.et-programs-note {
++	font-size: 12px;
++	color: var(--text-secondary);
++	line-height: 1.5;
++	margin: 0 0 12px 0;
+ }
+ 
+-.et-version-badge::before {
+-	content: "";
+-	position: absolute;
+-	left: -6px;
+-	top: 50%;
+-	transform: translateY(-50%);
+-	width: 0;
+-	height: 0;
+-	border-top: 6px solid transparent;
+-	border-bottom: 6px solid transparent;
+-	border-right: 6px solid rgba(255, 152, 0, 0.15);
++.et-program-path {
++	font-size: 11px;
++	color: var(--text-secondary);
++	font-family: monospace;
++	margin-top: 2px;
++	overflow: hidden;
++	text-overflow: ellipsis;
++	white-space: nowrap;
+ }
+ 
+ .et-btn {
+@@ -450,6 +441,31 @@ input:checked + .slider:before {
  	cursor: not-allowed;
  	pointer-events: none;
  }
@@ -3203,7 +3158,7 @@ index 9608eef..bc97726 100644
  </style>
  
  <div class="et-quick-actions">
-@@ -477,6 +502,8 @@ input:checked + .slider:before {
+@@ -477,20 +493,31 @@ input:checked + .slider:before {
  	</div>
  </div>
  
@@ -3212,7 +3167,16 @@ index 9608eef..bc97726 100644
  <div class="et-status-card et-status-empty" id="easytier_status">
  	<div class="et-empty"><%=translate("Collecting data...")%></div>
  </div>
-@@ -484,13 +511,13 @@ input:checked + .slider:before {
+ 
++<div class="et-status-card" id="easytier_programs_card" style="display:none;">
++	<div class="et-service-header" style="margin-bottom:10px;">
++		<div class="et-service-title"><%=translate("Program Information")%></div>
++		<span class="et-status-badge" style="background:rgba(33,150,243,0.12);color:var(--info);"><%=translate("Managed by Firmware")%></span>
++	</div>
++	<div class="et-programs-note"><%=translate("EasyTier binaries are managed by the firmware or system packages. Online download, binary upload, and custom binary paths are disabled.")%></div>
++	<div class="et-metrics-grid" id="easytier_programs_info"></div>
++</div>
++
  <div class="et-status-card" id="tun_interface_card" style="display:none;">
  	<div class="et-service-header">
  		<div class="et-service-title"><%=translate("Virtual Network Interface")%></div>
@@ -3242,7 +3206,36 @@ index 9608eef..bc97726 100644
  function createSVGCircle(percent, color, size) {
  	size = size || 36;
  	var radius = (size - 8) / 2;
-@@ -623,34 +657,31 @@ function renderService(name, data, isRunning) {
+@@ -593,14 +627,6 @@ function parseUptime(uptime) {
+ 	return Math.min((total / 168) * 100, 100);
+ }
+ 
+-function compareVersion(current, latest) {
+-	if (!current || !latest) return { match: true, latest: '' };
+-	// 去除 v 前缀和 - 后面的内容
+-	var c = current.replace(/^v/i, '').split('-')[0];
+-	var l = latest.replace(/^v/i, '').split('-')[0];
+-	return { match: c === l, latest: latest };
+-}
+-
+ function renderService(name, data, isRunning) {
+ 	var html = '<div class="et-service-section' + (isRunning ? '' : ' service-stopped') + '">';
+ 	html += '<div class="et-service-header">';
+@@ -609,12 +635,10 @@ function renderService(name, data, isRunning) {
+ 	html += '<span class="et-status-dot"></span>';
+ 	html += isRunning ? '<%=translate("Running")%>' : '<%=translate("Stopped")%>';
+ 	html += '</div></div>';
+-	
++
+ 	if (isRunning) {
+ 		var cpuPercent = parseCPU(data.cpu || '0%');
+ 		var memLevel = parseMem(data.mem || '0 MB');
+-		var uptimePercent = parseUptime(data.uptime || '0m');
+-		var versionInfo = compareVersion(data.version, data.latest);
+ 		var colors = getComputedStyle(document.documentElement);
+ 		
+ 		html += '<div class="et-metrics-grid">';
+@@ -623,34 +647,31 @@ function renderService(name, data, isRunning) {
  		html += '<div class="et-metric-icon">' + createSVGCircle(cpuPercent, getColorByPercent(cpuPercent, 'cpu'), 36) + '</div>';
  		html += '<div class="et-metric-info">';
  		html += '<div class="et-metric-label">CPU</div>';
@@ -3282,7 +3275,7 @@ index 9608eef..bc97726 100644
  		html += '</div>';
  		html += '</div></div>';
  		
-@@ -666,9 +697,50 @@ function renderService(name, data, isRunning) {
+@@ -666,29 +687,99 @@ function renderService(name, data, isRunning) {
  	return html;
  }
  
@@ -3296,6 +3289,8 @@ index 9608eef..bc97726 100644
 +ETPrivacy.onReset(function() {
 +	statusSnapshot = null; tunSnapshot = null; tunRequest++;
 +	document.getElementById('easytier_status').textContent = '';
++	document.getElementById('easytier_programs_info').textContent = '';
++	document.getElementById('easytier_programs_card').style.display = 'none';
 +	document.getElementById('et_status_pending_banner').textContent = '';
 +	document.getElementById('tun_interface_name').textContent = '';
 +	document.getElementById('tun_interface_info').textContent = '';
@@ -3305,9 +3300,38 @@ index 9608eef..bc97726 100644
 +	if (statusSnapshot) updateStatus(statusSnapshot);
 +	if (tunSnapshot) renderTunSnapshot();
 +});
++function renderProgramsCard(data) {
++	var card = document.getElementById('easytier_programs_card');
++	var info = document.getElementById('easytier_programs_info');
++	if (!card || !info || !data) return;
++	var items = [
++		{ label: 'EasyTier Core', type: 'core', path: '/usr/bin/easytier-core', installed: !!data.core_installed, version: data.ettag },
++		{ label: 'EasyTier CLI', type: 'cli', path: '/usr/bin/easytier-cli', installed: !!data.cli_installed, version: data.etclitag },
++		{ label: 'EasyTier Web', type: 'web', path: '/usr/bin/easytier-web', installed: !!data.web_installed, version: data.etwebtag }
++	];
++	var html = '';
++	for (var i = 0; i < items.length; i++) {
++		var item = items[i];
++		var verText = item.installed
++			? ((item.version && item.version !== 'unknown') ? item.version : '<%=translate("Unknown")%>')
++			: '<%=translate("Not Installed")%>';
++		var stateLabel = item.installed ? '<%=translate("Installed")%>' : '<%=translate("Not Installed")%>';
++		var stateColor = item.installed ? 'var(--success)' : 'var(--text-secondary)';
++		var displayPath = ETPrivacy.enabled() ? ETPrivacy.hidden : item.path;
++		var clickAttr = item.installed ? (' onclick="showVersionModal(\'' + item.type + '\')" style="cursor:pointer;"') : '';
++		html += '<div class="et-metric-item"' + clickAttr + '><div class="et-metric-info">';
++		html += '<div class="et-metric-label">' + escapeHtmlStatus(item.label) + ' · <span style="color:' + stateColor + ';">' + escapeHtmlStatus(stateLabel) + '</span></div>';
++		html += '<div class="et-metric-value">' + escapeHtmlStatus(verText) + '</div>';
++		html += '<div class="et-program-path">' + escapeHtmlStatus(displayPath) + '</div>';
++		html += '</div></div>';
++	}
++	info.innerHTML = html;
++	card.style.display = 'block';
++}
  function updateStatus(data) {
  	var container = document.getElementById('easytier_status');
  	if (!data || !container) return;
+-	
 +	statusSnapshot = data;
 +
 +	var banner = document.getElementById('et_status_pending_banner');
@@ -3330,10 +3354,34 @@ index 9608eef..bc97726 100644
 +			banner.style.display = 'none';
 +		}
 +	}
- 	
++
  	var html = '';
  	html += renderService('EasyTier Core', {
-@@ -971,61 +1043,95 @@ function formatBytes(bytes) {
+ 		cpu: data.etcpu,
+ 		mem: data.etram,
+ 		uptime: data.etsta,
+-		version: data.ettag,
+-		latest: data.etnewtag
++		version: data.ettag
+ 	}, data.crunning);
+-	
++
+ 	html += renderService('EasyTier Web', {
+ 		cpu: data.etwebcpu,
+ 		mem: data.etwebram,
+ 		uptime: data.etwebsta,
+ 		version: data.etwebtag,
+-		latest: data.etnewtag,
+ 		port: data.port
+ 	}, data.wrunning);
+-	
++
+ 	container.innerHTML = html;
++	renderProgramsCard(data);
+ }
+ 
+ var actionCooldown = false;
+@@ -971,61 +1062,95 @@ function formatBytes(bytes) {
  	return (bytes / Math.pow(k, i)).toFixed(2) + ' ' + sizes[i];
  }
  
@@ -3452,7 +3500,7 @@ index 9608eef..bc97726 100644
  					if (!tunTrafficChart) {
  						initTunTrafficChart();
  					}
-@@ -1062,8 +1168,7 @@ function updateTunInterface(coreRunning, noTun, devName) {
+@@ -1062,8 +1187,7 @@ function updateTunInterface(coreRunning, noTun, devName) {
  					}
  					
  					updateTunTrafficChart();
@@ -3462,7 +3510,7 @@ index 9608eef..bc97726 100644
  				}
  			} catch (e) {
  				card.style.display = 'none';
-@@ -1075,9 +1180,14 @@ function updateTunInterface(coreRunning, noTun, devName) {
+@@ -1075,9 +1199,14 @@ function updateTunInterface(coreRunning, noTun, devName) {
  
  var firstLoad = true;
  XHR.poll(3, '<%=url("admin", "vpn", "easytier", "api_status")%>', null, function(x, data) {
@@ -3479,7 +3527,7 @@ index 9608eef..bc97726 100644
  	updateTunInterface(data.crunning, data.no_tun, data.dev_name);
  	
  	// 使用配置值初始化开关状态
-@@ -1099,7 +1209,7 @@ XHR.poll(3, '<%=url("admin", "vpn", "easytier", "api_status")%>', null, function
+@@ -1099,7 +1228,7 @@ XHR.poll(3, '<%=url("admin", "vpn", "easytier", "api_status")%>', null, function
  <div class="version-modal" id="version_modal">
  	<div class="version-modal-content">
  		<div class="version-modal-title"><%=translate("Refresh Version")%></div>
@@ -3489,49 +3537,55 @@ index 9608eef..bc97726 100644
  			<button class="version-modal-btn version-modal-btn-cancel" onclick="closeVersionModal(); return false;"><%=translate("Cancel")%></button>
  			<button class="version-modal-btn version-modal-btn-confirm" onclick="confirmRefreshVersion(); return false;"><%=translate("Confirm")%></button>
 diff --git a/luci-app-easytier/luasrc/view/easytier/easytier_upload.htm b/luci-app-easytier/luasrc/view/easytier/easytier_upload.htm
-index f3ed048..af486c5 100644
+deleted file mode 100644
+index f3ed048..0000000
 --- a/luci-app-easytier/luasrc/view/easytier/easytier_upload.htm
-+++ b/luci-app-easytier/luasrc/view/easytier/easytier_upload.htm
-@@ -1,5 +1,4 @@
- <%
++++ /dev/null
+@@ -1,1519 +0,0 @@
+-<%
 -local util = require "luci.util"
- local i18n = require "luci.i18n"
- local translate = i18n.translate
- -%>
-@@ -15,6 +14,7 @@ local translate = i18n.translate
- 	--success: #4CAF50;
- 	--error: #F44336;
- 	--info: #2196F3;
-+	--warning: #FF9800;
- }
- 
- @media (prefers-color-scheme: dark) {
-@@ -27,6 +27,7 @@ local translate = i18n.translate
- 		--success: #66BB6A;
- 		--error: #EF5350;
- 		--info: #42A5F5;
-+		--warning: #FFB74D;
- 	}
- }
- 
-@@ -35,86 +36,34 @@ local translate = i18n.translate
- 	margin: 20px auto;
- }
- 
+-local i18n = require "luci.i18n"
+-local translate = i18n.translate
+--%>
+-<%+header%>
+-
+-<style>
+-:root {
+-	--upload-bg: #ffffff;
+-	--upload-border: #e0e0e0;
+-	--upload-hover: #f5f5f5;
+-	--text-primary: #333333;
+-	--text-secondary: #666666;
+-	--success: #4CAF50;
+-	--error: #F44336;
+-	--info: #2196F3;
+-}
+-
+-@media (prefers-color-scheme: dark) {
+-	:root {
+-		--upload-bg: #1e1e1e;
+-		--upload-border: #3e3e3e;
+-		--upload-hover: #2a2a2a;
+-		--text-primary: #e0e0e0;
+-		--text-secondary: #b0b0b0;
+-		--success: #66BB6A;
+-		--error: #EF5350;
+-		--info: #42A5F5;
+-	}
+-}
+-
+-.upload-container {
+-	max-width: 800px;
+-	margin: 20px auto;
+-}
+-
 -.config-input, .config-textarea {
 -	width: 100%;
 -	padding: 8px 12px;
 -	border: 1px solid var(--upload-border);
 -	border-radius: 6px;
 -	background: var(--upload-bg);
-+.firmware-banner {
-+	background: rgba(33, 150, 243, 0.1);
-+	border: 1px solid rgba(33, 150, 243, 0.35);
-+	border-left: 4px solid var(--info);
-+	border-radius: 8px;
-+	padding: 16px 20px;
-+	margin-bottom: 20px;
- 	color: var(--text-primary);
+-	color: var(--text-primary);
 -	font-size: 13px;
 -	font-family: 'Consolas', 'Monaco', monospace;
 -	transition: border-color 0.2s;
@@ -3556,8 +3610,8 @@ index f3ed048..af486c5 100644
 -	transition: all 0.3s;
 -	cursor: pointer;
 -	margin-top: 20px;
- }
- 
+-}
+-
 -.upload-card:hover, .upload-card.drag-over {
 -	border-color: var(--info);
 -	background: var(--upload-hover);
@@ -3571,19 +3625,14 @@ index f3ed048..af486c5 100644
 -
 -.upload-title {
 -	font-size: 18px;
-+.firmware-banner-title {
-+	font-size: 16px;
- 	font-weight: 600;
+-	font-weight: 600;
 -	color: var(--text-primary);
 -	margin-bottom: 8px;
-+	margin-bottom: 6px;
- }
- 
+-}
+-
 -.upload-desc {
 -	font-size: 14px;
-+.firmware-banner-desc {
-+	font-size: 13px;
- 	color: var(--text-secondary);
+-	color: var(--text-secondary);
 -	margin-bottom: 20px;
 -}
 -
@@ -3602,24 +3651,24 @@ index f3ed048..af486c5 100644
 -
 -.upload-btn:hover {
 -	opacity: 0.9;
-+	line-height: 1.6;
- }
- 
- .upload-info {
- 	background: var(--upload-bg);
- 	border: 1px solid var(--upload-border);
- 	border-radius: 8px;
+-}
+-
+-.upload-info {
+-	background: var(--upload-bg);
+-	border: 1px solid var(--upload-border);
+-	border-radius: 8px;
 -	padding: 16px;
 -	margin-top: 20px;
-+	padding: 16px 20px;
-+	margin-top: 16px;
- 	text-align: left;
- }
- 
-@@ -125,160 +74,36 @@ local translate = i18n.translate
- 	margin-bottom: 12px;
- }
- 
+-	text-align: left;
+-}
+-
+-.upload-info-title {
+-	font-size: 14px;
+-	font-weight: 600;
+-	color: var(--text-primary);
+-	margin-bottom: 12px;
+-}
+-
 -.upload-info-list {
 -	font-size: 13px;
 -	color: var(--text-secondary);
@@ -3636,19 +3685,13 @@ index f3ed048..af486c5 100644
 -	gap: 8px;
 -	padding: 6px 10px;
 -	background: var(--upload-hover);
-+.config-input {
-+	width: 100%;
-+	padding: 8px 12px;
- 	border: 1px solid var(--upload-border);
- 	border-radius: 6px;
+-	border: 1px solid var(--upload-border);
+-	border-radius: 6px;
 -	margin-bottom: 6px;
 -	font-size: 13px;
-+	background: var(--upload-bg);
- 	color: var(--text-primary);
-+	font-size: 13px;
-+	font-family: 'Consolas', 'Monaco', monospace;
- }
- 
+-	color: var(--text-primary);
+-}
+-
 -.proxy-item span {
 -	flex: 1;
 -	word-break: break-all;
@@ -3670,8 +3713,7 @@ index f3ed048..af486c5 100644
 -}
 -
 -.spinner {
-+.upload-btn {
- 	display: inline-block;
+-	display: inline-block;
 -	width: 14px;
 -	height: 14px;
 -	border: 2px solid var(--upload-border);
@@ -3701,8 +3743,7 @@ index f3ed048..af486c5 100644
 -
 -.progress-fill {
 -	height: 100%;
-+	padding: 10px 24px;
- 	background: var(--info);
+-	background: var(--info);
 -	transition: width 0.3s;
 -	width: 0%;
 -}
@@ -3762,40 +3803,52 @@ index f3ed048..af486c5 100644
 -
 -.modal-btn {
 -	padding: 8px 16px;
-+	color: white;
- 	border: none;
- 	border-radius: 6px;
- 	cursor: pointer;
+-	border: none;
+-	border-radius: 6px;
+-	cursor: pointer;
 -	font-size: 13px;
-+	font-size: 14px;
- 	font-weight: 500;
+-	font-weight: 500;
 -	transition: all 0.2s;
 -}
 -
 -.modal-btn-primary {
 -	background: var(--info);
 -	color: white;
- }
- 
+-}
+-
 -.modal-btn-secondary {
 -	background: var(--upload-border);
 -	color: var(--text-primary);
-+.upload-btn:hover {
-+	opacity: 0.9;
- }
- 
+-}
+-
 -.modal-btn:hover {
 -	opacity: 0.9;
-+.upload-btn:disabled {
-+	opacity: 0.5;
-+	cursor: not-allowed;
- }
- 
- .alert {
-@@ -305,38 +130,21 @@ local translate = i18n.translate
- 	pointer-events: auto;
- }
- 
+-}
+-
+-.alert {
+-	padding: 14px 20px;
+-	border-radius: 8px;
+-	font-size: 14px;
+-	font-weight: 500;
+-	position: fixed;
+-	top: 80px;
+-	left: 50%;
+-	transform: translateX(-50%);
+-	z-index: 10000;
+-	min-width: 320px;
+-	max-width: 500px;
+-	text-align: center;
+-	box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+-	opacity: 0;
+-	transition: opacity 0.3s ease-in-out;
+-	pointer-events: none;
+-}
+-
+-.alert.show {
+-	opacity: 1;
+-	pointer-events: auto;
+-}
+-
 -.alert-success {
 -	background: var(--success);
 -	color: white;
@@ -3823,42 +3876,27 @@ index f3ed048..af486c5 100644
 -		padding: 24px;
 -	}
 -}
-+.alert-success { background: var(--success); color: white; }
-+.alert-error { background: var(--error); color: white; }
-+.alert-info { background: var(--info); color: white; }
- </style>
- 
- <div class="upload-container">
-+	<div class="firmware-banner" id="firmware_managed_notice">
-+		<div class="firmware-banner-title"><%=translate("由固件统一托管 (Managed by Firmware)")%></div>
-+		<div class="firmware-banner-desc">
-+			<%=translate("EasyTier core (/usr/bin/easytier-core) and CLI (/usr/bin/easytier-cli) are built into and managed by the firmware. Online download, binary upload overwrite, and automatic GitHub version checks are disabled to prevent version mismatch or package corruption. To upgrade EasyTier, upgrade the firmware or install a matching package.")%>
-+		</div>
-+	</div>
-+
- 	<div class="upload-info">
+-</style>
+-
+-<div class="upload-container">
+-	<div class="upload-info">
 -		<div class="upload-info-title"><%=translate("Configuration")%></div>
-+		<div class="upload-info-title"><%=translate("Binary Path Configuration")%></div>
- 		<div style="margin-bottom:16px;">
- 			<label style="display:block;font-size:13px;color:var(--text-secondary);margin-bottom:4px;">
- 				<%=translate("easytier-core Binary Path")%>
-@@ -345,6 +153,12 @@ local translate = i18n.translate
- 			<div id="easytierbin_space" style="font-size:11px;color:var(--text-secondary);margin-top:4px;"></div>
- 			<div id="easytierbin_size" style="font-size:11px;color:var(--text-secondary);margin-top:2px;"></div>
- 		</div>
-+		<div style="margin-bottom:16px;">
-+			<label style="display:block;font-size:13px;color:var(--text-secondary);margin-bottom:4px;">
-+				<%=translate("easytier-cli Binary Path")%> (<%=translate("Firmware Managed, Read-Only")%>)
-+			</label>
-+			<input type="text" id="clibin" class="config-input" value="/usr/bin/easytier-cli" readonly disabled>
-+		</div>
- 		<div style="margin-bottom:16px;">
- 			<label style="display:block;font-size:13px;color:var(--text-secondary);margin-bottom:4px;">
- 				<%=translate("easytier-web Binary Path")%>
-@@ -353,395 +167,41 @@ local translate = i18n.translate
- 			<div id="webbin_space" style="font-size:11px;color:var(--text-secondary);margin-top:4px;"></div>
- 			<div id="webbin_size" style="font-size:11px;color:var(--text-secondary);margin-top:2px;"></div>
- 		</div>
+-		<div style="margin-bottom:16px;">
+-			<label style="display:block;font-size:13px;color:var(--text-secondary);margin-bottom:4px;">
+-				<%=translate("easytier-core Binary Path")%>
+-			</label>
+-			<input type="text" id="easytierbin" class="config-input" placeholder="/usr/bin/easytier-core" onblur="checkDiskSpace('easytierbin')">
+-			<div id="easytierbin_space" style="font-size:11px;color:var(--text-secondary);margin-top:4px;"></div>
+-			<div id="easytierbin_size" style="font-size:11px;color:var(--text-secondary);margin-top:2px;"></div>
+-		</div>
+-		<div style="margin-bottom:16px;">
+-			<label style="display:block;font-size:13px;color:var(--text-secondary);margin-bottom:4px;">
+-				<%=translate("easytier-web Binary Path")%>
+-			</label>
+-			<input type="text" id="webbin" class="config-input" placeholder="/usr/bin/easytier-web" onblur="checkDiskSpace('webbin')">
+-			<div id="webbin_space" style="font-size:11px;color:var(--text-secondary);margin-top:4px;"></div>
+-			<div id="webbin_size" style="font-size:11px;color:var(--text-secondary);margin-top:2px;"></div>
+-		</div>
 -		<div style="margin-bottom:16px;">
 -			<label style="display:block;font-size:13px;font-weight:500;color:var(--text-primary);margin-bottom:8px;">
 -				<%=translate("GitHub Proxy URLs")%>
@@ -3900,10 +3938,9 @@ index f3ed048..af486c5 100644
 -			</div>
 -		</div>
 -		<button class="upload-btn" onclick="saveConfig()" style="width:100%;">
-+		<button class="upload-btn" id="save_bin_btn" onclick="saveConfig()" style="width:100%;">
- 			<%=translate("Save Configuration")%>
- 		</button>
- 	</div>
+-			<%=translate("Save Configuration")%>
+-		</button>
+-	</div>
 -	
 -	<div class="upload-card" id="upload_area">
 -		<div class="upload-icon">📦</div>
@@ -3964,8 +4001,7 @@ index f3ed048..af486c5 100644
 -		</div>
 -	</div>
 -	
-+
- 	<div class="upload-info">
+-	<div class="upload-info">
 -		<div class="upload-info-title"><%=translate("Supported Files")%></div>
 -		<ul class="upload-info-list">
 -			<li><strong>easytier-core</strong> - <%=translate("Core service binary")%></li>
@@ -3992,13 +4028,10 @@ index f3ed048..af486c5 100644
 -		</div>
 -		<div style="margin-top:12px;font-size:12px;color:var(--text-secondary);">
 -			<%=translate("Download from")%>: <a href="https://github.com/EasyTier/EasyTier/releases" target="_blank">https://github.com/EasyTier/EasyTier</a>
-+		<div class="upload-info-title"><%=translate("Online Download & Binary Upload")%></div>
-+		<div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">
-+			<%=translate("Disabled: binaries are managed by firmware. Direct API requests to upload_binary and download_easytier are rejected.")%>
- 		</div>
- 	</div>
+-		</div>
+-	</div>
 -</div>
- 
+-
 -<div class="modal" id="restart_modal">
 -	<div class="modal-content">
 -		<div class="modal-title"><%=translate("Upload Successful")%></div>
@@ -4010,13 +4043,12 @@ index f3ed048..af486c5 100644
 -			<button class="modal-btn modal-btn-primary" onclick="restartService()"><%=translate("Restart Now")%></button>
 -		</div>
 -	</div>
-+	<div class="alert" id="alert_box"></div>
- </div>
- 
- <script type="text/javascript">
- //<![CDATA[
- var originalConfig = {};
- 
+-</div>
+-
+-<script type="text/javascript">
+-//<![CDATA[
+-var originalConfig = {};
+-
 -// 加载配置
 -// 版本管理
 -var versionManager = {
@@ -4254,29 +4286,16 @@ index f3ed048..af486c5 100644
 -		}
 -	}
 -};
-+function escapeHtml(text) {
-+	if (text === null || text === undefined) return '';
-+	var div = document.createElement('div');
-+	div.appendChild(document.createTextNode(String(text)));
-+	return div.innerHTML;
-+}
-+
-+function showAlert(type, message) {
-+	var alertBox = document.getElementById('alert_box');
-+	if (!alertBox) return;
-+	alertBox.className = 'alert show alert-' + type;
-+	alertBox.textContent = message;
-+	setTimeout(function() {
-+		alertBox.className = 'alert';
-+	}, 3000);
-+}
- 
- function loadConfig() {
- 	var xhr = new XMLHttpRequest();
-@@ -752,28 +212,16 @@ function loadConfig() {
- 				var config = JSON.parse(xhr.responseText);
- 				document.getElementById('easytierbin').value = config.easytierbin || '/usr/bin/easytier-core';
- 				document.getElementById('webbin').value = config.webbin || '/usr/bin/easytier-web';
+-
+-function loadConfig() {
+-	var xhr = new XMLHttpRequest();
+-	xhr.open('GET', '<%=url("admin", "vpn", "easytier", "get_upload_config")%>', true);
+-	xhr.onload = function() {
+-		if (xhr.status === 200) {
+-			try {
+-				var config = JSON.parse(xhr.responseText);
+-				document.getElementById('easytierbin').value = config.easytierbin || '/usr/bin/easytier-core';
+-				document.getElementById('webbin').value = config.webbin || '/usr/bin/easytier-web';
 -				
 -				// 确保是数组
 -				var proxys = config.github_proxys || [];
@@ -4286,54 +4305,52 @@ index f3ed048..af486c5 100644
 -				versionManager.setVersion(config.fallback_version || 'v2.7.0');
 -				
 -				// 保存原始配置
-+				if (config.clibin) {
-+					document.getElementById('clibin').value = config.clibin;
-+				}
- 				originalConfig = {
- 					easytierbin: config.easytierbin || '/usr/bin/easytier-core',
+-				originalConfig = {
+-					easytierbin: config.easytierbin || '/usr/bin/easytier-core',
 -					webbin: config.webbin || '/usr/bin/easytier-web',
 -					github_proxys: JSON.stringify(proxyList),
 -					fallback_version: config.fallback_version || 'v2.7.0'
-+					webbin: config.webbin || '/usr/bin/easytier-web'
- 				};
+-				};
 -				
- 				checkDiskSpace('easytierbin');
- 				checkDiskSpace('webbin');
+-				checkDiskSpace('easytierbin');
+-				checkDiskSpace('webbin');
 -			} catch (e) {
 -				proxyList = [];
 -				renderProxyList();
 -			}
-+			} catch (e) {}
- 		}
- 	};
- 	xhr.send();
-@@ -784,16 +232,13 @@ function checkDiskSpace(inputId) {
- 	var spaceDiv = document.getElementById(inputId + '_space');
- 	var sizeDiv = document.getElementById(inputId + '_size');
- 	var path = input.value || input.placeholder;
+-		}
+-	};
+-	xhr.send();
+-}
+-
+-function checkDiskSpace(inputId) {
+-	var input = document.getElementById(inputId);
+-	var spaceDiv = document.getElementById(inputId + '_space');
+-	var sizeDiv = document.getElementById(inputId + '_size');
+-	var path = input.value || input.placeholder;
 -	
- 	if (!path) {
- 		spaceDiv.innerHTML = '';
- 		sizeDiv.innerHTML = '';
- 		return;
- 	}
+-	if (!path) {
+-		spaceDiv.innerHTML = '';
+-		sizeDiv.innerHTML = '';
+-		return;
+-	}
 -	
- 	var dir = path.match(/^(.*)\/[^\/]+$/);
+-	var dir = path.match(/^(.*)\/[^\/]+$/);
 -	dir = dir ? dir[1] : '/tmp';
 -	
-+	dir = dir ? (dir[1] || '/') : '/usr/bin';
- 	var xhr = new XMLHttpRequest();
- 	xhr.open('POST', '<%=url("admin", "vpn", "easytier", "get_disk_space")%>', true);
- 	xhr.setRequestHeader('Content-Type', 'application/json');
-@@ -803,28 +248,15 @@ function checkDiskSpace(inputId) {
- 				var response = JSON.parse(xhr.responseText);
- 				if (response.success) {
- 					var color = response.available_mb < 50 ? 'var(--error)' : 'var(--success)';
+-	var xhr = new XMLHttpRequest();
+-	xhr.open('POST', '<%=url("admin", "vpn", "easytier", "get_disk_space")%>', true);
+-	xhr.setRequestHeader('Content-Type', 'application/json');
+-	xhr.onload = function() {
+-		if (xhr.status === 200) {
+-			try {
+-				var response = JSON.parse(xhr.responseText);
+-				if (response.success) {
+-					var color = response.available_mb < 50 ? 'var(--error)' : 'var(--success)';
 -					spaceDiv.innerHTML = '<span style="color:' + color + ';"><%=translate("Available space")%>: ' + response.available + ' (' + response.available_mb + ' MB)</span>';
 -					
-+					spaceDiv.innerHTML = '<span style="color:' + color + ';"><%=translate("Available space")%>: ' + escapeHtml(response.available) + ' (' + escapeHtml(response.available_mb) + ' MB)</span>';
- 					var sizeHtml = '';
- 					if (inputId === 'easytierbin') {
+-					var sizeHtml = '';
+-					if (inputId === 'easytierbin') {
 -						if (response.core_size) {
 -							sizeHtml += 'easytier-core ' + response.core_size;
 -						} else {
@@ -4344,25 +4361,27 @@ index f3ed048..af486c5 100644
 -						} else {
 -							sizeHtml += (sizeHtml ? ' | ' : '') + '<span style="color:var(--error);opacity:0.6;">easytier-cli: <%=translate("Program not found")%></span>';
 -						}
-+						sizeHtml += response.core_size ? ('easytier-core ' + escapeHtml(response.core_size)) : '<span style="color:var(--error);opacity:0.7;">easytier-core: <%=translate("Program not found")%></span>';
-+						sizeHtml += ' | ' + (response.cli_size ? ('easytier-cli ' + escapeHtml(response.cli_size)) : '<span style="color:var(--error);opacity:0.7;">easytier-cli: <%=translate("Program not found")%></span>');
- 					} else if (inputId === 'webbin') {
+-					} else if (inputId === 'webbin') {
 -						if (response.web_size) {
 -							sizeHtml = 'easytier-web ' + response.web_size;
 -						} else {
 -							sizeHtml = '<span style="color:var(--error);opacity:0.6;">easytier-web: <%=translate("Program not found")%></span>';
 -						}
-+						sizeHtml = response.web_size ? ('easytier-web ' + escapeHtml(response.web_size)) : '<span style="color:var(--error);opacity:0.7;">easytier-web: <%=translate("Program not found")%></span>';
- 					}
+-					}
 -					sizeDiv.innerHTML = sizeHtml ? '<span style="color:#999;opacity:0.8;"><%=translate("Program size")%>: ' + sizeHtml + '</span>' : '';
-+					sizeDiv.innerHTML = sizeHtml ? '<span style="color:#999;opacity:0.85;"><%=translate("Program size")%>: ' + sizeHtml + '</span>' : '';
- 				} else {
- 					spaceDiv.innerHTML = '<span style="color:var(--error);"><%=translate("Unable to query disk space")%></span>';
- 					sizeDiv.innerHTML = '';
-@@ -838,681 +270,42 @@ function checkDiskSpace(inputId) {
- 	xhr.send(JSON.stringify({path: dir, full_path: path, type: inputId}));
- }
- 
+-				} else {
+-					spaceDiv.innerHTML = '<span style="color:var(--error);"><%=translate("Unable to query disk space")%></span>';
+-					sizeDiv.innerHTML = '';
+-				}
+-			} catch (e) {
+-				spaceDiv.innerHTML = '';
+-				sizeDiv.innerHTML = '';
+-			}
+-		}
+-	};
+-	xhr.send(JSON.stringify({path: dir, full_path: path, type: inputId}));
+-}
+-
 -function getCurrentConfig() {
 -	return {
 -		easytierbin: document.getElementById('easytierbin').value || '/usr/bin/easytier-core',
@@ -4383,16 +4402,11 @@ index f3ed048..af486c5 100644
 -}
 -
 -// 保存配置
- function saveConfig() {
+-function saveConfig() {
 -	if (!isConfigChanged()) {
-+	var current = {
-+		easytierbin: document.getElementById('easytierbin').value.trim() || '/usr/bin/easytier-core',
-+		webbin: document.getElementById('webbin').value.trim() || '/usr/bin/easytier-web'
-+	};
-+	if (originalConfig.easytierbin === current.easytierbin && originalConfig.webbin === current.webbin) {
- 		showAlert('info', '<%=translate("No changes to save")%>');
- 		return;
- 	}
+-		showAlert('info', '<%=translate("No changes to save")%>');
+-		return;
+-	}
 -	
 -	var data = {
 -		easytierbin: document.getElementById('easytierbin').value || '/usr/bin/easytier-core',
@@ -4401,10 +4415,10 @@ index f3ed048..af486c5 100644
 -		fallback_version: versionManager.getCurrentVersion() || 'v2.7.0'
 -	};
 -	
- 	var xhr = new XMLHttpRequest();
- 	xhr.open('POST', '<%=url("admin", "vpn", "easytier", "save_upload_config")%>', true);
- 	xhr.setRequestHeader('Content-Type', 'application/json');
- 	xhr.onload = function() {
+-	var xhr = new XMLHttpRequest();
+-	xhr.open('POST', '<%=url("admin", "vpn", "easytier", "save_upload_config")%>', true);
+-	xhr.setRequestHeader('Content-Type', 'application/json');
+-	xhr.onload = function() {
 -		if (xhr.status === 200) {
 -			try {
 -				var response = JSON.parse(xhr.responseText);
@@ -4416,24 +4430,14 @@ index f3ed048..af486c5 100644
 -				}
 -			} catch (e) {
 -				showAlert('error', '<%=translate("Save failed")%>');
-+		try {
-+			var response = JSON.parse(xhr.responseText);
-+			if (xhr.status === 200 && response.success) {
-+				showAlert('success', '<%=translate("Configuration saved successfully")%>');
-+				originalConfig = current;
-+				checkDiskSpace('easytierbin');
-+				checkDiskSpace('webbin');
-+			} else {
-+				showAlert('error', (response && response.message) || '<%=translate("Save failed")%>');
- 			}
+-			}
 -		} else {
-+		} catch (e) {
- 			showAlert('error', '<%=translate("Save failed")%>');
- 		}
- 	};
- 	xhr.onerror = function() {
- 		showAlert('error', '<%=translate("Save failed")%>');
- 	};
+-			showAlert('error', '<%=translate("Save failed")%>');
+-		}
+-	};
+-	xhr.onerror = function() {
+-		showAlert('error', '<%=translate("Save failed")%>');
+-	};
 -	xhr.send(JSON.stringify(data));
 -}
 -
@@ -4626,9 +4630,8 @@ index f3ed048..af486c5 100644
 -	};
 -	
 -	xhr.send(formData);
-+	xhr.send(JSON.stringify(current));
- }
- 
+-}
+-
 -function showAlert(type, message) {
 -	var alertBox = document.getElementById('alert_box');
 -	if (!alertBox) return;
@@ -5047,19 +5050,20 @@ index f3ed048..af486c5 100644
 -}
 -
 -// 页面加载完成后初始化
- document.addEventListener('DOMContentLoaded', function() {
+-document.addEventListener('DOMContentLoaded', function() {
 -	// 先初始化版本管理器（开始获取版本列表）
 -	versionManager.init();
 -	// 然后加载配置（会调用versionManager.setVersion）
- 	loadConfig();
- });
+-	loadConfig();
+-});
 -
- //]]>
- </script>
- 
+-//]]>
+-</script>
+-
+-<%+footer%>
 diff --git a/luci-app-easytier/luasrc/view/easytier/privacy.htm b/luci-app-easytier/luasrc/view/easytier/privacy.htm
 new file mode 100644
-index 0000000..c853c72
+index 0000000..0e3a3f1
 --- /dev/null
 +++ b/luci-app-easytier/luasrc/view/easytier/privacy.htm
 @@ -0,0 +1,230 @@
@@ -5104,7 +5108,7 @@ index 0000000..c853c72
 +	fields('address', 'ipv4,ipv6,ip,ip address,virtual ipv4,virtual ip,ipv4 address,ipv6 address,interface ipv4,interface ipv6,next hop ipv4,next hop ipv4 lat first,next hop ipv6,source,address,local ip,remote ip,public ip,public ipv4,public ipv6,mac,netmask,interface netmask');
 +	fields('subnet', 'cidr,route,route cidr,proxy cidr,proxy cidrs,destination,source ips,destination ips,ipv4 subnet,ipv6 subnet');
 +	fields('endpoint', 'url,peer url,local addr,remote addr,local address,remote address,src,dst,bind addr,dst addr,listener,listeners,connector,stun server,server,endpoint,runtime rpc portal,configured rpc portal');
-+	fields('hidden', 'name,remark,remarks,description,comment,core binary,cli binary,configuration file,pending changes,migration notice,private key,public key,wireguard public key,fingerprint,virtual interface,dev name,runtime rpc whitelist,managed pid');
++	fields('hidden', 'name,remark,remarks,description,comment,core binary,cli binary,configuration file,pending changes,private key,public key,wireguard public key,fingerprint,virtual interface,dev name,runtime rpc whitelist,managed pid');
 +	fields('number', 'value,route cost,path len,path len lat first,path latency lat first,next hop lat,next hop lat first,path length,path latency,next hop latency,next hop latency(ms),next hop cost,rx traffic,tx traffic,latency,latency(ms),lat(ms),cost,loss,loss rate,loss rate(%),rx,tx,rx bytes,tx bytes,rx packets,tx packets,mtu,port,ports,priority,count,uptime,rx speed,tx speed,download,upload,connections,hops');
 +	fields('enum', 'udp stun type,tcp stun type,tunnel,tunnel protocol,transport type,nat type,nat,protocol,proto,type,action,direction,state,status,enabled,stateful,chain type,default action,console log level,startup mode,auto configure interface,auto configure firewall,binary management');
 +	fields('version', 'version,core version');
@@ -5294,10 +5298,10 @@ index 0000000..c853c72
 +})();
 +</script>
 diff --git a/luci-app-easytier/po/templates/easytier.pot b/luci-app-easytier/po/templates/easytier.pot
-index eb48ff7..a62924d 100644
+index eb48ff7..4631340 100644
 --- a/luci-app-easytier/po/templates/easytier.pot
 +++ b/luci-app-easytier/po/templates/easytier.pot
-@@ -1522,3 +1522,42 @@ msgstr ""
+@@ -1522,3 +1522,57 @@ msgstr ""
  
  msgid "Allow this web gateway instance to relay data traffic"
  msgstr ""
@@ -5340,11 +5344,26 @@ index eb48ff7..a62924d 100644
 +
 +msgid "Runtime unavailable; check configuration and RPC status"
 +msgstr ""
++
++msgid "Program Information"
++msgstr ""
++
++msgid "Installed"
++msgstr ""
++
++msgid "Not Installed"
++msgstr ""
++
++msgid "EasyTier binaries are managed by the firmware or system packages. Online download, binary upload, and custom binary paths are disabled."
++msgstr ""
++
++msgid "Managed EasyTier runtime RPC (%s) does not match startup state (%s); refusing to query unverified endpoint. Please restart EasyTier."
++msgstr ""
 diff --git a/luci-app-easytier/po/zh_Hans/easytier.po b/luci-app-easytier/po/zh_Hans/easytier.po
-index ed9ea42..d9d9c55 100644
+index ed9ea42..8a7b377 100644
 --- a/luci-app-easytier/po/zh_Hans/easytier.po
 +++ b/luci-app-easytier/po/zh_Hans/easytier.po
-@@ -2386,3 +2386,129 @@ msgstr "网关转发数据"
+@@ -2386,3 +2386,120 @@ msgstr "网关转发数据"
  
  msgid "Allow this web gateway instance to relay data traffic"
  msgstr "允许本 Web 网关实例转发数据流量"
@@ -5352,26 +5371,17 @@ index ed9ea42..d9d9c55 100644
 +msgid "Managed by Firmware"
 +msgstr "由固件统一托管"
 +
-+msgid "EasyTier binaries are managed by firmware; online upload is disabled."
-+msgstr "EasyTier 二进制程序由固件统一托管，已禁用在线上传覆盖。"
++msgid "Program Information"
++msgstr "程序信息"
 +
-+msgid "EasyTier binaries are managed by firmware; online download is disabled."
-+msgstr "EasyTier 二进制程序由固件统一托管，已禁用在线下载。"
++msgid "Installed"
++msgstr "已安装"
 +
-+msgid "Binary Path Configuration"
-+msgstr "程序路径配置"
++msgid "Not Installed"
++msgstr "未安装"
 +
-+msgid "easytier-cli Binary Path"
-+msgstr "easytier-cli 程序路径"
-+
-+msgid "Firmware Managed, Read-Only"
-+msgstr "固件托管，只读"
-+
-+msgid "Online Download & Binary Upload"
-+msgstr "在线下载与二进制上传"
-+
-+msgid "Disabled: binaries are managed by firmware. Direct API requests to upload_binary and download_easytier are rejected."
-+msgstr "已禁用：二进制程序由固件统一托管，直接请求 upload_binary 与 download_easytier 接口也会被拒绝。"
++msgid "EasyTier binaries are managed by the firmware or system packages. Online download, binary upload, and custom binary paths are disabled."
++msgstr "EasyTier 程序由固件或系统软件包统一管理，已禁用在线下载、二进制上传与自定义程序路径。"
 +
 +msgid "Clear cached local version and re-read from firmware-managed binary?"
 +msgstr "清除本地版本缓存并重新读取固件托管程序的版本号？"
@@ -5421,8 +5431,8 @@ index ed9ea42..d9d9c55 100644
 +msgid "Pending configuration changes (restart EasyTier to apply): running RPC is %s, configured RPC is %s."
 +msgstr "配置已修改但尚未应用（请重启 EasyTier 使新配置生效）：当前运行 RPC 为 %s，已配置 RPC 为 %s。"
 +
-+msgid "Custom core binary overrode RPC portal: running RPC is %s, configured RPC is %s. Migrate to /usr/bin/easytier-core and restart."
-+msgstr "自定义核心程序覆盖了 RPC 门户：当前运行 RPC 为 %s，已配置 RPC 为 %s。请迁移至 /usr/bin/easytier-core 并重启服务。"
++msgid "Managed EasyTier runtime RPC (%s) does not match startup state (%s); refusing to query unverified endpoint. Please restart EasyTier."
++msgstr "托管的 EasyTier 运行态 RPC（%s）与启动记录（%s）不一致，已拒绝查询未核实的端点。请重启 EasyTier 服务。"
 +
 +msgid "Pending configuration changes (restart EasyTier to apply): %s."
 +msgstr "配置已修改但尚未应用（请重启 EasyTier 使新配置生效）：%s。"
@@ -5475,27 +5485,39 @@ index ed9ea42..d9d9c55 100644
 +msgid "Runtime unavailable; check configuration and RPC status"
 +msgstr "运行状态不可用，请检查配置和 RPC 状态"
 diff --git a/luci-app-easytier/root/etc/config/easytier b/luci-app-easytier/root/etc/config/easytier
-index 2fb84e3..6d83032 100644
+index 2fb84e3..2d0e9d2 100644
 --- a/luci-app-easytier/root/etc/config/easytier
 +++ b/luci-app-easytier/root/etc/config/easytier
-@@ -2,6 +2,9 @@
+@@ -1,9 +1,10 @@
+ 
  config easytier
  	option enabled '0'
- 	option easytierbin '/usr/bin/easytier-core'
+-	option easytierbin '/usr/bin/easytier-core'
 +	option rpc_portal '127.0.0.1:15888'
 +	option rpc_portal_whitelist '127.0.0.1/32'
 +	option log 'error'
  	option auto_config_interface '1'
  	option auto_config_firewall '1'
  	option interface_netmask '255.0.0.0'
+ 	option web_enabled '0'
+-	option webbin '/usr/bin/easytier-web'
 diff --git a/luci-app-easytier/root/etc/init.d/easytier b/luci-app-easytier/root/etc/init.d/easytier
-index c0a4ab6..7e9de12 100644
+index c0a4ab6..3117e95 100644
 --- a/luci-app-easytier/root/etc/init.d/easytier
 +++ b/luci-app-easytier/root/etc/init.d/easytier
-@@ -76,83 +76,464 @@ shell_quote() {
+@@ -8,7 +8,6 @@ USE_PROCD=1
+ EASYTIER_LIB_DIR="/usr/share/easytier"
+ [ -f "${EASYTIER_LIB_DIR}/utils.sh" ] && . "${EASYTIER_LIB_DIR}/utils.sh"
+ [ -f "${EASYTIER_LIB_DIR}/firewall.sh" ] && . "${EASYTIER_LIB_DIR}/firewall.sh"
+-[ -f "${EASYTIER_LIB_DIR}/download.sh" ] && . "${EASYTIER_LIB_DIR}/download.sh"
+ 
+ check() {
+     if [ ! -z "$checkip" ]; then
+@@ -75,84 +74,439 @@ shell_quote() {
+ 	printf "'%s'" "$(printf "%s" "$1" | sed "s/'/'\\\\''/g")"
  }
  
- check_bin() {
+-check_bin() {
 -	# 优先使用 UCI 配置的代理列表（list 类型），否则使用默认值
 -	local proxys=""
 -	local proxy_list=$(uci -q get easytier.@easytier[0].github_proxys)
@@ -5504,10 +5526,8 @@ index c0a4ab6..7e9de12 100644
 -	if [ ! -z "$proxy_list" ]; then
 -		if [[ "$(grep "list github_proxys" /etc/config/easytier | awk '{print $3}' | wc -l)" -eq 1 ]]; then
 -			proxys="$proxy_list"
-+	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 自动下载已禁用，请安装与固件匹配的 EasyTier 包或手动部署二进制" >>/tmp/easytier.log
-+	return 1
-+}
-+
++CORE_BIN="/usr/bin/easytier-core"
++WEB_BIN="/usr/bin/easytier-web"
 +CORE_PID_FILE="/var/run/easytier_core.pid"
 +CORE_STATE_FILE="/var/run/easytier_core.state"
 +
@@ -5731,21 +5751,6 @@ index c0a4ab6..7e9de12 100644
 +	printf '%s' "$pid"
 +}
 +
-+find_direct_easytier_child() {
-+	local parent_pid="$1" p ppid
-+	[ -n "$parent_pid" ] || return 0
-+	for p in /proc/[0-9]*; do
-+		p="${p#/proc/}"
-+		[ "$p" = "$parent_pid" ] && continue
-+		[ -r "/proc/$p/stat" ] || continue
-+		ppid="$(awk -F')' '{ s = $NF; sub(/^[[:space:]]+/, "", s); split(s, a, /[[:space:]]+/); if (a[1] != "Z" && a[1] != "X") print a[2] }' "/proc/$p/stat" 2>/dev/null)"
-+		if [ "$ppid" = "$parent_pid" ] && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "easytier-core"; then
-+			printf '%s' "$p"
-+			return 0
-+		fi
-+	done
-+}
-+
 +verify_pid_identity() {
 +	local pid="$1" expected_ticks="$2" expected_token="$3" cur_ticks cur_token
 +	[ -n "$pid" ] && [ -n "$expected_ticks" ] || return 1
@@ -5795,7 +5800,7 @@ index c0a4ab6..7e9de12 100644
 +}
 +
 +parse_strict_state_file() {
-+	ST_PID=""; ST_TICKS=""; ST_TOKEN=""; ST_RPC=""; ST_BIN=""
++	ST_PID=""; ST_TICKS=""; ST_TOKEN=""; ST_RPC=""
 +	[ -f "$CORE_STATE_FILE" ] && [ ! -L "$CORE_STATE_FILE" ] || return 1
 +	local line key val lines=0
 +	while IFS= read -r line || [ -n "$line" ]; do
@@ -5818,14 +5823,13 @@ index c0a4ab6..7e9de12 100644
 +			PROC_START_TICKS) ST_TICKS="$val" ;;
 +			MANAGED_TOKEN) ST_TOKEN="$val" ;;
 +			RPC_PORTAL) ST_RPC="$val" ;;
-+			BINARY) ST_BIN="$val" ;;
 +		esac
 +	done < "$CORE_STATE_FILE"
 +	[ "$lines" -gt 0 ] || return 1
 +	case "$ST_PID" in ""|0|1|*[!0-9]*) return 1 ;; esac
 +	case "$ST_TICKS" in ""|*[!0-9]*) return 1 ;; esac
 +	case "$ST_TOKEN" in ""|*[!0-9a-zA-Z_-]*) return 1 ;; esac
-+	[ -n "$ST_RPC" ] && [ -n "$ST_BIN" ] || return 1
++	[ -n "$ST_RPC" ] || return 1
 +	return 0
 +}
 +
@@ -5893,7 +5897,7 @@ index c0a4ab6..7e9de12 100644
 +}
 +
 +wait_and_cleanup_stopped_core() {
-+	local stop_pid="$1" stop_ticks="$2" child_pid="$3" child_ticks="$4"
++	local stop_pid="$1" stop_ticks="$2"
 +	if [ -n "$stop_pid" ] && [ -n "$stop_ticks" ]; then
 +		if ! wait_pid_exit "$stop_pid" "$stop_ticks" 60; then
 +			if verify_pid_identity "$stop_pid" "$stop_ticks" ""; then
@@ -5908,21 +5912,14 @@ index c0a4ab6..7e9de12 100644
 -		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 系统缺少 unzip，无法解压下载的 EasyTier 压缩包，请安装 unzip 后重试" >>/tmp/easytier.log
 -		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 系统缺少 unzip，无法解压下载的 EasyTier 压缩包，请安装 unzip 后重试" >>/tmp/easytierweb.log
 -		return 1
-+	if [ -n "$child_pid" ] && [ -n "$child_ticks" ]; then
-+		if ! wait_pid_exit "$child_pid" "$child_ticks" 20; then
-+			terminate_verified_pid "$child_pid" "$child_ticks" ""
-+		fi
-+	fi
 +	stop_verified_tracked_core "$stop_pid"
 +}
 +
 +stop_existing_procd_core() {
-+	local cur_pid="" cur_ticks="" cur_child="" cur_child_ticks=""
++	local cur_pid="" cur_ticks=""
 +	cur_pid="$(get_procd_core_pid)"
 +	if [ -n "$cur_pid" ]; then
 +		cur_ticks="$(read_proc_start_ticks "$cur_pid")"
-+		cur_child="$(find_direct_easytier_child "$cur_pid")"
-+		[ -n "$cur_child" ] && cur_child_ticks="$(read_proc_start_ticks "$cur_child")"
 +		ubus call service delete '{"name":"easytier","instance":"easytier_core"}' >/dev/null 2>&1 || true
  	fi
 -        mkdir -p "$path"
@@ -5956,7 +5953,7 @@ index c0a4ab6..7e9de12 100644
 - 		 else
 -			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载失败，请手动下载上传程序" >>/tmp/easytier.log
 -			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${proxy}https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-linux-${cpucore}-${tag}.zip 下载失败，请手动下载上传程序" >>/tmp/easytierweb.log
-+	wait_and_cleanup_stopped_core "$cur_pid" "$cur_ticks" "$cur_child" "$cur_child_ticks"
++	wait_and_cleanup_stopped_core "$cur_pid" "$cur_ticks"
 +}
 +
 +launch_core_instance() {
@@ -5995,10 +5992,10 @@ index c0a4ab6..7e9de12 100644
 +			STATE_TMP=\"${CORE_STATE_FILE}.tmp.\$\$\"
 +			PID_TMP=\"${CORE_PID_FILE}.tmp.\$\$\"
 +			TIME_TMP=\"/tmp/easytier_time.tmp.\$\$\"
-+			printf 'PID=%s\nPROC_START_TICKS=%s\nSTART_TIME=%s\nMANAGED_TOKEN=%s\nRPC_PORTAL=%s\nRPC_WHITELIST=%s\nETCMD=%s\nDEV_NAME=%s\nNO_TUN=%s\nLOG_LEVEL=%s\nBINARY=%s\nAUTO_IF=%s\nAUTO_FW=%s\n' \
++			printf 'PID=%s\nPROC_START_TICKS=%s\nSTART_TIME=%s\nMANAGED_TOKEN=%s\nRPC_PORTAL=%s\nRPC_WHITELIST=%s\nETCMD=%s\nDEV_NAME=%s\nNO_TUN=%s\nLOG_LEVEL=%s\nAUTO_IF=%s\nAUTO_FW=%s\n' \
 +				\"\$ET_CORE_PID\" \"\$PROC_START_TICKS\" \"\$START_TS\" \"\$ET_MANAGED_TOKEN\" $(shell_quote "$eff_rpc_portal") $(shell_quote "$eff_rpc_wl") \
 +				$(shell_quote "$etcmd") $(shell_quote "$eff_dev_name") $(shell_quote "$eff_no_tun") \
-+				$(shell_quote "$eff_log") $(shell_quote "$easytierbin") $(shell_quote "${auto_config_interface:-1}") $(shell_quote "${auto_config_firewall:-1}") > \"\$STATE_TMP\" && \
++				$(shell_quote "$eff_log") $(shell_quote "${auto_config_interface:-1}") $(shell_quote "${auto_config_firewall:-1}") > \"\$STATE_TMP\" && \
 +				mv -f \"\$STATE_TMP\" ${CORE_STATE_FILE} || rm -f \"\$STATE_TMP\"
 +			printf '%s\n' \"\$ET_CORE_PID\" > \"\$PID_TMP\" && mv -f \"\$PID_TMP\" ${CORE_PID_FILE} || rm -f \"\$PID_TMP\"
 +			printf '%s\n' \"\$START_TS\" > \"\$TIME_TMP\" && mv -f \"\$TIME_TMP\" /tmp/easytier_time || rm -f \"\$TIME_TMP\"
@@ -6023,7 +6020,7 @@ index c0a4ab6..7e9de12 100644
                     instance_name=$(cat $config_file | grep "instance_name =" | awk '{print $3}'| tr -d '" ')
                     socks_port=$(cat $config_file | grep "socks5_proxy" | awk -F ":" '{print $3}'| tr -d '" ')
                     [ -z "$(grep -F 'listeners = []' $config_file)" ] && listenermode="ON"
-@@ -162,40 +543,22 @@ check_config() {
+@@ -162,40 +516,22 @@ check_config() {
                     wss_port=$(grep -oE '"wss://(\[::\]|0\.0\.0\.0):[0-9]+"' "$config_file" | head -n1 | sed -E 's/.*:([0-9]+)"/\1/')
                     wg_port=$(grep -oE '"wg://(\[::\]|0\.0\.0\.0):[0-9]+"' "$config_file" | head -n1 | sed -E 's/.*:([0-9]+)"/\1/')
                     quic_port=$(grep -oE '"quic://(\[::\]|0\.0\.0\.0):[0-9]+"' "$config_file" | head -n1 | sed -E 's/.*:([0-9]+)"/\1/')
@@ -6033,13 +6030,15 @@ index c0a4ab6..7e9de12 100644
                     proxy_network=$(grep -F '[[proxy_network]]' $config_file)
                     wireguard_port=$(cat $config_file | grep "wireguard_listen = " | awk -F ":" '{print $2}'| tr -d '/", ')
 -                   log="$(uci -q get easytier.@easytier[0].log || echo off)"
-                    echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 检测配置文件可用性 ${easytierbin} --check-config --config-file ${config_file}" >>/tmp/easytier.log
-                    ${easytierbin} --check-config --config-file ${config_file} >> /tmp/easytier.log 2>&1
+-                   echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 检测配置文件可用性 ${easytierbin} --check-config --config-file ${config_file}" >>/tmp/easytier.log
+-                   ${easytierbin} --check-config --config-file ${config_file} >> /tmp/easytier.log 2>&1
++                   echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 检测配置文件可用性 ${CORE_BIN} --check-config --config-file ${config_file}" >>/tmp/easytier.log
++                   "${CORE_BIN}" --check-config --config-file "${config_file}" >> /tmp/easytier.log 2>&1
                     if [ "$?" != "0" ] ; then
                     echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 配置文件 ${config_file} 校验失败，请查看上方 easytier-core 的报错。EasyTier 2.7.0 起配置校验更严格：旧的 [vpn_portal_config] client_cidr 写法与 [flags] 中的未知键都会导致解析失败" >>/tmp/easytier.log
 +                   return 1
                     fi
-                    
+-                   
 -		   echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始运行 ${easytierbin} -c ${config_file}" >>/tmp/easytier.log
 -                   procd_open_instance
 -                   get_tz
@@ -6064,15 +6063,16 @@ index c0a4ab6..7e9de12 100644
 -			wait \$ET_CORE_PID
 -		   "
 -		   
-+		   echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始运行 ${easytierbin} -c ${config_file} (rpc=${eff_rpc_portal}, log=${eff_log})" >>/tmp/easytier.log
++
++		   echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始运行 ${CORE_BIN} -c ${config_file} (rpc=${eff_rpc_portal}, log=${eff_log})" >>/tmp/easytier.log
 +		   eff_vpn_portal_private_key=""
 +		   eff_network_name=""
 +		   eff_network_secret=""
-+		   launch_core_instance "$(shell_quote "$easytierbin") -c $(shell_quote "$config_file") --console-log-level $(shell_quote "$eff_log")" "${tunname:-tun0}" "${no_tun:-0}"
++		   launch_core_instance "$(shell_quote "$CORE_BIN") -c $(shell_quote "$config_file") --console-log-level $(shell_quote "$eff_log")" "${tunname:-tun0}" "${no_tun:-0}"
  }
  
  get_etconfig() {
-@@ -207,7 +570,7 @@ get_etconfig() {
+@@ -207,7 +543,7 @@ get_etconfig() {
  		ip6addr="$(uci -q get easytier.@easytier[0].ip6addr)"
  		external_node="$(uci -q get easytier.@easytier[0].external_node)"
  		proxy_network="$(uci -q get easytier.@easytier[0].proxy_network)"
@@ -6081,7 +6081,7 @@ index c0a4ab6..7e9de12 100644
  		rpc_portal_whitelist="$(uci -q get easytier.@easytier[0].rpc_portal_whitelist)"
  		listenermode="$(uci -q get easytier.@easytier[0].listenermode)"
  		tunname="$(uci -q get easytier.@easytier[0].tunname)"
-@@ -236,7 +599,7 @@ get_etconfig() {
+@@ -236,7 +572,7 @@ get_etconfig() {
  		exit_nodes="$(uci -q get easytier.@easytier[0].exit_nodes || echo 0)"
  		no_tun="$(uci -q get easytier.@easytier[0].no_tun || echo 0)"
  		manual_routes="$(uci -q get easytier.@easytier[0].manual_routes)"
@@ -6090,9 +6090,12 @@ index c0a4ab6..7e9de12 100644
  		check="$(uci -q get easytier.@easytier[0].check || echo 0)"
  		disable_p2p="$(uci -q get easytier.@easytier[0].disable_p2p || echo 0)"
  		disable_udp="$(uci -q get easytier.@easytier[0].disable_udp || echo 0)"
-@@ -432,45 +795,51 @@ start_et() {
-                 easytierbin="$(uci -q get easytier.@easytier[0].easytierbin)"
- 		[ -z "$easytierbin" ] && easytierbin="/usr/bin/easytier-core" && uci -q set easytier.@easytier[0].easytierbin=/usr/bin/easytier-core
+@@ -429,48 +765,43 @@ set_firewall() {
+ }
+ 
+ start_et() {
+-                easytierbin="$(uci -q get easytier.@easytier[0].easytierbin)"
+-		[ -z "$easytierbin" ] && easytierbin="/usr/bin/easytier-core" && uci -q set easytier.@easytier[0].easytierbin=/usr/bin/easytier-core
                  etcmd="$(uci -q get easytier.@easytier[0].etcmd)"
 +                [ -z "$etcmd" ] && etcmd="etcmd"
                  echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : easytier-core_${cpucore}开始启动" >>/tmp/easytier.log
@@ -6108,31 +6111,26 @@ index c0a4ab6..7e9de12 100644
 -				chmod +x "$easytierbin" 
 -                		chmod +x ${path}/easytier-cli
 -			fi
-+                pgrep -f easytier_check | xargs kill -9 >/dev/null 2>&1
-+                stop_existing_procd_core
-+                if [ ! -x "$easytierbin" ] ; then
-+			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : $easytierbin 缺失或不可执行，拒绝启动；请安装与固件匹配的 EasyTier 包" >>/tmp/easytier.log
-+			return 1
- 		fi
+-		fi
 -		if [ ! -f "$easytierbin" ] || [ "$(($($easytierbin -h 2>&1 | wc -l)))" -lt 3 ] ; then
 -			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : $easytierbin 不存在或程序不完整，开始在线下载..." >>/tmp/easytier.log
 -                	check_bin
-+                web_enabled="$(uci -q get easytier.@easytier[0].web_enabled)"
-+                if [ "$web_enabled" = "1" ] ; then
-+			webbin="$(uci -q get easytier.@easytier[0].webbin)"
-+			[ -z "$webbin" ] && webbin="/usr/bin/easytier-web"
-+			if [ ! -x "$webbin" ] ; then
-+				echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : web_enabled=1 但 $webbin 缺失或不可执行，拒绝启动" >>/tmp/easytierweb.log
-+				return 1
-+			fi
- 		fi
-                 
-                 ver="$($easytierbin -V | awk {'print $2'} | tr -d '~')"
-                 [ ! -z "$ver" ] && echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${easytierbin}当前版本号-${ver} " >>/tmp/easytier.log
--                pgrep -f easytier_check | xargs kill -9 >/dev/null 2>&1
+-		fi
+-                
+-                ver="$($easytierbin -V | awk {'print $2'} | tr -d '~')"
+-                [ ! -z "$ver" ] && echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${easytierbin}当前版本号-${ver} " >>/tmp/easytier.log
+                 pgrep -f easytier_check | xargs kill -9 >/dev/null 2>&1
 -		
 -                ps | grep 'easytier-core' | grep -v grep | awk '{print $1}' | xargs kill >/dev/null 2>&1
 -                ps | grep 'easytier-core' | grep -v grep | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1
++                stop_existing_procd_core
++                if [ ! -f "$CORE_BIN" ] || [ ! -x "$CORE_BIN" ] ; then
++			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${CORE_BIN} 缺失或不可执行，拒绝启动；请安装与固件匹配的 EasyTier 包" >>/tmp/easytier.log
++			return 1
++		fi
++
++                ver="$("$CORE_BIN" -V | awk {'print $2'} | tr -d '~')"
++                [ ! -z "$ver" ] && echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : ${CORE_BIN}当前版本号-${ver} " >>/tmp/easytier.log
  			get_etconfig
 +		eff_rpc_portal="$(normalize_rpc_portal "$rpc_portal")" || {
 +			echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 非法的 RPC 门户地址配置，拒绝启动；仅允许留空、1-65535 端口或 127.0.0.1:<端口>（不支持 0、非回环地址或 IPv6）" >>/tmp/easytier.log
@@ -6170,7 +6168,7 @@ index c0a4ab6..7e9de12 100644
  				[ -z "$ipaddr" ] || core_cmd="${core_cmd} -i $ipaddr"
  				[ -z "$ip6addr" ] || core_cmd="${core_cmd} --ipv6 $ip6addr"
  				[ "$ip_dhcp" = "0" ] || core_cmd="${core_cmd} -d"
-@@ -541,8 +910,7 @@ start_et() {
+@@ -541,8 +872,7 @@ start_et() {
                     				done
                     			fi
                  		fi
@@ -6180,7 +6178,7 @@ index c0a4ab6..7e9de12 100644
  				[ -z "$tcp_port" ] || core_cmd="${core_cmd} -l tcp:$tcp_port"
  				[ -z "$tcp_port" ] || core_cmd="${core_cmd} -l udp:$tcp_port"
  				[ -z "$ws_port" ] || core_cmd="${core_cmd} -l ws:$ws_port"
-@@ -584,7 +952,7 @@ start_et() {
+@@ -584,7 +914,7 @@ start_et() {
  					fi
  				fi
  				[ -z "$mtu" ] || core_cmd="${core_cmd} --mtu $mtu"
@@ -6189,7 +6187,7 @@ index c0a4ab6..7e9de12 100644
  				[ -z "$tunname" ] || core_cmd="${core_cmd} --dev-name $tunname"
  				[ "$disable_encryption" = "0" ] || core_cmd="${core_cmd} -u"
  				# 2.7.0 起 multi_thread 的默认值由 false 改为 true，这里始终显式传值，保证升级后行为与界面勾选一致
-@@ -645,20 +1013,29 @@ start_et() {
+@@ -645,20 +975,29 @@ start_et() {
  					done
  				fi
  				if [ -n "$extra_args" ] ; then
@@ -6211,18 +6209,20 @@ index c0a4ab6..7e9de12 100644
  				fi
  				
 -				echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 运行 ${easytierbin} ${core_cmd} --console-log-level ${log}" >>/tmp/easytier.log
-+				echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始运行 ${easytierbin} (mode=etcmd, rpc=${eff_rpc_portal}, tun=${tunname:-tun0}, no_tun=${no_tun:-0}, log=${eff_log})" >>/tmp/easytier.log
- 				
- 		
+-				
+-		
++				echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始运行 ${CORE_BIN} (mode=etcmd, rpc=${eff_rpc_portal}, tun=${tunname:-tun0}, no_tun=${no_tun:-0}, log=${eff_log})" >>/tmp/easytier.log
++
++
  	     		fi
  			if [ "$etcmd" = "web" ] ; then
  				#WEB控制台启动
 -				echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 运行 ${easytierbin} -w ${web_config}" >>/tmp/easytier.log
-+				echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始运行 ${easytierbin} (mode=web, rpc=${eff_rpc_portal}, log=${eff_log})" >>/tmp/easytier.log
++				echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始运行 ${CORE_BIN} (mode=web, rpc=${eff_rpc_portal}, log=${eff_log})" >>/tmp/easytier.log
  				[ -f /etc/easytier/et_machine_id ] || touch /etc/easytier/et_machine_id
  				if [ ! -s /etc/easytier/et_machine_id ]; then
  					cat /proc/sys/kernel/random/uuid > /etc/easytier/et_machine_id
-@@ -680,35 +1057,18 @@ EOF
+@@ -680,35 +1019,18 @@ EOF
  				esac
  				[ -z "$desvice_name" ] || core_cmd="${core_cmd} --hostname $(shell_quote "$desvice_name")"
  			fi
@@ -6245,7 +6245,7 @@ index c0a4ab6..7e9de12 100644
 -			trap \"kill -TERM \$ET_CORE_PID; kill -TERM \$LOG_MANAGEMENT_PID; exit\" SIGINT SIGTERM EXIT
 -			wait \$ET_CORE_PID
 -		   	"
-+			launch_core_instance "$(shell_quote "$easytierbin") ${core_cmd} --console-log-level $(shell_quote "$eff_log")" "${tunname:-tun0}" "${no_tun:-0}"
++			launch_core_instance "$(shell_quote "$CORE_BIN") ${core_cmd} --console-log-level $(shell_quote "$eff_log")" "${tunname:-tun0}" "${no_tun:-0}"
          	fi
  		
  		procd_set_param limits core="unlimited"
@@ -6264,7 +6264,7 @@ index c0a4ab6..7e9de12 100644
  		procd_close_instance
  		
                  # 不再自动放行 SOCKS5 端口到 WAN —— 无认证 SOCKS5 代理暴露给公网有严重安全风险
-@@ -736,7 +1096,6 @@ EOF
+@@ -736,30 +1058,15 @@ EOF
  		set_firewall 
  		sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
                  [ ! -z "$checkip" ] && check
@@ -6272,10 +6272,10 @@ index c0a4ab6..7e9de12 100644
  		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 启动完成!" >>/tmp/easytier.log
  }
  
-@@ -744,19 +1103,8 @@ start_web() {
- 	webbin="$(uci -q get easytier.@easytier[0].webbin)"
- 	[ -z "$webbin" ] && webbin="/usr/bin/easytier-web" && uci -q set easytier.@easytier[0].webbin=/usr/bin/easytier-web
- 	path=$(dirname "$webbin")
+ start_web() {
+-	webbin="$(uci -q get easytier.@easytier[0].webbin)"
+-	[ -z "$webbin" ] && webbin="/usr/bin/easytier-web" && uci -q set easytier.@easytier[0].webbin=/usr/bin/easytier-web
+-	path=$(dirname "$webbin")
 -	if [ -f /tmp/easytier-web-embed ] ; then
 -		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 找到上传的easytier-web程序，替换${webbin} " >>/tmp/easytierweb.log
 -		mv -f /tmp/easytier-web-embed "$webbin"
@@ -6289,23 +6289,32 @@ index c0a4ab6..7e9de12 100644
 -	fi
 -	if [ ! -f "$webbin" ] || [ "$($webbin -h 2>&1 | wc -l)" -lt 3 ] ; then
 -		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 未找到${webbin}程序或程序不适配当前架构，请上传安装后再启动！ " >>/tmp/easytierweb.log
-+	if [ ! -x "$webbin" ] ; then
-+		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : web_enabled=1 但未找到可执行的 ${webbin}，拒绝启动；请安装与固件匹配的 EasyTier Web 二进制" >>/tmp/easytierweb.log
++	if [ ! -f "$WEB_BIN" ] || [ ! -x "$WEB_BIN" ] ; then
++		echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : web_enabled=1 但未找到可执行的 ${WEB_BIN}，拒绝启动；请安装与固件匹配的 EasyTier Web 二进制" >>/tmp/easytierweb.log
  		return 1
  	fi
- 	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始启动${webbin} " >>/tmp/easytierweb.log
-@@ -953,10 +1301,17 @@ start_service() {
+-	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始启动${webbin} " >>/tmp/easytierweb.log
++	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : 开始启动${WEB_BIN} " >>/tmp/easytierweb.log
+ 	db_path="$(uci -q get easytier.@easytier[0].web_db_path)"
+ 	web_protocol="$(uci -q get easytier.@easytier[0].web_protocol)"
+ 	web_port="$(uci -q get easytier.@easytier[0].web_port)"
+@@ -848,7 +1155,7 @@ start_web() {
+ 		web_cmd="${web_cmd} --console-log-level $weblog"	
+ 	fi
+ 	procd_set_param command /bin/sh -c "
+-		cd /tmp ; ${webbin} ${web_cmd} >> /tmp/easytierweb.log 2>&1 &
++		cd /tmp ; ${WEB_BIN} ${web_cmd} >> /tmp/easytierweb.log 2>&1 &
+ 		ET_WEB_PID=\$!
+ 		{
+ 			while true; do
+@@ -953,10 +1260,13 @@ start_service() {
  
  stop_service() {
  		echo "stop.."
 +		PROCD_STOP_PID="$(get_procd_core_pid)"
 +		PROCD_STOP_TICKS=""
-+		PROCD_STOP_CHILD_PID=""
-+		PROCD_STOP_CHILD_TICKS=""
 +		if [ -n "$PROCD_STOP_PID" ]; then
 +			PROCD_STOP_TICKS="$(read_proc_start_ticks "$PROCD_STOP_PID")"
-+			PROCD_STOP_CHILD_PID="$(find_direct_easytier_child "$PROCD_STOP_PID")"
-+			[ -n "$PROCD_STOP_CHILD_PID" ] && PROCD_STOP_CHILD_TICKS="$(read_proc_start_ticks "$PROCD_STOP_CHILD_PID")"
 +		fi
  		if [ "$(uci -q get easytier.@easytier[0].enabled)" = "0" ] ; then
                  	pgrep -f easytier_check | xargs kill -9 >/dev/null 2>&1
@@ -6314,7 +6323,7 @@ index c0a4ab6..7e9de12 100644
                  	uci -q delete network.EasyTier >/dev/null 2>&1
                  	uci -q delete firewall.easytierzone >/dev/null 2>&1
  	        	uci -q delete firewall.easytierfwlan >/dev/null 2>&1
-@@ -990,7 +1345,7 @@ stop_service() {
+@@ -990,7 +1300,7 @@ stop_service() {
                  	
                  	rm -rf /tmp/easytier-cli_peer /tmp/easytier-cli_connector /tmp/easytier-cli_stun /tmp/easytier-cli_route /tmp/easytier-cli_acl >/dev/null 2>&1
                  	rm -rf /tmp/easytier-cli_peer-center /tmp/easytier-cli_vpn-portal /tmp/easytier_cmd /tmp/easytier-cli_node /tmp/easytier-cli_mapped_listener >/dev/null 2>&1
@@ -6323,30 +6332,30 @@ index c0a4ab6..7e9de12 100644
                  	echo "$(date '+%Y-%m-%d %H:%M:%S') easytier : easytier-core 停止运行" >>/tmp/easytier.log
  		fi
  		if [ "$(uci -q get easytier.@easytier[0].web_enabled)" = "0" ] ; then
-@@ -1002,6 +1357,10 @@ stop_service() {
+@@ -1002,6 +1312,10 @@ stop_service() {
  		fi
  }
  
 +service_stopped() {
-+	wait_and_cleanup_stopped_core "$PROCD_STOP_PID" "$PROCD_STOP_TICKS" "$PROCD_STOP_CHILD_PID" "$PROCD_STOP_CHILD_TICKS"
++	wait_and_cleanup_stopped_core "$PROCD_STOP_PID" "$PROCD_STOP_TICKS"
 +}
 +
  reload_service() {
  	stop
  	start
 diff --git a/luci-app-easytier/root/usr/share/easytier/download.sh b/luci-app-easytier/root/usr/share/easytier/download.sh
-index c95fda0..8cd3886 100644
+deleted file mode 100644
+index c95fda0..0000000
 --- a/luci-app-easytier/root/usr/share/easytier/download.sh
-+++ b/luci-app-easytier/root/usr/share/easytier/download.sh
-@@ -1,151 +1,27 @@
- #!/bin/sh
++++ /dev/null
+@@ -1,151 +0,0 @@
+-#!/bin/sh
 -# EasyTier Download Management
 -# Handles binary downloads from GitHub with proxy support
-+# EasyTier Download Management (firmware-managed fail-closed)
- 
+-
 -# 引入工具函数
- . /usr/share/easytier/utils.sh 2>/dev/null || true
- 
+-. /usr/share/easytier/utils.sh 2>/dev/null || true
+-
 -# 默认 GitHub 加速代理列表
 -DEFAULT_PROXYS="
 -https://ghproxy.net/
@@ -6357,15 +6366,14 @@ index c95fda0..8cd3886 100644
 -
 -# 获取代理列表
 -# 优先从 UCI 配置读取，否则使用默认值
- get_proxy_list() {
+-get_proxy_list() {
 -	local proxys=$(uci -q get easytier.@easytier[0].github_proxys)
 -	[ -z "$proxys" ] && proxys="$DEFAULT_PROXYS"
 -	echo "$proxys"
-+	return 1
- }
- 
+-}
+-
 -# 获取最新版本号
- get_latest_version() {
+-get_latest_version() {
 -	local user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 -	local tag=""
 -	local curltest=$(which curl)
@@ -6389,12 +6397,11 @@ index c95fda0..8cd3886 100644
 -	fi
 -	
 -	echo "$tag"
-+	return 1
- }
- 
+-}
+-
 -# 下载二进制文件
 -# 参数: $1=版本号 $2=CPU架构 $3=目标路径
- download_binary() {
+-download_binary() {
 -	local tag="$1"
 -	local cpucore="$2"
 -	local path="$3"
@@ -6421,13 +6428,12 @@ index c95fda0..8cd3886 100644
 -	done
 -	
 -	log_message "ERROR" "easytier" "所有代理下载均失败，请手动下载上传程序" "/tmp/easytier.log"
-+	log_message "ERROR" "easytier" "二进制程序由固件统一托管，在线下载已禁用" "/tmp/easytier.log"
- 	return 1
- }
- 
+-	return 1
+-}
+-
 -# 检查并下载程序
 -# 参数: $1=程序路径 $2=目标路径 $3=CPU架构
- check_and_download() {
+-check_and_download() {
 -	local easytierbin="$1"
 -	local path="$2"
 -	local cpucore="$3"
@@ -6461,13 +6467,11 @@ index c95fda0..8cd3886 100644
 -	fi
 -	
 -	return 0
-+	log_message "ERROR" "easytier" "二进制程序由固件统一托管，在线下载已禁用" "/tmp/easytier.log"
-+	return 1
- }
- 
+-}
+-
 -# 处理上传的程序
 -# 参数: $1=目标路径 $2=程序路径
- handle_uploaded_binary() {
+-handle_uploaded_binary() {
 -	local path="$1"
 -	local easytierbin="$2"
 -	local size=$(get_available_space "$path")
@@ -6494,6 +6498,19 @@ index c95fda0..8cd3886 100644
 -		fi
 -	fi
 -	
-+	log_message "ERROR" "easytier" "二进制程序由固件统一托管，在线上传覆盖已禁用" "/tmp/easytier.log"
- 	return 1
- }
+-	return 1
+-}
+diff --git a/luci-app-easytier/root/usr/share/rpcd/acl.d/luci-app-easytier.json b/luci-app-easytier/root/usr/share/rpcd/acl.d/luci-app-easytier.json
+index 508bf9e..d65f1cf 100644
+--- a/luci-app-easytier/root/usr/share/rpcd/acl.d/luci-app-easytier.json
++++ b/luci-app-easytier/root/usr/share/rpcd/acl.d/luci-app-easytier.json
+@@ -2,8 +2,7 @@
+   "luci-app-easytier": {
+     "description": "Grant UCI access for luci-app-easytier",
+     "read": {
+-      "uci": [ "easytier" ],
+-      "cgi-io": [ "upload" ]
++      "uci": [ "easytier" ]
+     },
+     "write": {
+       "uci": [ "easytier" ]
