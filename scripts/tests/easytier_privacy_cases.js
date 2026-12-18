@@ -100,7 +100,7 @@ const observed={
  peer_center:['Node ',': 1ms'],
  acl:['CacheMaxSize: 1024','CacheSize: 0'],
  stats:['traffic_control_bytes_rx_by_instance','1.36 KiB','dst_peer_id=Node ','src_peer_id=Node ','method_name=get_global_peer_map','service_name=PeerCenterRpc','status=success'],
- cmdline:['Startup Mode: config','Core Version: 2.7.0-8b7f1f01','Console Log Level: error','Auto Configure Interface: 0','Firmware Managed']
+ cmdline:['Startup Mode: config','Core Version: 2.7.0-8b7f1f01','Console Log Level: error','Virtual Interface:','Firmware Managed']
 };
 for(const [tab,raw] of Object.entries(captured)){
  capturePage.set(false);assert.equal(capturePage.text(raw,tab),raw);
