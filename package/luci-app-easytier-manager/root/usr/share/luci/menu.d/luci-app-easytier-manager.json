@@ -1,0 +1,13 @@
+{
+  "admin/vpn/easytier-manager": {
+    "title": "EasyTier multi-network manager",
+    "order": 35,
+    "action": {
+      "type": "view",
+      "path": "easytier-manager/overview"
+    },
+    "depends": {
+      "acl": [ "luci-app-easytier-manager" ]
+    }
+  }
+}

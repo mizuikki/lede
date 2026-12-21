@@ -1,0 +1,30 @@
+{
+  "luci-app-easytier-manager": {
+    "description": "Manage EasyTier network instances",
+    "read": {
+      "ubus": {
+        "luci.easytier-manager": [
+          "list",
+          "diagnose",
+          "stun"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "luci.easytier-manager": [
+          "get_source",
+          "save_draft",
+          "create",
+          "validate",
+          "apply",
+          "set_enabled",
+          "set_label",
+          "restore",
+          "delete",
+          "import_legacy"
+        ]
+      }
+    }
+  }
+}

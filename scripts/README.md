@@ -59,9 +59,9 @@ Synchronizes feeds using `./scripts/feeds update` and `./scripts/feeds install`.
 
 - By default: `./scripts/feeds update -a`, then install each feed in
   `feeds.conf.default` order.
-- `easytier_official` is installed selectively with only `luci-app-easytier`
-  and `easytier-noweb`, so its same-named package cannot replace
-  `feeds/packages/easytier`.
+- The EasyTier Core, multi-instance backend and LuCI manager are maintained as
+  three local packages under `package/`; they do not depend on an upstream
+  EasyTier feed or its feed overlay.
 - When feed names are provided: updates those feeds and installs packages from those feeds
 - Refreshes `feeds/packages/lang/perl` from official OpenWrt before installing
 - Rebuilds the `packages` feed index after the Perl tree is refreshed

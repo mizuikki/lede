@@ -1,6 +1,6 @@
 # EasyTier network and firewall configuration
 
-`luci-app-easytier` 2.7.0-r8 manages the EasyTier Core process and its TUN device. It does not create, edit, remove, save, or reload OpenWrt `network` or `firewall` configuration. Starting, stopping, restarting, reloading, or disabling EasyTier leaves those packages and their pending changes alone. The EasyTier Web service remains available, but its ports are not opened automatically.
+The current Web workflow and upgrade notes are in [`easytier-manager.md`](easytier-manager.md). The old `luci-app-easytier` r8 page is removed from the candidate profile after the one-time manager cutover. Keep the separately saved r8 image and its LuCI backup for rollback.
 
 Configure OpenWrt networking separately when you need the TUN device to join netifd, a firewall zone, or routed traffic. Use the normal LuCI Network and Firewall pages, review the changes, and apply them there. EasyTier service actions do not apply those changes.
 

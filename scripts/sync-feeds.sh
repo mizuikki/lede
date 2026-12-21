@@ -12,8 +12,7 @@ Existing user changes are preserved and stop the operation. Selective maintenanc
 requires a subsequent successful full synchronization before building.
 
 By default, this script updates all feeds and installs them one at a time
-in feeds.conf.default order. easytier_official installs only its two intended
-packages to avoid the colliding easytier package from feeds/packages.
+in feeds.conf.default order.
 If one or more feed names are provided, only those feeds are synced.
 After feed update, this script refreshes feeds/packages/lang/perl from the
 official OpenWrt packages repository.
@@ -143,11 +142,6 @@ if [[ -d "$TOPDIR/feeds/packages" ]]; then
   ./scripts/stage-dockerd-build-patch.sh
 else
   echo "[3/4] Skipping dockerd patch (packages feed is unavailable)"
-fi
-
-if [[ -d "$TOPDIR/feeds/easytier_official" ]]; then
-  echo "Staging the EasyTier official maintenance patch"
-  python3 scripts/stage-easytier-patch.py
 fi
 
 if [[ "$do_install" -eq 1 ]]; then

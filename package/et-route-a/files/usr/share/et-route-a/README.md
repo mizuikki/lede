@@ -1,25 +1,31 @@
 # Route A templates
 
 The package installs reference files under `/usr/share/et-route-a/`. They do
-not replace `/etc/config/network`, `/etc/config/firewall`, or the EasyTier
-configuration installed by LuCI. The proxy service is not enabled by package
-installation.
+not replace `/etc/config/network`, `/etc/config/firewall`, or the per-network
+EasyTier TOML managed by the EasyTier web manager. The proxy service is not
+enabled by package installation.
 
 ## EasyTier 2.7.0
 
-Review the existing `/etc/config/easytier` first. If using the manual section,
-make `ra_core` the only or first section of type `easytier`; the upstream init
-script reads `easytier.@easytier[0]`. Merge `network.uci.example`,
-`firewall.uci.example`, and `easytier.uci.example` into their matching UCI
-files. All section names use the `ra_` prefix. Do not add the omitted
-`ra_transport_input` section for the current no-public-WAN topology.
+Create and operate the household network from LuCI → VPN → EasyTier. The
+manager stores its display name, enable state, and RPC port in
+`/etc/config/easytier_manager`; it stores each Core TOML separately under
+`/etc/easytier-manager/`. Do not add a legacy `config easytier` section: the
+single-instance upstream LuCI service has been removed from the target image.
 
-Copy `easytier.toml.example` to `/etc/easytier/config.toml`, then fill the
-network name, device-only network secret, and domestic relay address on the
-router. Keep `socket_mark = 255`, `proxy_forward_by_system = true`, and
-`enable_exit_node = false`. Check this exact file with the installed 2.7.0
-binary before starting the EasyTier LuCI service. The TOML ACL is an initial
-stateful policy; fw4 remains the host firewall boundary.
+`network.uci.example` and `firewall.uci.example` remain references for
+manually creating a non-managed interface and firewall zone. Core owns the
+TUN device named `easytier0`; the interface example names that device. Review
+the current default route, firewall zone, and stop behavior before enabling
+the network. Do not add `ra_transport_input` for the current no-public-WAN
+topology.
+
+`easytier.toml.example` is a reference only. Review it before pasting its
+contents into the manager's source editor. Replace all placeholders on the
+router, keep `socket_mark = 255`, `proxy_forward_by_system = true`, and
+`enable_exit_node = false` when those options fit the chosen route policy, and
+validate the resulting draft in LuCI. The TOML ACL is an initial stateful
+policy; fw4 remains the host firewall boundary.
 
 ## Isolated Sing-box HTTP proxy
 

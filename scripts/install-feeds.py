@@ -16,10 +16,6 @@ feed_lock = importlib.util.module_from_spec(spec)
 assert spec.loader is not None
 spec.loader.exec_module(feed_lock)
 
-EASYTIER_FEED = "easytier_official"
-EASYTIER_PACKAGES = ("luci-app-easytier", "easytier-noweb")
-
-
 def install_feeds(root: Path, selected: list[str] | None = None) -> list[list[str]]:
     configured = feed_lock.parse_feeds(root / "feeds.conf.default")
     configured_names = [feed["name"] for feed in configured]
@@ -32,10 +28,7 @@ def install_feeds(root: Path, selected: list[str] | None = None) -> list[list[st
     for name in configured_names:
         if name not in selected_names:
             continue
-        if name == EASYTIER_FEED:
-            command = ["./scripts/feeds", "install", "-p", EASYTIER_FEED, *EASYTIER_PACKAGES]
-        else:
-            command = ["./scripts/feeds", "install", "-a", "-p", name]
+        command = ["./scripts/feeds", "install", "-a", "-p", name]
         subprocess.run(command, cwd=root, check=True)
         commands.append(command)
     return commands

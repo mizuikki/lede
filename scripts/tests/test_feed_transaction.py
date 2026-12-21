@@ -72,19 +72,9 @@ class TransactionTests(unittest.TestCase):
         txn.check_existing(self.root)
         self.assertEqual((self.package / 'lang/perl/Makefile').read_text(), 'managed perl\n')
 
-    def test_pinned_feed_without_configured_branch_can_be_prepared(self):
+    def test_pinned_feed_without_configured_branch_can_be_prepared_without_easytier_overlay(self):
         lock = copy.deepcopy(self.lock)
         lock['feeds'][0]['branch'] = None
-        lock['feeds'].append({'name': api.EASYTIER_FEED,
-                              'url': 'https://example.invalid/easytier.git',
-                              'branch': 'main', 'configured_branch': 'main',
-                              'revision': 'd' * 40, 'order': 2})
-        patch_path = ROOT / api.EASYTIER_PATCH
-        lock['overlays']['easytier_official_patch'] = {
-            'feed': api.EASYTIER_FEED,
-            'path': api.EASYTIER_PATCH,
-            'sha256': hashlib.sha256(patch_path.read_bytes()).hexdigest(),
-        }
         stage = self.root / '.cache/prepared'
         with mock.patch.object(txn, 'copy_source'), mock.patch.object(txn, 'command') as command, \
                 mock.patch.object(inputs, 'collect_requirements', return_value={}), \
@@ -92,8 +82,8 @@ class TransactionTests(unittest.TestCase):
             txn.prepare(self.root, stage, lock)
         command.assert_any_call(stage, 'git', '-C', str(stage / 'feeds/packages'),
                                 'update-ref', 'refs/remotes/origin/locked', lock['feeds'][0]['revision'])
-        command.assert_any_call(stage, 'python3', 'scripts/stage-easytier-patch.py')
         command.assert_any_call(stage, 'python3', 'scripts/install-feeds.py')
+        self.assertFalse(any('easytier' in str(call).lower() for call in command.call_args_list))
 
     def test_user_edits_in_each_managed_overlay_are_preserved_and_rejected(self):
         for relative in ['lang/perl/Makefile', 'utils/dockerd/patches/999-openwrt-skip-host-nested-binaries.patch']:

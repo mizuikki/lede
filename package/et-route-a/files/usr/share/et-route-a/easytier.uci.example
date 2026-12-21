@@ -1,12 +1,8 @@
-# Review the official /etc/config/easytier first, then add this named section.
-# It must be the only or first section of type 'easytier' because the upstream
-# init script reads easytier.@easytier[0].
-# Core creates its TUN device; configure any netifd interface, firewall zone,
-# forwarding, and WAN access separately in OpenWrt after reviewing your policy.
-config easytier 'ra_core'
+# Reference metadata only. Create and manage this network in LuCI → VPN → EasyTier.
+# Do not enable this sample by editing UCI before an active TOML exists.
+config network 'home_a'
+	option display_name 'Home network A'
 	option enabled '1'
-	option etcmd 'config'
-	option rpc_portal '127.0.0.1:15888'
-	option rpc_portal_whitelist '127.0.0.1/32'
-	option web_enabled '0'
-	option log 'error'
+	option rpc_port '15888'
+	option draft_revision '1'
+	option active_revision '1'

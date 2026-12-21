@@ -1,0 +1,840 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8"
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:62
+msgid "A diagnostic query failed."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:83
+msgid "A network with this ID already exists."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:450
+msgid "ACL chain form"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:207
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:223
+msgid "ACL statistics"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:207
+msgid "Active revision"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:448
+msgid "Advanced TOML (contains secrets; cleared when leaving this page)"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:318
+msgid "Allow (1)"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:80
+msgid "An EasyTier listener port is already used by another network."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:88
+msgid ""
+"An interrupted configuration transaction could not be recovered. Its "
+"recovery record was kept; restart the manager service."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:82
+msgid "Another EasyTier management operation is in progress."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:444
+msgid "Apply Peer and ACL form edits to TOML"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:436
+msgid "Apply draft"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:117
+msgid "Automatic recovery is incomplete."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:322
+msgid "Chain"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:207
+msgid "Code"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:409
+msgid "Common settings"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:576
+msgid "Configuration applied."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:560
+msgid "Configuration is valid."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:208
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:223
+msgid "Connectors"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:381
+msgid "Copy status"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:208
+msgid "Core version"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:99
+msgid "Could not clean up the manager-owned TUN."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:61
+msgid "Could not create the network draft."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:59
+msgid ""
+"Could not delete the configuration files. Network recovery was attempted."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:84
+msgid "Could not delete the network metadata."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:98
+msgid "Could not persist the recovery record."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:63
+msgid "Could not save the display name."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:66
+msgid "Could not save the draft revision."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:67
+msgid "Could not save the draft."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:85
+msgid "Could not save the network metadata."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:95
+msgid "Could not save the network state."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:78
+msgid "Could not update the last known good configuration."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:58
+msgid "Could not write the active configuration."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:420
+msgid "Create network"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:113
+msgid "Current draft revision"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:324
+msgid "Default action"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:440
+msgid "Delete network"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:595
+msgid ""
+"Delete this network active config, draft, recovery copy and metadata? "
+"Separate backups may still contain its secret."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:319
+msgid "Deny (2)"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:208
+msgid "Details"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:209
+msgid "Diagnostic errors"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:438
+msgid "Disable network"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:585
+msgid "Disable this network?"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:608
+msgid "Discard unsaved browser edits and load the legacy config?"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:493
+msgid "Discard unsaved browser edits?"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:410
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:423
+msgid "Display name"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:511
+msgid "Display name saved."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:209
+msgid "Draft revision"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:546
+msgid "Draft saved."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:104
+msgid "EasyTier Core rejected the configuration."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:429
+msgid "EasyTier listener port"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:378
+#: package/luci-app-easytier-manager/root/usr/share/luci/menu.d/luci-app-easytier-manager.json:3
+msgid "EasyTier multi-network manager"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:637
+msgid ""
+"Edit either the source or structured fields, then reload before mixing both "
+"modes."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:437
+msgid "Enable network"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:453
+msgid "Enable this network after applying"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:580
+msgid "Enable this network?"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:210
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:244
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:272
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:323
+msgid "Enabled"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:460
+msgid ""
+"Entering privacy mode clears unsaved source from this browser. Continue?"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:120
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:210
+msgid "Error"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:433
+msgid "Explicitly load source"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:536
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:550
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:564
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:636
+msgid "Explicitly load the source first."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:382
+msgid "Global STUN probe"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:188
+msgid "Hidden"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:445
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:633
+msgid ""
+"If no legacy file exists, paste TOML extracted from your backup into the "
+"source editor."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:443
+msgid "Import legacy Core TOML"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:619
+msgid "Import the old config as a disabled draft? Core will not start."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:214
+msgid "Interface counters"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:392
+msgid "Keep current secret"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:415
+msgid "Listener URI (one per line)"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:422
+msgid "Local ID"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:213
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:428
+msgid "Local RPC port"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:211
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:224
+msgid "Local node"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:412
+msgid "Local node name"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:245
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:272
+msgid "Locally ready"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:211
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:223
+msgid "Mapped listeners"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:216
+msgid "Maximum port"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:216
+msgid "Minimum port"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:253
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:271
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:383
+msgid "Network"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:446
+msgid ""
+"Network boundary: configure an unmanaged interface, a dedicated firewall "
+"zone and a fallback route in native LuCI first. This manager does not change "
+"network, firewall or Passwall."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:596
+msgid "Network deleted."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:586
+msgid "Network disabled."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:581
+msgid "Network enabled."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:411
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:424
+msgid "Network name"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:416
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:425
+msgid "Network secret"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:677
+msgid "Network secret changed:"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:417
+msgid "New secret"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:238
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:677
+msgid "No"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:243
+msgid "No EasyTier networks have been created."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:57
+msgid "No configuration has been applied. Save and apply a draft first."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:312
+msgid "No editable ACL chains"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:246
+msgid "No unapplied draft"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:245
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:272
+msgid "Not ready"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:430
+msgid "Peer URI (one per line; optional)"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:211
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:224
+msgid "Peer center"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:449
+msgid "Peer form"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:212
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:224
+msgid "Peers"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:379
+msgid "Privacy mode"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:463
+msgid "Privacy mode: network names and addresses are hidden from status."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:212
+msgid "Process ID"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:213
+msgid "Process start time"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:212
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:224
+msgid "Proxy sessions"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:216
+msgid "Public IP"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:212
+msgid "Query"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:210
+msgid "RPC listener owned by Core"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:442
+msgid "Read fixed legacy config path"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:212
+msgid "Readiness"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:274
+msgid "Received"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:380
+msgid "Refresh status"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:394
+msgid "Remove secret"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:393
+msgid "Replace secret"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:439
+msgid "Restore last known good config"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:590
+msgid "Restore the last known good config? The current draft is preserved."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:214
+msgid "Result"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:213
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:225
+msgid "Routes"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:213
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:245
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:253
+msgid "Running"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:441
+msgid "Sample diagnostics"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:407
+msgid "Save disabled draft"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:385
+msgid "Save display name"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:434
+msgid "Save draft"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:274
+msgid "Sent"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:354
+msgid "Source is loaded in this browser. It contains credentials."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:211
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:230
+msgid "Status"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:476
+msgid "Status copied."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:277
+msgid "Status refreshed."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:244
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:245
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:253
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:272
+msgid "Stopped"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:215
+msgid "TCP NAT type"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:413
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:426
+msgid "TUN IPv4 / prefix"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:210
+msgid "TUN IPv4 address"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:215
+msgid "TUN address ready"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:209
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:414
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:427
+msgid "TUN device"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:130
+msgid "The Core process changed during the readiness check."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:136
+msgid "The Core process does not own its RPC listener."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:127
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:128
+msgid "The Core process identity could not be confirmed."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:126
+msgid "The Core process or its owned RPC listener is not ready."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:131
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:132
+msgid "The Core process start time is unavailable."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:133
+msgid "The Core process state changed during the check."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:669
+msgid "The Peer result differs from the form. The source was not changed."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:91
+msgid "The RPC port is already used by another network."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:76
+msgid "The TOML document is not valid."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:101
+msgid "The TUN IPv4 address is already used by another network."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:138
+msgid "The TUN IPv4 address is not ready."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:100
+msgid "The TUN device name is already used by another network."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:125
+msgid "The active configuration is unavailable."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:56
+msgid "The applied configuration could not be read or validated."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:97
+msgid ""
+"The configuration changed, but its recovery record could not be removed."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:60
+msgid "The configuration file is unavailable or exceeds the size limit."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:103
+msgid "The configuration validator could not complete the request."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:71
+msgid "The configuration violates manager policy."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:68
+msgid "The display name is invalid."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:64
+msgid "The draft changed during validation. Reload it and validate again."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:102
+msgid "The draft configuration could not be validated."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:75
+msgid "The draft is invalid or exceeds the 64 KiB limit."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:65
+msgid "The draft revision is stale or the configuration is unavailable."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:96
+msgid "The global STUN probe timed out or the current network is unreachable."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:90
+msgid "The last known good configuration could not be validated."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:77
+msgid "The last known good configuration does not exist."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:591
+msgid "The last known good configuration was restored."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:79
+msgid "The legacy configuration file is unavailable or exceeds the size limit."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:616
+msgid ""
+"The legacy configuration is loaded in this browser. Save it as a draft and "
+"review the network boundaries."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:628
+msgid ""
+"The legacy configuration was imported as a disabled draft. Review the "
+"network boundaries and validate it before applying."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:74
+msgid "The local RPC port must be between 1024 and 65535."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:81
+msgid ""
+"The management lock could not be released. Check the network diagnostics "
+"before retrying."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:87
+msgid "The management operation failed."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:70
+msgid "The network ID is invalid."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:72
+msgid "The network ID or display name is invalid."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:93
+msgid "The network could not be started."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:94
+msgid "The network could not be stopped."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:92
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:137
+msgid "The network did not become ready."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:86
+msgid "The network does not exist."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:129
+msgid "The network is disabled."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:134
+msgid "The network is ready."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:69
+msgid "The network or enabled state is invalid."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:135
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:140
+msgid "The network readiness could not be confirmed."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:531
+msgid "The network was saved as a disabled draft. Core was not started."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:109
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:183
+msgid "The operation failed. No further information is available."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:89
+msgid "The previous configuration could not be restored."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:115
+msgid "The previous state was restored."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:648
+msgid "The replacement network secret is empty."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:672
+msgid "The replacement secret did not round-trip."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:146
+msgid "The request could not be completed."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:73
+msgid "The requested operation is invalid."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:673
+msgid "The secret key was not removed."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:328
+msgid "The source could not be parsed as TOML. Check its syntax and values."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:671
+msgid "The structured edit unexpectedly changed the network secret."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:421
+msgid ""
+"The template denies ACL traffic by default. Add only intended allow rules, "
+"then set LAN, WAN and cross-network policy separately."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:214
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:225
+msgid "Traffic metrics"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:214
+msgid "UDP NAT type"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:246
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:273
+msgid "Unapplied draft"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:239
+msgid "Unavailable"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:227
+msgid "Unknown query"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:215
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:225
+msgid "VPN portal"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:435
+msgid "Validate on router"
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:238
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:677
+msgid "Yes"
+msgstr ""
