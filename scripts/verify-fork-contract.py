@@ -117,6 +117,10 @@ class Contract:
                 for link in (self.root / "package/feeds").glob(f"*/{package}"):
                     if link.exists() or link.is_symlink():
                         stale.append(f"duplicate feed package link remains: {link.relative_to(self.root)}")
+            for package in spec.get("forbidden_feed_package_links", []):
+                for link in (self.root / "package/feeds").glob(f"*/{package}"):
+                    if link.exists() or link.is_symlink():
+                        stale.append(f"forbidden legacy EasyTier feed link remains: {link.relative_to(self.root)}")
             self.record("installed_easytier_local_packages", not stale,
                         "; ".join(stale) or "local package sources are selected without duplicate feed links")
 

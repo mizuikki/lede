@@ -64,6 +64,9 @@ msgstr "配置已应用。"
 msgid "Configuration is valid."
 msgstr "配置有效。"
 
+msgid "Could not copy status automatically."
+msgstr "无法自动复制状态。"
+
 msgid "Connectors"
 msgstr "连接器"
 
@@ -114,6 +117,9 @@ msgstr "新建网络"
 
 msgid "Current draft revision"
 msgstr "当前草稿修订号"
+
+msgid "Create or select a disabled draft before importing legacy TOML."
+msgstr "导入旧版 TOML 前，请先创建或选择一个已停用的草稿。"
 
 msgid "Default action"
 msgstr "默认动作"
@@ -262,8 +268,8 @@ msgstr "网络名称"
 msgid "Network secret"
 msgstr "网络密钥"
 
-msgid "Network secret changed:"
-msgstr "网络密钥是否改变："
+msgid "Network secret changed: %s; source size: %d bytes"
+msgstr "网络密钥是否改变：%s；源码大小：%d 字节"
 
 msgid "New secret"
 msgstr "新密钥"
@@ -343,8 +349,8 @@ msgstr "替换密钥"
 msgid "Restore last known good config"
 msgstr "恢复上一可用配置"
 
-msgid "Restore the last known good config? The current draft is preserved."
-msgstr "恢复上一可用配置？当前草稿会保留。"
+msgid "Restore the last known good config? The current draft is preserved, and the active config becomes the next recovery copy."
+msgstr "恢复上一可用配置？当前草稿会保留，当前已应用配置将成为下一份恢复副本。"
 
 msgid "Result"
 msgstr "结果"
@@ -588,3 +594,9 @@ msgstr "在路由器上校验"
 
 msgid "Yes"
 msgstr "是"
+
+msgid "Preserve current value (%s)"
+msgstr "保留当前值（%s）"
+
+msgid "The operation could not be finalized, and the previous state may need recovery."
+msgstr "操作无法完成，可能需要恢复之前的状态。"

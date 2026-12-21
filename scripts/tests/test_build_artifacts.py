@@ -63,7 +63,7 @@ class BuildArtifactTests(unittest.TestCase):
         self.assertTrue(result["success"], result["errors"])
 
     def test_firmware_manifest_with_disabled_application_or_language_package_fails(self):
-        for name in ("luci-app-ssr-plus", "luci-i18n-ssr-plus-ja"):
+        for name in ("luci-app-ssr-plus", "luci-i18n-ssr-plus-ja", "luci-i18n-easytier-en"):
             with self.subTest(package=name):
                 build = self.make_build_tree(extra_manifest=(name,))
                 result = CHECKER.validate_build_root(build, CHECKER.load_policy(ROOT / ".github/fork-contract.yml"))
@@ -72,7 +72,7 @@ class BuildArtifactTests(unittest.TestCase):
                                     for error in result["errors"]))
 
     def test_package_ipk_set_with_disabled_application_or_language_package_fails(self):
-        for name in ("luci-app-ssr-plus", "luci-i18n-ssr-plus-ja"):
+        for name in ("luci-app-ssr-plus", "luci-i18n-ssr-plus-ja", "luci-i18n-easytier-en"):
             with self.subTest(package=name):
                 build = self.make_build_tree(extra_ipks=(name,))
                 result = CHECKER.validate_build_root(build, CHECKER.load_policy(ROOT / ".github/fork-contract.yml"))

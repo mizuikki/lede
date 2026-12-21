@@ -23,6 +23,23 @@ function file_exists(path) {
 	catch (e) { return false; }
 }
 
+function sync_filesystem() {
+	let process = fs.popen('/bin/sync', 'r');
+	if (!process) return false;
+	process.read('all');
+	return process.close() == 0;
+}
+
+function remove_transaction(directory) {
+	let transaction = directory + '/transaction.json';
+	if (file_exists(transaction) && fs.unlink(transaction) !== true) return false;
+	if (!sync_filesystem()) return false;
+	for (let item in fs.glob(directory + '/*'))
+		if (fs.unlink(item) !== true) return false;
+	if (fs.rmdir(directory) !== true) return false;
+	return sync_filesystem();
+}
+
 function replace_from_backup(path, backup, existed) {
 	if (existed) {
 		let content = fs.readfile(backup, 65537);
@@ -41,8 +58,7 @@ function replace_from_backup(path, backup, existed) {
 	else if (file_exists(path) && !fs.unlink(path)) {
 		return false;
 	}
-	let sync = fs.popen('/bin/sync', 'r');
-	if (sync) sync.read('all');
+	sync_filesystem();
 	return true;
 }
 
@@ -54,8 +70,7 @@ function disable_instance(id) {
 	if (!uci.get(cfg, id)) return true;
 	uci.set(cfg, id, 'enabled', '0');
 	if (!uci.commit(cfg)) return false;
-	let sync = fs.popen('/bin/sync', 'r');
-	if (sync) sync.read('all');
+	sync_filesystem();
 	return true;
 }
 
@@ -64,8 +79,7 @@ for (let entry in fs.glob(pendingRoot + '/*')) {
 	if (!valid_id(id))
 		continue;
 	if (!file_exists(entry + '/transaction.json')) {
-		for (let item in fs.glob(entry + '/*')) fs.unlink(item);
-		fs.rmdir(entry);
+		if (!remove_transaction(entry)) fatal = true;
 		continue;
 	}
 
@@ -75,6 +89,11 @@ for (let entry in fs.glob(pendingRoot + '/*')) {
 	if (!record || record.id != id) {
 		if (!disable_instance(id)) fatal = true;
 		printf('EasyTier manager found an invalid recovery record for %s\n', id);
+		continue;
+	}
+	uci.load(cfg);
+	if (trim(fs.readfile(entry + '/committed', 16) || '') == '1') {
+		if (!remove_transaction(entry)) fatal = true;
 		continue;
 	}
 
@@ -88,7 +107,8 @@ for (let entry in fs.glob(pendingRoot + '/*')) {
 		}
 		let marker = entry + '/had_' + name;
 		let existed = file_exists(marker);
-		let target = root + '/' + name + '/' + id + '.toml';
+		let directory = name == 'draft' ? 'drafts' : name;
+		let target = root + '/' + directory + '/' + id + '.toml';
 		let backup = entry + '/' + name + '.toml';
 		if (!replace_from_backup(target, backup, existed))
 			ok = false;
@@ -113,10 +133,7 @@ for (let entry in fs.glob(pendingRoot + '/*')) {
 	}
 
 	if (ok) {
-		for (let item in fs.glob(entry + '/*')) fs.unlink(item);
-		fs.rmdir(entry);
-		let sync = fs.popen('/bin/sync', 'r');
-		if (sync) sync.read('all');
+		if (!remove_transaction(entry)) fatal = true;
 	}
 	else {
 		uci.load(cfg);

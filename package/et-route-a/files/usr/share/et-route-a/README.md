@@ -7,15 +7,16 @@ enabled by package installation.
 
 ## EasyTier 2.7.0
 
-Create and operate the household network from LuCI → VPN → EasyTier. The
+Create and operate the household network from LuCI → VPN → EasyTier multi-network manager. The
 manager stores its display name, enable state, and RPC port in
 `/etc/config/easytier_manager`; it stores each Core TOML separately under
 `/etc/easytier-manager/`. Do not add a legacy `config easytier` section: the
 single-instance upstream LuCI service has been removed from the target image.
 
 `network.uci.example` and `firewall.uci.example` remain references for
-manually creating a non-managed interface and firewall zone. Core owns the
-TUN device named `easytier0`; the interface example names that device. Review
+manually creating a non-managed interface and firewall zone. The manager
+creates and owns the per-network persistent TUN named by `flags.dev_name`; the
+interface example's device name must match that network's TOML. Review
 the current default route, firewall zone, and stop behavior before enabling
 the network. Do not add `ra_transport_input` for the current no-public-WAN
 topology.

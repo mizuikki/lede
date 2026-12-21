@@ -55,6 +55,12 @@ class EasyTierManagerI18nTests(unittest.TestCase):
         self.assertEqual(missing, [])
         self.assertIn('"Language: zh_Hans\\n"', PO.read_text(encoding="utf-8"))
 
+        view = VIEW.read_text(encoding="utf-8")
+        literals = set()
+        for match in re.finditer(r"_\(\s*('(?:\\.|[^'\\])*')\s*\)", view):
+            literals.add(ast.literal_eval(match.group(1)))
+        self.assertEqual(sorted(literals - template_ids), [])
+
     def test_frontend_covers_every_backend_error_code(self):
         ucode = UCODE.read_text(encoding="utf-8")
         tomlcheck = TOMLCHECK.read_text(encoding="utf-8")

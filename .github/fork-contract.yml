@@ -16,6 +16,11 @@ fork_features:
       easytier-noweb: package/easytier-noweb/Makefile
       easytier-manager: package/easytier-manager/Makefile
       luci-app-easytier-manager: package/luci-app-easytier-manager/Makefile
+    forbidden_feed_package_links:
+      - easytier
+      - easytier-next
+      - luci-app-easytier
+      - luci-app-easytier-next
   x86_profile:
     path: profiles/x86_64-passwall-docker.diffconfig
     compare_every_diffconfig_value: true
@@ -139,6 +144,7 @@ fork_features:
     forbidden_package_prefixes:
       - luci-i18n-ssr-plus-
       - luci-i18n-zerotier-
+      - luci-i18n-easytier-
       - luci-i18n-easytier-next-
   network_defaults:
     lan_config_files:

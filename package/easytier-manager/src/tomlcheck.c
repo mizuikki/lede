@@ -27,17 +27,66 @@ static int is_string(toml_datum_t value, size_t minimum, size_t maximum)
 		(size_t)value.u.str.len >= minimum && (size_t)value.u.str.len <= maximum && value.u.s != NULL;
 }
 
+static int valid_port_text(const char *start, const char *end)
+{
+	unsigned int value = 0;
+	const char *cursor;
+	if (start >= end || end - start > 5)
+		return 0;
+	for (cursor = start; cursor < end; cursor++) {
+		if (*cursor < '0' || *cursor > '9')
+			return 0;
+		value = value * 10 + (unsigned int)(*cursor - '0');
+	}
+	return value >= 1 && value <= 65535;
+}
+
 static int valid_uri(toml_datum_t value, size_t maximum)
 {
+	const char *separator, *end, *authority_end, *authority, *colon, *bracket;
 	int i;
 	if (!is_string(value, 1, maximum))
 		return 0;
+	if (strspn(value.u.s, "0123456789") == (size_t)value.u.str.len)
+		return valid_port_text(value.u.s, value.u.s + value.u.str.len);
+	if (value.u.str.len > 3 && strncmp(value.u.s, "wg:", 3) == 0 &&
+		strspn(value.u.s + 3, "0123456789") == (size_t)value.u.str.len - 3)
+		return valid_port_text(value.u.s + 3, value.u.s + value.u.str.len);
 	for (i = 0; i < value.u.str.len; i++) {
 		unsigned char c = (unsigned char)value.u.s[i];
 		if (c <= 0x20 || c == 0x7f)
 			return 0;
 	}
-	return strstr(value.u.s, "://") != NULL;
+	separator = strstr(value.u.s, "://");
+	if (!separator || separator == value.u.s || separator[3] == '\0')
+		return 0;
+	for (end = value.u.s; end < separator; end++)
+		if (!(isalnum((unsigned char)*end) || *end == '+' || *end == '-' || *end == '.'))
+			return 0;
+	authority = separator + 3;
+	authority_end = strpbrk(authority, "/?#");
+	if (!authority_end)
+		authority_end = value.u.s + value.u.str.len;
+	if (authority >= authority_end)
+		return 0;
+	colon = NULL;
+	for (end = authority; end < authority_end; end++)
+		if (*end == ':') colon = end;
+	bracket = NULL;
+	for (end = authority; end < authority_end; end++)
+		if (*end == ']') bracket = end;
+	if (*authority == '[') {
+		if (!bracket)
+			return 0;
+		if (bracket == authority_end - 1)
+			return 1;
+		if (bracket + 1 < authority_end && bracket[1] == ':')
+			return valid_port_text(bracket + 2, authority_end);
+		return 0;
+	}
+	if (colon && (!bracket || colon > bracket))
+		return valid_port_text(colon + 1, authority_end);
+	return 1;
 }
 
 static int valid_ipv4(const char *value, size_t length)
@@ -58,6 +107,9 @@ static int valid_ipv4(const char *value, size_t length)
 		*slash++ = '\0';
 		if (*slash == '\0')
 			return 0;
+		for (end = slash; *end; end++)
+			if (*end < '0' || *end > '9')
+				return 0;
 		errno = 0;
 		prefix = strtoul(slash, &end, 10);
 		if (errno != 0 || *end != '\0' || prefix < 1 || prefix > 32)
@@ -126,8 +178,8 @@ static int valid_acl(toml_datum_t root)
 			toml_datum_t protocol = toml_get(rule, "protocol");
 			if (rule.type != TOML_TABLE || enabled_rule.type != TOML_BOOLEAN ||
 				action.type != TOML_INT64 || action.u.int64 < 1 || action.u.int64 > 2 ||
-				priority.type != TOML_INT64 || priority.u.int64 < 0 ||
-				protocol.type != TOML_INT64 || protocol.u.int64 < 0)
+				priority.type != TOML_INT64 || priority.u.int64 < 0 || priority.u.int64 > 65535 ||
+				protocol.type != TOML_INT64 || protocol.u.int64 < 0 || protocol.u.int64 > 5)
 				return 0;
 		}
 	}
@@ -167,45 +219,66 @@ static int valid_listeners(toml_datum_t root)
 	return 1;
 }
 
-static size_t collect_listener_ports(const char *path, unsigned int *ports, size_t capacity)
+static int parse_listener_port(const char *start, const char *end, unsigned int *port)
 {
-	toml_result_t result = toml_parse_file_ex(path);
-	toml_datum_t listeners;
+	if (!valid_port_text(start, end)) return 0;
+	*port = (unsigned int)strtoul(start, NULL, 10);
+	return 1;
+}
+
+static size_t collect_listener_ports(toml_datum_t root, unsigned int *ports, size_t capacity)
+{
+	toml_datum_t listeners = toml_get(root, "listeners");
 	size_t count = 0;
 	int i;
 
-	if (!result.ok)
-		return 0;
-	listeners = toml_get(result.toptab, "listeners");
 	if (listeners.type == TOML_ARRAY) {
 		for (i = 0; i < listeners.u.arr.size && count < capacity; i++) {
 			toml_datum_t value = listeners.u.arr.elem[i];
-			const char *colon;
-			char *end;
-			unsigned long port;
+			const char *port_start = NULL, *port_end = NULL, *separator, *authority_end, *colon;
+			unsigned int port;
 			size_t j;
 			int duplicate = 0;
 
 			if (!is_string(value, 1, 2048))
 				continue;
-			colon = strrchr(value.u.s, ':');
-			if (!colon || !colon[1])
-				continue;
-			errno = 0;
-			port = strtoul(colon + 1, &end, 10);
-			if (errno || *end || port < 1 || port > 65535)
+			if (strspn(value.u.s, "0123456789") == (size_t)value.u.str.len) {
+				port_start = value.u.s;
+				port_end = value.u.s + value.u.str.len;
+			}
+			else if (strncmp(value.u.s, "wg:", 3) == 0) {
+				port_start = value.u.s + 3;
+				port_end = value.u.s + value.u.str.len;
+			}
+			else {
+				separator = strstr(value.u.s, "://");
+				if (!separator)
+					continue;
+				const char *authority_start = separator + 3;
+				authority_end = strpbrk(authority_start, "/?#");
+				if (!authority_end)
+					authority_end = value.u.s + value.u.str.len;
+				colon = NULL;
+				for (const char *cursor = authority_start; cursor < authority_end; cursor++)
+					if (*cursor == ':') colon = cursor;
+				if (!colon || colon + 1 >= authority_end)
+					continue;
+				port_start = colon + 1;
+				port_end = authority_end;
+			}
+			if (!port_start || !parse_listener_port(port_start, port_end, &port))
 				continue;
 			for (j = 0; j < count; j++)
 				if (ports[j] == port) duplicate = 1;
-			if (!duplicate) ports[count++] = (unsigned int)port;
+			if (!duplicate) ports[count++] = port;
 		}
 	}
-	toml_free(result);
 	return count;
 }
 
 static int validate_config(const char *path, char *device, size_t device_size,
-		char *ipv4, size_t ipv4_size)
+		char *ipv4, size_t ipv4_size, unsigned int *listener_ports,
+		size_t listener_capacity, size_t *listener_count)
 {
 	toml_result_t result;
 	toml_datum_t root, ip, identity, name, secret, flags, dev, dhcp;
@@ -238,6 +311,7 @@ static int validate_config(const char *path, char *device, size_t device_size,
 	ipv4[ip.u.str.len] = '\0';
 	memcpy(device, dev.u.s, dev.u.str.len);
 	device[dev.u.str.len] = '\0';
+	*listener_count = collect_listener_ports(root, listener_ports, listener_capacity);
 	ok = 1;
 done:
 	toml_free(result);
@@ -253,7 +327,7 @@ static int run_core_check(const char *path)
 
 	child = fork();
 	if (child < 0)
-		return 0;
+		return 2;
 	if (child == 0) {
 		int nullfd = open("/dev/null", O_WRONLY);
 		(void)setpgid(0, 0);
@@ -269,15 +343,22 @@ static int run_core_check(const char *path)
 	for (attempt = 0; attempt < 100; attempt++) {
 		pid_t result = waitpid(child, &status, WNOHANG);
 		if (result == child)
-			return WIFEXITED(status) && WEXITSTATUS(status) == 0;
-		if (result < 0)
-			return 0;
+			return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 :
+				WIFEXITED(status) && WEXITSTATUS(status) == 127 ? 2 : 1;
+		if (result < 0 && errno == EINTR)
+			continue;
+		if (result < 0) {
+			(void)kill(-child, SIGKILL);
+			(void)kill(child, SIGKILL);
+			(void)waitpid(child, &status, 0);
+			return 2;
+		}
 		(void)nanosleep(&delay, NULL);
 	}
 	(void)kill(-child, SIGKILL);
 	(void)kill(child, SIGKILL);
 	(void)waitpid(child, &status, 0);
-	return 0;
+	return 2;
 }
 
 static int valid_id(const char *id)
@@ -300,7 +381,7 @@ int main(int argc, char **argv)
 	unsigned int listener_ports[64];
 	size_t listener_port_count = 0, i;
 	struct stat st;
-	int result, check_core, device_only;
+	int result, check_core, check_last_good, device_only, core_result;
 	const char *directory;
 
 	if (argc != 3 || !valid_id(argv[2])) {
@@ -308,8 +389,11 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	device_only = strcmp(argv[1], "--device-active") == 0;
-	check_core = strcmp(argv[1], "--check") == 0;
-	if (check_core)
+	check_last_good = strcmp(argv[1], "--check-last-good") == 0;
+	check_core = strcmp(argv[1], "--check") == 0 || check_last_good;
+	if (check_last_good)
+		directory = "last_good";
+	else if (strcmp(argv[1], "--check") == 0)
 		directory = "drafts";
 	else if (device_only || strcmp(argv[1], "--inspect-active") == 0)
 		directory = "active";
@@ -328,7 +412,8 @@ int main(int argc, char **argv)
 		puts("{\"ok\":false,\"code\":\"config_unavailable\",\"error\":\"The configuration file is unavailable or exceeds the size limit.\",\"details\":{}}");
 		return 2;
 	}
-	result = validate_config(path, device, sizeof(device), ipv4, sizeof(ipv4));
+	result = validate_config(path, device, sizeof(device), ipv4, sizeof(ipv4),
+		listener_ports, sizeof(listener_ports) / sizeof(listener_ports[0]), &listener_port_count);
 	if (result != 0) {
 		if (result == 2)
 			puts("{\"ok\":false,\"code\":\"invalid_toml\",\"error\":\"The TOML document is not valid.\",\"details\":{\"category\":\"syntax\"}}");
@@ -340,12 +425,15 @@ int main(int argc, char **argv)
 		puts(device);
 		return 0;
 	}
-	if (check_core && !run_core_check(path)) {
+	core_result = check_core ? run_core_check(path) : 0;
+	if (core_result == 2) {
+		puts("{\"ok\":false,\"code\":\"validator_unavailable\",\"error\":\"The configuration validator could not complete the request.\",\"details\":{}}");
+		return 5;
+	}
+	if (core_result == 1) {
 		puts("{\"ok\":false,\"code\":\"core_config_rejected\",\"error\":\"EasyTier Core rejected the configuration.\",\"details\":{}}");
 		return 4;
 	}
-	listener_port_count = collect_listener_ports(path, listener_ports,
-		sizeof(listener_ports) / sizeof(listener_ports[0]));
 	printf("{\"ok\":true,\"dev_name\":\"%s\",\"ipv4\":\"%s\",\"listener_ports\":[", device, ipv4);
 	for (i = 0; i < listener_port_count; i++)
 		printf("%s%u", i ? "," : "", listener_ports[i]);

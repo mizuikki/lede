@@ -110,5 +110,25 @@ stop_one() {
 	ubus call service delete "{\"name\":\"$manager_service\",\"instance\":\"$id\"}"
 }
 
+deactivate_network() {
+	local id="$1" device marker
+	valid_id "$id" || return 0
+	device="$("$tomlcheck" --device-active "$id" 2>/dev/null)" || return 0
+	case "$device" in ''|*[!a-zA-Z0-9_.-]*|.*) return 0 ;; esac
+	[ "${#device}" -le 15 ] || return 0
+	marker="/etc/easytier-manager/devices/$device"
+	[ -f "$marker" ] && [ ! -L "$marker" ] || return 0
+	[ "$(cat "$marker" 2>/dev/null)" = "$id" ] || return 0
+	[ "$(cat "/sys/class/net/$device/type" 2>/dev/null)" = 65534 ] || return 0
+	[ "$(cat "/sys/class/net/$device/ifalias" 2>/dev/null)" = "easytier-manager:$id" ] || return 0
+	"$ip" addr flush dev "$device" >/dev/null 2>&1 || return 1
+	"$ip" link set dev "$device" down >/dev/null 2>&1
+}
+
+service_stopped() {
+	config_load easytier_manager
+	config_foreach deactivate_network network
+}
+
 extra_command "start_one" "Start or update one managed EasyTier network"
 extra_command "stop_one" "Stop one managed EasyTier network"

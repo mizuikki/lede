@@ -10,10 +10,12 @@ assert.equal(original.future_experimental_quota, 9007199254740993n);
 
 const updated = structuredClone(original);
 updated.peer[1].uri = 'tcp://203.0.113.55:11010';
+updated.acl.acl_v1.chains[0].default_action = 1;
 updated.acl.acl_v1.chains[1].default_action = 2;
 const changed = patch(source, updated);
 const parsed = parse(changed, { integersAsBigInt: 'asNeeded' });
 assert.equal(parsed.peer[1].uri, 'tcp://203.0.113.55:11010');
+assert.equal(parsed.acl.acl_v1.chains[0].default_action, 1);
 assert.equal(parsed.acl.acl_v1.chains[1].default_action, 2);
 assert.equal(parsed.network_identity.network_secret, original.network_identity.network_secret);
 assert.equal(parsed.future_experimental_quota, 9007199254740993n);
@@ -37,7 +39,7 @@ assert.equal(parse(crlfChanged).network_identity.network_secret, undefined);
 console.log(JSON.stringify({
   exact_noop: true,
   large_integer: String(parsed.future_experimental_quota),
-  targeted_changes: 2,
+  targeted_changes: 3,
   secret_preserved: parsed.network_identity.network_secret === original.network_identity.network_secret,
   CRLF_without_final_newline: true,
   explicit_secret_removal: true

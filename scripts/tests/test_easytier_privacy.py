@@ -1,8 +1,6 @@
 """Privacy and authenticated source-access regressions for the new LuCI manager."""
 
 from pathlib import Path
-import shutil
-import subprocess
 import unittest
 
 
@@ -13,16 +11,6 @@ ACL = ROOT / "package/easytier-manager/files/usr/share/rpcd/acl.d/luci-app-easyt
 
 
 class EasyTierPrivacyTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_semantic_display_transform(self):
-        result = subprocess.run(
-            ["node", str(ROOT / "scripts/tests/easytier_privacy_cases.js"), str(APP)],
-            capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for case in range(1, 16):
-            self.assertIn(f"PASS P{case}\n", result.stdout)
-
     def test_source_read_is_write_acl_only_and_not_part_of_status(self):
         backend = BACKEND.read_text()
         acl = ACL.read_text()
@@ -40,7 +28,7 @@ class EasyTierPrivacyTests(unittest.TestCase):
         self.assertIn("acl stats", diagnosis)
         self.assertIn("public_vpn_portal", backend)
         self.assertNotIn("node.config", diagnosis)
-        self.assertIn("timeout 5 /usr/bin/easytier-cli -o json stun", backend)
+        self.assertIn("127.0.0.1:' + identity.rpc_port", backend)
         self.assertIn("stun: call('stun')", APP.read_text())
         self.assertNotIn("console.log", APP.read_text())
         self.assertNotIn("localStorage", APP.read_text())

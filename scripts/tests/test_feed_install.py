@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -32,6 +33,8 @@ class OrderedFeedInstallTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="lede-feed-install-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+        (self.root / ".github").mkdir()
+        shutil.copy2(ROOT / ".github/fork-contract.yml", self.root / ".github/fork-contract.yml")
         (self.root / "feeds.conf.default").write_text(
             "\n".join((
                 "src-git passwall_packages https://example.invalid/passwall-packages.git;main",
@@ -40,7 +43,7 @@ class OrderedFeedInstallTests(unittest.TestCase):
             )) + "\n"
         )
 
-    def test_full_install_visits_feed_order_without_easyier_feed_exception(self):
+    def test_full_install_visits_feed_order(self):
         with mock.patch.object(installer.subprocess, "run") as run:
             commands = installer.install_feeds(self.root)
         self.assertEqual(commands, [call.args[0] for call in run.call_args_list])
@@ -50,6 +53,25 @@ class OrderedFeedInstallTests(unittest.TestCase):
             ["./scripts/feeds", "install", "-a", "-p", "packages"],
         ])
         self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+
+    def test_install_removes_only_generated_legacy_easytier_links(self):
+        old_target = self.root / "feeds/packages/net/easytier"
+        old_target.mkdir(parents=True)
+        old_link = self.root / "package/feeds/packages/easytier"
+        old_link.parent.mkdir(parents=True)
+        old_link.symlink_to(old_target)
+        manager_target = self.root / "feeds/luci/applications/luci-i18n-easytier-manager-zh-cn"
+        manager_target.mkdir(parents=True)
+        manager_link = self.root / "package/feeds/luci/luci-i18n-easytier-manager-zh-cn"
+        manager_link.parent.mkdir(parents=True)
+        manager_link.symlink_to(manager_target)
+
+        with mock.patch.object(installer.subprocess, "run"):
+            installer.install_feeds(self.root)
+
+        self.assertFalse(old_link.is_symlink())
+        self.assertTrue(old_target.is_dir())
+        self.assertTrue(manager_link.is_symlink())
 
     def test_selective_install_uses_config_order_not_argument_order(self):
         with mock.patch.object(installer.subprocess, "run") as run:
@@ -119,6 +141,15 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         checker.check_easytier_packages()
         self.assertEqual(checker.checks["installed_easytier_local_packages"]["result"], "failure")
 
+        stale.unlink()
+        legacy = root / "package/feeds/easytier_official/easytier"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.symlink_to(root / "package/easytier-noweb")
+        checker = contract_module.Contract(root, None, "build")
+        checker.check_easytier_packages()
+        self.assertIn("forbidden legacy EasyTier feed link remains",
+                      checker.checks["installed_easytier_local_packages"]["detail"])
+
     @unittest.skipUnless(shutil.which("gcc"), "gcc unavailable")
     def test_policy_checker_accepts_template_and_rejects_typed_acl_errors(self):
         temporary = tempfile.TemporaryDirectory(prefix="lede-easytier-policy-")
@@ -164,6 +195,57 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         rejected_prefix = subprocess.run([str(helper), "--check", "net_a"], capture_output=True, text=True)
         self.assertNotEqual(rejected_prefix.returncode, 0)
 
+        listener_cases = {
+            "trailing-slash": ("ws://0.0.0.0:11021/", [11020, 11021]),
+            "path": ("wss://0.0.0.0:11022/path", [11020, 11022]),
+            "query": ("udp://0.0.0.0:11023?k=v", [11020, 11023]),
+            "bare-port": ("11024", [11020, 11024]),
+            "wireguard-port": ("wg:11025", [11020, 11025]),
+            "websocket-trailing-slash": ("ws://0.0.0.0:11026/", [11020, 11026]),
+            "secure-websocket-path": ("wss://0.0.0.0:11027/path", [11020, 11027]),
+            "tcp-trailing-slash": ("tcp://0.0.0.0:11028/", [11020, 11028]),
+            "udp-query": ("udp://0.0.0.0:11029/?reuse=1", [11020, 11029]),
+        }
+        for label, (listener, expected_ports) in listener_cases.items():
+            with self.subTest(listener=label):
+                source = template.replace(
+                    'listeners = ["tcp://0.0.0.0:11020", "udp://0.0.0.0:11020"]',
+                    f'listeners = ["tcp://0.0.0.0:11020", "{listener}"]',
+                )
+                (config_root / "drafts/net_a.toml").write_text(source)
+                result = subprocess.run([str(helper), "--inspect-draft", "net_a"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout)["listener_ports"], expected_ports)
+
+        for invalid in ("10.250.0.1/+24", "10.250.0.1/ 24"):
+            with self.subTest(ipv4=invalid):
+                source = template.replace("10.250.0.1/24", invalid)
+                (config_root / "drafts/net_a.toml").write_text(source)
+                result = subprocess.run([str(helper), "--inspect-draft", "net_a"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+
+        for fragment in ("tcp://0.0.0.0:+11020", "tcp://0.0.0.0:99999", "://",
+                         "tcp://0.0.0.0:", "udp://[::1"):
+            with self.subTest(listener=fragment):
+                source = template.replace("tcp://0.0.0.0:11020", fragment, 1)
+                (config_root / "drafts/net_a.toml").write_text(source)
+                result = subprocess.run([str(helper), "--inspect-draft", "net_a"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+
+        for priority, protocol, expected_rc in ((0, 0, 0), (65535, 5, 0), (65536, 5, 3), (100, 6, 3)):
+            with self.subTest(priority=priority, protocol=protocol):
+                source = template + (
+                    "\n[[acl.acl_v1.chains.rules]]\nname = \"range-test\"\nenabled = true\n"
+                    f"action = 1\npriority = {priority}\nprotocol = {protocol}\n"
+                )
+                (config_root / "drafts/net_a.toml").write_text(source)
+                result = subprocess.run([str(helper), "--inspect-draft", "net_a"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected_rc, result.stdout + result.stderr)
+
     def test_manager_rpc_and_service_keep_source_out_of_status(self):
         backend = (ROOT / "package/easytier-manager/files/usr/share/rpcd/ucode/luci.easytier-manager").read_text()
         init = (ROOT / "package/easytier-manager/files/etc/init.d/easytier-manager").read_text()
@@ -180,8 +262,8 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         self.assertIn("expected_revision: 0", backend)
         self.assertIn("enable: false", backend)
         self.assertIn("candidate.listener_ports", backend)
-        self.assertIn("let previous_good = active != null ? active : target_enabled ? source : null", backend)
-        recovery = (ROOT / "package/easytier-manager/files/usr/libexec/easytier-manager-recover").read_text()
+        self.assertIn("let previous_good = active != null ? active : source", backend)
+        recovery = (ROOT / "package/easytier-manager/files/usr/share/easytier-manager/recover.uc").read_text()
         self.assertIn("let files = record.files", recovery)
         self.assertNotIn("for (let name in [ 'active', 'last_good', 'draft' ])", recovery)
         defaults = (ROOT / "package/easytier-manager/files/etc/uci-defaults/80-easytier-manager").read_text()
@@ -192,6 +274,32 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         self.assertIn("--rpc-portal-whitelist 127.0.0.1/32", init)
         self.assertNotIn("/etc/init.d/network", init)
         self.assertNotIn("/etc/init.d/firewall", init)
+        stun = backend[backend.index("\tstun: {"):backend.index("\timport_legacy: {")]
+        self.assertIn("args: {}", stun)
+        self.assertIn("easytier-cli -o json stun", stun)
+        self.assertNotIn("identity.rpc_port", stun)
+
+    def test_transaction_cleanup_disables_replay_before_removing_backups(self):
+        backend = (ROOT / "package/easytier-manager/files/usr/share/rpcd/ucode/luci.easytier-manager").read_text()
+        cleanup = backend[backend.index("function remove_pending"):backend.index("function mark_transaction_committed")]
+        self.assertLess(cleanup.index("remove_file(transaction)"), cleanup.index("for (let path in fs.glob(directory + '/*'))"))
+        self.assertIn("!sync_filesystem()", cleanup)
+
+        recovery = (ROOT / "package/easytier-manager/files/usr/share/easytier-manager/recover.uc").read_text()
+        cleanup = recovery[recovery.index("function remove_transaction"):recovery.index("function replace_from_backup")]
+        self.assertLess(cleanup.index("fs.unlink(transaction)"), cleanup.index("for (let item in fs.glob(directory + '/*'))"))
+        self.assertIn("!sync_filesystem()", cleanup)
+
+        recovery_call = backend[backend.index("function recover_abandoned_operations"):backend.index("function clear_stale_lock")]
+        self.assertIn("!exists(entry + '/transaction.json')", recovery_call)
+        self.assertIn("/committed", recovery_call)
+        self.assertIn("!length(fs.glob(pending_dir + '/*'))", recovery_call)
+
+    def test_lock_created_without_heartbeat_uses_directory_age_for_takeover(self):
+        backend = (ROOT / "package/easytier-manager/files/usr/share/rpcd/ucode/luci.easytier-manager").read_text()
+        lock = backend[backend.index("function begin_locked"):backend.index("function port_available")]
+        self.assertIn("heartbeat ? heartbeat.mtime : metadata ? metadata.mtime : null", lock)
+        self.assertIn("lock_age < 300", lock)
 
 
 if __name__ == "__main__":

@@ -52,12 +52,16 @@ def package_names_from_manifest(text: str) -> set[str]:
 
 
 def forbidden_package(name: str, policy: dict) -> bool:
+    if name.startswith("luci-i18n-easytier-manager-"):
+        return name in policy["forbidden_package_names"]
     return (name in policy["forbidden_package_names"]
             or any(name.startswith(prefix) for prefix in policy["forbidden_package_prefixes"]))
 
 
 def forbidden_ipk(path: str, policy: dict) -> bool:
     filename = Path(path).name
+    if filename.startswith("luci-i18n-easytier-manager-"):
+        return any(filename.startswith(name + "_") for name in policy["forbidden_package_names"])
     return (any(filename.startswith(name + "_") for name in policy["forbidden_package_names"])
             or any(filename.startswith(prefix) for prefix in policy["forbidden_package_prefixes"]))
 

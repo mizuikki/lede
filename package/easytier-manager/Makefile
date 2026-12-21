@@ -33,10 +33,9 @@ define Build/Compile
 endef
 
 define Package/easytier-manager/install
-$(INSTALL_DIR) $(1)/usr/bin $(1)/usr/libexec $(1)/usr/share/easytier-manager $(1)/usr/share/rpcd/ucode $(1)/usr/share/rpcd/acl.d $(1)/etc/init.d $(1)/etc/config $(1)/etc/uci-defaults $(1)/lib/upgrade/keep.d
+$(INSTALL_DIR) $(1)/usr/bin $(1)/usr/share/easytier-manager $(1)/usr/share/rpcd/ucode $(1)/usr/share/rpcd/acl.d $(1)/etc/init.d $(1)/etc/config $(1)/etc/uci-defaults $(1)/lib/upgrade/keep.d
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/easytier-manager-tomlcheck $(1)/usr/bin/easytier-manager-tomlcheck
-	$(INSTALL_BIN) ./files/usr/libexec/easytier-manager-recover $(1)/usr/libexec/easytier-manager-recover
-	$(INSTALL_DATA) ./files/usr/libexec/easytier-manager-recover $(1)/usr/share/easytier-manager/recover.uc
+	$(INSTALL_DATA) ./files/usr/share/easytier-manager/recover.uc $(1)/usr/share/easytier-manager/recover.uc
 	$(INSTALL_BIN) ./files/etc/init.d/easytier-manager $(1)/etc/init.d/easytier-manager
 	$(INSTALL_DATA) ./files/usr/share/rpcd/ucode/luci.easytier-manager $(1)/usr/share/rpcd/ucode/luci.easytier-manager
 	$(INSTALL_DATA) ./files/usr/share/easytier-manager/template.toml $(1)/usr/share/easytier-manager/template.toml

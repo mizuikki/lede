@@ -11,7 +11,7 @@ return view.extend({
 		const TOML = await import('/luci-static/resources/easytier-manager/toml-patch.js');
 		const rpc = {
 			list: call('list'),
-			stun: call('stun'),
+		stun: call('stun'),
 			get: call('get_source', [ 'id' ]),
 			create: call('create', [ 'id', 'label', 'rpc_port', 'source' ]),
 			save: call('save_draft', [ 'id', 'source', 'expected_revision' ]),
@@ -36,6 +36,10 @@ return view.extend({
 		let sourceDirty = false;
 		let formsDirty = false;
 		let currentDiagnosis = null;
+		let viewEpoch = 0;
+		let sourceRequestSeq = 0;
+		let refreshRequestSeq = 0;
+		let writeBusy = false;
 		let autoPort = true;
 		let autoListenPort = true;
 		const status = E('div', { id: 'etm-status', class: 'alert-message', role: 'status' });
@@ -58,6 +62,7 @@ return view.extend({
 			active_config_write_failed: _('Could not write the active configuration.'),
 			config_delete_failed: _('Could not delete the configuration files. Network recovery was attempted.'),
 			config_unavailable: _('The configuration file is unavailable or exceeds the size limit.'),
+			transaction_commit_failed: _('The operation could not be finalized, and the previous state may need recovery.'),
 			create_failed: _('Could not create the network draft.'),
 			diagnostic_query_failed: _('A diagnostic query failed.'),
 			display_name_save_failed: _('Could not save the display name.'),
@@ -245,12 +250,20 @@ return view.extend({
 				`${row.running ? _('Running') : _('Stopped')} · ${row.local_ready ? _('Locally ready') : _('Not ready')} · ` +
 				`${row.has_draft ? _('Unapplied draft') : _('No unapplied draft')}`;
 		}
-		async function refresh(keep) {
-			const result = await rpc.list();
+		async function refresh(keep, quiet) {
+			const requestId = ++refreshRequestSeq;
+			const epoch = viewEpoch;
+			let result;
+			try { result = await rpc.list(); }
+			catch (error) {
+				if (requestId === refreshRequestSeq && epoch === viewEpoch) throw error;
+				return false;
+			}
+			if (requestId !== refreshRequestSeq || epoch !== viewEpoch) return false;
 			networks = result.instances || [];
 			picker.replaceChildren();
 			for (const row of networks)
-				picker.append(E('option', { value: row.id }, privacy ? `${_('Network')} · ${row.enabled ? _('Running') : _('Stopped')}` : summary(row)));
+				picker.append(E('option', { value: row.id }, privacy ? `${_('Network')} · ${row.running ? _('Running') : _('Stopped')}` : summary(row)));
 			if (autoPort) {
 				const occupied = new Set(networks.map(row => Number(row.rpc_port)));
 				let suggestion = 15901;
@@ -271,10 +284,14 @@ return view.extend({
 				E('strong', {}, privacy ? _('Network') : `${row.label} (${row.id})`),
 				E('span', {}, ` · ${row.enabled ? _('Enabled') : _('Stopped')} · ${row.local_ready ? _('Locally ready') : _('Not ready')}`),
 				E('span', {}, row.has_draft ? ` · ${_('Unapplied draft')}` : ''),
-				E('span', {}, row.traffic ? ` · ${_('Received')} ${row.traffic.rx_bytes || '0'} B / ${_('Sent')} ${row.traffic.tx_bytes || '0'} B` : ''),
-				E('span', {}, row.core_version ? ` · ${row.core_version}` : '')
+				E('span', {}, !privacy && row.traffic ? ` · ${_('Received')} ${row.traffic.rx_bytes || '0'} B / ${_('Sent')} ${row.traffic.tx_bytes || '0'} B` : ''),
+				E('span', {}, !privacy && row.core_version ? ` · ${row.core_version}` : '')
 			])));
-			say(_('Status refreshed.'));
+			if (!quiet) say(_('Status refreshed.'));
+		}
+		async function refreshAfterOperation(id, failed) {
+			try { await refresh(id, failed); }
+			catch (error) { if (!failed) reportError(error); }
 		}
 		function populateSettings() {
 			try {
@@ -315,9 +332,14 @@ return view.extend({
 				chains.forEach((chain, index) => {
 					const enabled = E('input', { type: 'checkbox', checked: chain.enabled === true });
 					const action = E('select', {}, [
-						E('option', { value: '1', selected: Number(chain.default_action) === 1 }, _('Allow (1)')),
-						E('option', { value: '2', selected: Number(chain.default_action) === 2 }, _('Deny (2)'))
+						E('option', { value: '1' }, _('Allow (1)')),
+						E('option', { value: '2' }, _('Deny (2)'))
 					]);
+					if (Number(chain.default_action) !== 1 && Number(chain.default_action) !== 2)
+						action.append(E('option', { value: '' + chain.default_action },
+							_('Preserve current value (%s)').replace('%s', '' + chain.default_action)));
+					action.value = '' + chain.default_action;
+					action.dataset.originalValue = '' + chain.default_action;
 					aclControls.append(E('div', { class: 'cbi-value', 'data-chain': '' + index }, [
 						E('strong', {}, `${_('Chain')}: ${chain.name || index}`),
 						E('label', {}, [_('Enabled'), enabled]),
@@ -333,7 +355,16 @@ return view.extend({
 			catch (e) { return null; }
 		}
 		async function loadSource(id) {
-			const result = await rpc.get(id);
+			const requestId = ++sourceRequestSeq;
+			const epoch = viewEpoch;
+			let result;
+			try { result = await rpc.get(id); }
+			catch (error) {
+				if (requestId === sourceRequestSeq && epoch === viewEpoch && !privacy && activeId() === id) throw error;
+				return false;
+			}
+			if (requestId !== sourceRequestSeq || epoch !== viewEpoch || privacy || activeId() !== id)
+				return false;
 			if (!result.ok) assertResult(result);
 			originalSource = result.source;
 			source.value = result.source;
@@ -352,11 +383,14 @@ return view.extend({
 			populateSettings();
 			populateStructured();
 			say(_('Source is loaded in this browser. It contains credentials.'));
+			return true;
 		}
 		function displayedSource() {
 			return source.value === editorBaseline ? originalSource : source.value;
 		}
 		function finishEditing() {
+			sourceRequestSeq++;
+			currentDiagnosis = null;
 			loaded = false;
 			dirty = false;
 			sourceDirty = false;
@@ -364,9 +398,18 @@ return view.extend({
 			originalSource = null;
 			editorBaseline = null;
 			peerBaseline = '';
+			sourceRevision = 0;
 			source.value = '';
 			source.hidden = true;
 			peerEditor.value = '';
+			labelInput.value = '';
+			nameInput.value = '';
+			hostnameInput.value = '';
+			addressInput.value = '';
+			deviceInput.value = '';
+			listenersInput.value = '';
+			secretMode.value = 'keep';
+			aclControls.replaceChildren();
 			settingsPanel.hidden = true;
 			secretInput.value = '';
 			settingsBaseline = {};
@@ -459,7 +502,11 @@ return view.extend({
 		privacyButton.onclick = async () => {
 			if (!privacy && dirty && !confirm(_('Entering privacy mode clears unsaved source from this browser. Continue?'))) return;
 			privacy = !privacy;
-			if (privacy) { finishEditing(); createSecret.value = ''; }
+			viewEpoch++;
+			if (privacy) {
+				finishEditing();
+				clearCreateForm();
+			}
 			privacyNote.textContent = privacy ? _('Privacy mode: network names and addresses are hidden from status.') : '';
 			await refresh(activeId());
 		};
@@ -471,7 +518,8 @@ return view.extend({
 				else {
 					const fallback = E('textarea', { readonly: true });
 					fallback.value = text; document.body.append(fallback); fallback.select();
-					document.execCommand('copy'); fallback.remove();
+					const copied = document.execCommand('copy'); fallback.remove();
+					if (!copied) throw { uiMessage: _('Could not copy status automatically.') };
 				}
 				say(_('Status copied.'));
 			} catch (error) { reportError(error); }
@@ -495,6 +543,7 @@ return view.extend({
 				return;
 			}
 			lastPickerId = picker.value;
+			viewEpoch++;
 			finishEditing();
 		};
 		source.oninput = () => { sourceDirty = true; dirty = true; };
@@ -508,8 +557,10 @@ return view.extend({
 		secretInput.oninput = markFormChanged;
 		aclControls.onchange = markFormChanged;
 		saveLabelButton.onclick = async () => {
-		try { const result = await rpc.label(activeId(), labelInput.value.trim()); assertResult(result); await refresh(activeId()); say(_('Display name saved.')); }
-			catch (error) { reportError(error); }
+			const id = activeId();
+			const epoch = viewEpoch;
+			try { const result = await rpc.label(id, labelInput.value.trim()); assertResult(result); await refresh(id); say(_('Display name saved.')); }
+			catch (error) { if (epoch === viewEpoch && activeId() === id) reportError(error); }
 		};
 		createButton.onclick = async () => {
 			const id = createId.value.trim();
@@ -524,10 +575,15 @@ return view.extend({
 				peer: createPeer.value });
 			try {
 				createSecret.value = '';
+				const epoch = viewEpoch;
 				const result = await rpc.create(id, createLabel.value.trim(), port, draft);
 				assertResult(result);
+				if (epoch !== viewEpoch) {
+					await refresh(activeId());
+					return;
+				}
 				await refresh(id);
-				await loadSource(id);
+				if (!privacy) await loadSource(id);
 				say(_('The network was saved as a disabled draft. Core was not started.'));
 			} catch (error) { reportError(error); }
 		};
@@ -578,38 +634,54 @@ return view.extend({
 		};
 		enableButton.onclick = async () => {
 			if (!confirm(_('Enable this network?'))) return;
-			try { const result = await rpc.enable(activeId(), true); say(result?.ok ? _('Network enabled.') : result, !result?.ok); await refresh(activeId()); }
-			catch (error) { reportError(error); }
+			const id = activeId();
+			const epoch = viewEpoch;
+			try { const result = await rpc.enable(id, true); say(result?.ok ? _('Network enabled.') : result, !result?.ok); await refreshAfterOperation(id, !result?.ok); }
+			catch (error) { if (epoch === viewEpoch && activeId() === id) reportError(error); }
 		};
 		disableButton.onclick = async () => {
 			if (!confirm(_('Disable this network?'))) return;
-			try { const result = await rpc.enable(activeId(), false); say(result?.ok ? _('Network disabled.') : result, !result?.ok); await refresh(activeId()); }
-			catch (error) { reportError(error); }
+			const id = activeId();
+			const epoch = viewEpoch;
+			try { const result = await rpc.enable(id, false); say(result?.ok ? _('Network disabled.') : result, !result?.ok); await refreshAfterOperation(id, !result?.ok); }
+			catch (error) { if (epoch === viewEpoch && activeId() === id) reportError(error); }
 		};
 		restoreButton.onclick = async () => {
-			if (!confirm(_('Restore the last known good config? The current draft is preserved.'))) return;
-			try { const result = await rpc.restore(activeId()); say(result?.ok ? _('The last known good configuration was restored.') : result, !result?.ok); await refresh(activeId()); }
-			catch (error) { reportError(error); }
+			if (!confirm(_('Restore the last known good config? The current draft is preserved, and the active config becomes the next recovery copy.'))) return;
+			const id = activeId();
+			const epoch = viewEpoch;
+			try { const result = await rpc.restore(id); say(result?.ok ? _('The last known good configuration was restored.') : result, !result?.ok); await refreshAfterOperation(id, !result?.ok); }
+			catch (error) { if (epoch === viewEpoch && activeId() === id) reportError(error); }
 		};
 		deleteButton.onclick = async () => {
 			if (!confirm(_('Delete this network active config, draft, recovery copy and metadata? Separate backups may still contain its secret.'))) return;
-			try { const result = await rpc.remove(activeId()); if (!result?.ok) return say(result, true); finishEditing(); await refresh(); say(_('Network deleted.')); }
+			try { const result = await rpc.remove(activeId()); if (!result?.ok) return say(result, true); viewEpoch++; finishEditing(); await refresh(); say(_('Network deleted.')); }
 			catch (error) { reportError(error); }
 		};
 		diagnoseButton.onclick = async () => {
+			const id = activeId();
+			const epoch = viewEpoch;
 			try {
-				currentDiagnosis = await rpc.diagnose(activeId());
+				const result = await rpc.diagnose(id);
+				if (epoch !== viewEpoch || activeId() !== id) return;
+				currentDiagnosis = result;
 				say(currentDiagnosis?.ok ? localizedDiagnosis(publicDiagnosis()) : currentDiagnosis, !currentDiagnosis?.ok);
 			}
-			catch (error) { reportError(error); }
+			catch (error) { if (epoch === viewEpoch && activeId() === id) reportError(error); }
 		};
 		importButton.onclick = async () => {
+			const epoch = viewEpoch;
+			const selectedId = activeId();
 			try {
 				if (dirty && !confirm(_('Discard unsaved browser edits and load the legacy config?'))) return;
 				const result = await rpc.importLegacy();
+				if (epoch !== viewEpoch || privacy || activeId() !== selectedId) return;
 				assertResult(result);
 				if (selected()) {
 					if (!loaded) await loadSource(activeId());
+					if (epoch !== viewEpoch || privacy || activeId() !== selectedId || !loaded) return;
+					viewEpoch++;
+					currentDiagnosis = null;
 					originalSource = result.source; source.value = result.source; source.hidden = false;
 					editorBaseline = source.value; dirty = true;
 					populateSettings(); populateStructured();
@@ -623,12 +695,17 @@ return view.extend({
 				createDevice.value = parsed.flags?.dev_name || createDevice.value;
 				const created = await rpc.create(createId.value.trim(), createLabel.value.trim(), Number(createPort.value), result.source);
 				assertResult(created);
+				if (epoch !== viewEpoch || privacy) {
+					await refresh(activeId());
+					return;
+				}
 				await refresh(created.id);
-				await loadSource(created.id);
+				if (epoch === viewEpoch && !privacy) await loadSource(created.id);
 				say(_('The legacy configuration was imported as a disabled draft. Review the network boundaries and validate it before applying.'));
-			} catch (error) { reportError(error); }
+			} catch (error) { if (epoch === viewEpoch && !privacy && activeId() === selectedId) reportError(error); }
 		};
 		importPasteButton.onclick = () => {
+			if (!activeId()) return say(_('Create or select a disabled draft before importing legacy TOML.'), true);
 			if (!loaded) return loadSource(activeId()).catch(error => reportError(error));
 			source.focus(); source.select(); say(_('If no legacy file exists, paste TOML extracted from your backup into the source editor.'));
 		};
@@ -652,7 +729,19 @@ return view.extend({
 			else if (secretMode.value === 'clear' && next.network_identity)
 				delete next.network_identity.network_secret;
 			const peerLines = peerEditor.value.split(/\n+/).map(value => value.trim()).filter(Boolean);
-			if (peerEditor.value !== peerBaseline) next.peer = peerLines.map(uri => ({ uri: uri }));
+			if (peerEditor.value !== peerBaseline) {
+				const original = Array.isArray(next.peer) ? next.peer : [];
+				const byUri = new Map();
+				for (const peer of original) {
+					const values = byUri.get(peer.uri) || [];
+					values.push(peer);
+					byUri.set(peer.uri, values);
+				}
+				next.peer = peerLines.map(uri => {
+					const retained = byUri.get(uri)?.shift();
+					return retained ? { ...retained, uri } : { uri };
+				});
+			}
 			const chains = next.acl?.acl_v1?.chains;
 			if (Array.isArray(chains)) {
 				aclControls.querySelectorAll('[data-chain]').forEach(row => {
@@ -660,7 +749,9 @@ return view.extend({
 					const chain = chains[index];
 					if (!chain) return;
 					chain.enabled = row.querySelector('input[type=checkbox]').checked;
-					chain.default_action = Number(row.querySelector('select').value);
+					const action = row.querySelector('select');
+					if (action.value !== action.dataset.originalValue)
+						chain.default_action = Number(action.value);
 				});
 			}
 			const patched = TOML.patch(before, next);
@@ -674,7 +765,9 @@ return view.extend({
 			originalSource = patched; source.value = patched; source.hidden = false; editorBaseline = source.value;
 			populateSettings(); populateStructured();
 			sourceDirty = false; formsDirty = false; dirty = true;
-			say(`${_('Network secret changed: ')}${secretChanged ? _('Yes') : _('No')} · ${patched.length} bytes`);
+			say(_('Network secret changed: %s; source size: %d bytes')
+				.replace('%s', secretChanged ? _('Yes') : _('No'))
+				.replace('%d', '' + patched.length));
 		}
 		syncFormButton.onclick = () => {
 			try { patchStructuredSource(); }
@@ -684,10 +777,38 @@ return view.extend({
 			if (dirty) { event.preventDefault(); event.returnValue = ''; }
 		});
 		window.addEventListener('pagehide', () => {
-			if (source) source.value = '';
-			if (secretInput) secretInput.value = '';
-			createSecret.value = '';
+			viewEpoch++;
+			finishEditing();
+			clearCreateForm();
 		});
+
+		function clearCreateForm() {
+			createId.value = '';
+			createLabel.value = '';
+			createName.value = '';
+			createSecret.value = '';
+			createAddress.value = '';
+			createDevice.value = '';
+			createPeer.value = '';
+		}
+
+		const writeButtons = [ saveLabelButton, createButton, saveButton, validateButton, applyButton,
+			enableButton, disableButton, restoreButton, deleteButton, importButton ];
+		for (const button of writeButtons) {
+			const handler = button.onclick;
+			button.onclick = async event => {
+				if (writeBusy) return;
+				writeBusy = true;
+				const controls = [...writeButtons, picker];
+				const disabled = controls.map(control => control.disabled);
+				controls.forEach(control => { control.disabled = true; });
+				try { await handler.call(button, event); }
+				finally {
+					writeBusy = false;
+					controls.forEach((control, index) => { control.disabled = disabled[index]; });
+				}
+			};
+		}
 
 		const page = E('div', { class: 'cbi-map' }, [
 			E('div', { class: 'cbi-section' }, [title, privacyButton, refreshButton, copyButton, stunButton, privacyNote, rows]),

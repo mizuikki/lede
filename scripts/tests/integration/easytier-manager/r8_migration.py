@@ -161,6 +161,23 @@ HTTPServer(('192.168.5.91', 8082), Handler).serve_forever()
         r8_server = common.start_peer_bg("admin", [
             "python3", "-m", "http.server", "8081", "--bind", "192.168.5.91", "--directory", str(R8_IMAGE.parent)
         ], WORK / "logs/r8-http.log")
+        r8_server_ready = False
+        for _ in range(50):
+            probe = common.run_in_peer("admin", [
+                "python3", "-c",
+                "import socket; s=socket.create_connection(('192.168.5.91', 8081), timeout=1); "
+                "s.sendall(b'HEAD / HTTP/1.0\\r\\nHost: test\\r\\n\\r\\n'); "
+                "assert s.recv(64).startswith(b'HTTP/1.0 200'); s.close()",
+            ], timeout=3)
+            if probe.returncode == 0:
+                r8_server_ready = True
+                break
+            if r8_server.poll() is not None:
+                break
+            time.sleep(0.1)
+        if not r8_server_ready:
+            raise RuntimeError("the isolated r8 image server did not start: " +
+                               (WORK / "logs/r8-http.log").read_text(errors="replace"))
         guest(router, "wget -q -O /tmp/easytier-r8.img.gz http://192.168.5.91:8081/" + R8_IMAGE.name, timeout=120)
         reboot_from_image(router, "/tmp/easytier-r8.img.gz", flags="-F")
         rolled_back = guest(router, "opkg list-installed | grep -E '^(easytier-noweb|luci-app-easytier|luci-app-easytier-manager) -' | sort")

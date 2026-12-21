@@ -76,6 +76,9 @@ msgstr ""
 msgid "Configuration is valid."
 msgstr ""
 
+msgid "Could not copy status automatically."
+msgstr ""
+
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:208
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:223
 msgid "Connectors"
@@ -144,6 +147,9 @@ msgstr ""
 
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:113
 msgid "Current draft revision"
+msgstr ""
+
+msgid "Create or select a disabled draft before importing legacy TOML."
 msgstr ""
 
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:324
@@ -371,7 +377,7 @@ msgid "Network secret"
 msgstr ""
 
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:677
-msgid "Network secret changed:"
+msgid "Network secret changed: %s; source size: %d bytes"
 msgstr ""
 
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:417
@@ -484,7 +490,7 @@ msgid "Restore last known good config"
 msgstr ""
 
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:590
-msgid "Restore the last known good config? The current draft is preserved."
+msgid "Restore the last known good config? The current draft is preserved, and the active config becomes the next recovery copy."
 msgstr ""
 
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:214
@@ -837,4 +843,10 @@ msgstr ""
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:238
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:677
 msgid "Yes"
+msgstr ""
+
+msgid "Preserve current value (%s)"
+msgstr ""
+
+msgid "The operation could not be finalized, and the previous state may need recovery."
 msgstr ""

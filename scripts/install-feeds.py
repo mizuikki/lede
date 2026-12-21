@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install enabled feeds in configuration order with the EasyTier collision guard."""
+"""Install enabled feeds in configuration order."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import importlib.util
 from pathlib import Path
 import subprocess
 import sys
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,7 +33,24 @@ def install_feeds(root: Path, selected: list[str] | None = None) -> list[list[st
         command = ["./scripts/feeds", "install", "-a", "-p", name]
         subprocess.run(command, cwd=root, check=True)
         commands.append(command)
+    remove_forbidden_easytier_links(root)
     return commands
+
+
+def remove_forbidden_easytier_links(root: Path) -> None:
+    policy = yaml.safe_load((root / ".github/fork-contract.yml").read_text())
+    packages = policy["fork_features"]["easytier_packages"].get("forbidden_feed_package_links", [])
+    feed_root = (root / "feeds").resolve()
+    for package in packages:
+        for link in (root / "package/feeds").glob(f"*/{package}"):
+            if not link.is_symlink():
+                continue
+            target = link.resolve(strict=False)
+            try:
+                target.relative_to(feed_root)
+            except ValueError:
+                continue
+            link.unlink()
 
 
 def main() -> int:
