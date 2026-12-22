@@ -62,6 +62,9 @@ return view.extend({
 			editorLoading: false,
 			focusTrigger: null,
 			focusFallback: null,
+			focusLocator: null,
+			pendingFocus: null,
+			errorNotice: null,
 			diag: null,
 			stunResult: null,
 			openMenuId: null
@@ -179,11 +182,37 @@ return view.extend({
 
 		const statusEl = E('div', { id: 'etm-status', class: 'etm-live-status', role: 'status', 'aria-live': 'polite' });
 
+		function removeErrorNotice() {
+			if (state.errorNotice && state.errorNotice.node && document.contains(state.errorNotice.node))
+				state.errorNotice.node.remove();
+			state.errorNotice = null;
+		}
+
+		function clearStaleErrorNotice() {
+			if (state.errorNotice) removeErrorNotice();
+			if (statusEl.classList.contains('alert-message-error')) {
+				statusEl.classList.remove('alert-message-error');
+				statusEl.textContent = '';
+			}
+		}
+
 		function notify(title, text, kind) {
 			statusEl.textContent = text;
 			statusEl.classList.toggle('alert-message-error', kind === 'error');
+			const errorKind = kind === 'error';
+			const key = (title || '') + '\n' + (text || '');
+			if (errorKind) {
+				if (state.errorNotice && state.errorNotice.key === key &&
+					state.errorNotice.node && document.contains(state.errorNotice.node))
+					return;
+				removeErrorNotice();
+			}
+			else {
+				removeErrorNotice();
+			}
 			try {
-				ui.addNotification(title, E('p', {}, text), kind || 'info');
+				const node = ui.addNotification(title, E('p', {}, text), kind || 'info');
+				if (errorKind && node) state.errorNotice = { key: key, node: node };
 			} catch (e) {}
 		}
 
@@ -432,24 +461,73 @@ return view.extend({
 			if (!copied) throw { _uiMessage: _('Could not copy to clipboard. Check browser clipboard permissions.') };
 		}
 
+		function cssEscape(value) {
+			if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape('' + value);
+			return ('' + value).replace(/["\\]/g, '\\$&');
+		}
+
+		function focusLocator(el) {
+			if (!el || !el.getAttribute) return null;
+			if (el.id) return '#' + cssEscape(el.id);
+			for (const name of ['data-edit', 'data-disable', 'data-enable', 'data-menu', 'data-diag']) {
+				const value = el.getAttribute(name);
+				if (value != null && value !== '') return '[' + name + '="' + cssEscape(value) + '"]';
+			}
+			return null;
+		}
+
 		function saveFocus(el, fallbackEl) {
 			state.focusTrigger = el || null;
 			state.focusFallback = fallbackEl || null;
+			state.focusLocator = focusLocator(el || null);
+		}
+
+		function pendingFocusTarget(p) {
+			if (p.trigger && p.trigger.isConnected && !p.trigger.disabled) return p.trigger;
+			if (p.locator) {
+				const node = rootEl.querySelector(p.locator) || document.querySelector(p.locator);
+				if (node && !node.disabled) return node;
+			}
+			if (typeof p.fallback === 'function') {
+				const node = p.fallback();
+				if (node && node.isConnected && !node.disabled) return node;
+			}
+			if (p.fallback && p.fallback.isConnected && !p.fallback.disabled) return p.fallback;
+			if (rootEl && rootEl.isConnected) {
+				const fallbackNode = rootEl.querySelector('#etm-refresh');
+				if (fallbackNode && !fallbackNode.disabled) return fallbackNode;
+			}
+			return null;
+		}
+
+		function applyPendingFocus(force) {
+			const p = state.pendingFocus;
+			if (!p) return false;
+			const active = document.activeElement;
+			if (!force && active && active !== document.body && active !== p.lastTarget) {
+				state.pendingFocus = null;
+				return false;
+			}
+			const target = pendingFocusTarget(p);
+			if (target) {
+				if (active !== target) target.focus();
+				p.lastTarget = target;
+				return true;
+			}
+			if (Date.now() - p.at > 1500) state.pendingFocus = null;
+			return false;
 		}
 
 		function restoreFocus() {
 			const trigger = state.focusTrigger;
 			const fallback = state.focusFallback;
+			const locator = state.focusLocator;
 			state.focusTrigger = null;
 			state.focusFallback = null;
-			requestAnimationFrame(() => {
-				if (trigger && document.contains(trigger)) { trigger.focus(); return; }
-				if (fallback && typeof fallback === 'function') {
-					const node = fallback();
-					if (node) { node.focus(); return; }
-				}
-				if (fallback && document.contains(fallback)) fallback.focus();
-			});
+			state.focusLocator = null;
+			state.pendingFocus = { trigger: trigger, fallback: fallback, locator: locator, at: Date.now(), lastTarget: null };
+			requestAnimationFrame(() => { applyPendingFocus(true); });
+			window.setTimeout(() => { if (state.pendingFocus) applyPendingFocus(false); }, 80);
 		}
 
 		function focusablesIn(container) {
@@ -522,7 +600,8 @@ return view.extend({
 		}
 
 		function openModal(title, children, sizeClass, triggerEl, opts) {
-			saveFocus(triggerEl || document.activeElement, null);
+			opts = opts || {};
+			saveFocus(triggerEl || document.activeElement, opts.fallbackFocus || null);
 			state.modalTrigger = triggerEl || document.activeElement;
 			state.modalCancel = (opts && opts.onCancel) || null;
 			state.modalKind = (opts && opts.kind) || null;
@@ -575,6 +654,7 @@ return view.extend({
 			document.querySelectorAll('.alert-message').forEach(node => {
 				if (!node.closest('#etm-root')) node.remove();
 			});
+			state.errorNotice = null;
 		}
 
 		const overviewEl = E('div', { class: 'etm-overview-wrap' });
@@ -622,19 +702,20 @@ return view.extend({
 			overviewEl.hidden = false;
 			editorEl.hidden = true;
 			const writeAllowed = !state.readonly;
+			const titleNodes = [ E('h2', { class: 'etm-page-title' }, _('EasyTier multi-network manager')) ];
+			if (state.coreVersion) titleNodes.push(E('span', { class: 'etm-version-pill' }, state.coreVersion));
+			const toolbarNodes = [];
+			if (writeAllowed) toolbarNodes.push(E('button', { class: 'btn cbi-button cbi-button-add important', id: 'etm-new-join', disabled: state.privacy || undefined, 'aria-disabled': state.privacy ? 'true' : undefined, click: ev => { if (state.privacy) return; openCreateModal('join', ev.currentTarget); } }, _('New / Join network')));
+			toolbarNodes.push(
+				E('button', { class: 'btn cbi-button', id: 'etm-refresh', click: () => refreshList(false) }, _('Refresh')),
+				E('button', { class: 'btn cbi-button', id: 'etm-stun-btn', click: ev => openStunModal(ev.currentTarget) }, _('Global STUN probe')),
+				E('button', { class: 'btn cbi-button', id: 'etm-copy-status', click: onCopyStatus }, _('Copy status')),
+				E('button', { class: 'btn cbi-button', id: 'etm-privacy-toggle', 'aria-pressed': state.privacy ? 'true' : 'false', click: ev => setPrivacy(!state.privacy, ev.currentTarget) },
+					state.privacy ? _('Privacy mode: On') : _('Privacy mode: Off'))
+			);
 			const header = E('div', { class: 'etm-page-header' }, [
-				E('div', { class: 'etm-title-group' }, [
-					E('h2', { class: 'etm-page-title' }, _('EasyTier multi-network manager')),
-					state.coreVersion ? E('span', { class: 'etm-version-pill' }, state.coreVersion) : null
-				]),
-				E('div', { class: 'etm-toolbar' }, [
-					writeAllowed ? E('button', { class: 'btn cbi-button cbi-button-add important', id: 'etm-new-join', disabled: state.privacy || undefined, 'aria-disabled': state.privacy ? 'true' : undefined, click: ev => { if (state.privacy) return; openCreateModal('join', ev.currentTarget); } }, _('New / Join network')) : null,
-					E('button', { class: 'btn cbi-button', id: 'etm-refresh', click: () => refreshList(false) }, _('Refresh')),
-					E('button', { class: 'btn cbi-button', id: 'etm-stun-btn', click: ev => openStunModal(ev.currentTarget) }, _('Global STUN probe')),
-					E('button', { class: 'btn cbi-button', id: 'etm-copy-status', click: onCopyStatus }, _('Copy status')),
-					E('button', { class: 'btn cbi-button', id: 'etm-privacy-toggle', 'aria-pressed': state.privacy ? 'true' : 'false', click: ev => setPrivacy(!state.privacy, ev.currentTarget) },
-						state.privacy ? _('Privacy mode: On') : _('Privacy mode: Off'))
-				])
+				E('div', { class: 'etm-title-group' }, titleNodes),
+				E('div', { class: 'etm-toolbar' }, toolbarNodes)
 			]);
 			overviewEl.appendChild(header);
 			if (state.readonly)
@@ -653,14 +734,15 @@ return view.extend({
 				overviewEl.appendChild(E('div', { class: 'etm-empty-card' }, E('p', {}, _('Loading network status...'))));
 			}
 			else if (!state.networks.length) {
-				overviewEl.appendChild(E('div', { class: 'etm-empty-card' }, [
+				const emptyChildren = [
 					E('strong', {}, _('No EasyTier networks configured')),
-					E('p', {}, _('Each network runs in its own isolated EasyTier Core process. New networks are saved with validated configuration in active and last_good, disabled by default, with default-deny ACL chains.')),
-					writeAllowed ? E('div', { class: 'etm-footer-actions' }, [
-						E('button', { class: 'btn cbi-button cbi-button-add important', disabled: state.privacy || undefined, 'aria-disabled': state.privacy ? 'true' : undefined, 'aria-label': state.privacy ? _('Join hidden network') : undefined, click: ev => { if (state.privacy) return; openCreateModal('join', ev.currentTarget); } }, _('Join existing network')),
-						E('button', { class: 'btn cbi-button', disabled: state.privacy || undefined, 'aria-disabled': state.privacy ? 'true' : undefined, 'aria-label': state.privacy ? _('Create new hidden network') : undefined, click: ev => { if (state.privacy) return; openCreateModal('create', ev.currentTarget); } }, _('Create new identity'))
-					]) : null
+					E('p', {}, _('Each network runs in its own isolated EasyTier Core process. New networks are saved with validated configuration in active and last_good, disabled by default, with default-deny ACL chains.'))
+				];
+				if (writeAllowed) emptyChildren.push(E('div', { class: 'etm-footer-actions' }, [
+					E('button', { class: 'btn cbi-button cbi-button-add important', id: 'etm-empty-join', disabled: state.privacy || undefined, 'aria-disabled': state.privacy ? 'true' : undefined, 'aria-label': state.privacy ? _('Join hidden network') : undefined, click: ev => { if (state.privacy) return; openCreateModal('join', ev.currentTarget); } }, _('Join existing network')),
+					E('button', { class: 'btn cbi-button', id: 'etm-empty-create', disabled: state.privacy || undefined, 'aria-disabled': state.privacy ? 'true' : undefined, 'aria-label': state.privacy ? _('Create new hidden network') : undefined, click: ev => { if (state.privacy) return; openCreateModal('create', ev.currentTarget); } }, _('Create new identity'))
 				]));
+				overviewEl.appendChild(E('div', { class: 'etm-empty-card' }, emptyChildren));
 			}
 			else {
 				const thead = E('thead', {}, E('tr', {}, [
@@ -704,7 +786,7 @@ return view.extend({
 						menuWrap.appendChild(moreBtn);
 						if (state.openMenuId === row.id && !state.privacy) {
 							const menu = E('div', { class: 'etm-dropdown-menu', role: 'menu' }, [
-								E('button', { class: 'btn cbi-button', role: 'menuitem', disabled: !row.has_last_good, click: ev => { state.openMenuId = null; confirmRestore(row, moreBtn); } }, _('Restore last good')),
+								E('button', { class: 'btn cbi-button', role: 'menuitem', disabled: !row.has_last_good || undefined, click: ev => { state.openMenuId = null; confirmRestore(row, moreBtn); } }, _('Restore last good')),
 								E('button', { class: 'btn cbi-button cbi-button-negative', role: 'menuitem', click: ev => { state.openMenuId = null; confirmDelete(row, moreBtn); } }, _('Delete'))
 							]);
 							menuWrap.appendChild(menu);
@@ -729,6 +811,7 @@ return view.extend({
 				E('p', { class: 'etm-muted' }, _('Enabling a network creates and maintains only that instance\'s manager-owned persistent TUN device. Configure unmanaged interfaces, firewall zones, and routing manually under native LuCI Network → Interfaces and Network → Firewall.'))
 			]);
 			overviewEl.appendChild(boundary);
+			if (state.pendingFocus && document.activeElement === document.body) applyPendingFocus(false);
 		}
 
 		function toggleMenu(id, triggerEl) {
@@ -783,6 +866,7 @@ return view.extend({
 			}
 			state.listLoaded = true;
 			state.listError = null;
+			clearStaleErrorNotice();
 			state.networks = (result && result.instances) || [];
 			const first = state.networks.find(n => n.core_version);
 			if (first) state.coreVersion = first.core_version;
@@ -797,9 +881,13 @@ return view.extend({
 		}
 		let pollRegistered = false;
 		function updatePolling() {
-			const shouldPoll = !state.editor && !state.modalOpen;
-			if (shouldPoll && !pollRegistered) { poll.add(pollTick, 10); pollRegistered = true; }
-			else if (!shouldPoll && pollRegistered) { poll.remove(pollTick); pollRegistered = false; }
+			// Keep a single poll registration for the view lifetime; pollTick itself skips
+			// while a modal or editor is active. Removing and re-adding restarts LuCI's
+			// poll queue, which synchronously refreshes and replaces focus targets.
+			if (!pollRegistered && !state.editor && !state.modalOpen) {
+				poll.add(pollTick, 10);
+				pollRegistered = true;
+			}
 		}
 
 		async function onCopyStatus() {
@@ -866,12 +954,14 @@ return view.extend({
 						if (writeGuard() === false && opts.requireWrite) { closeModal(true); return; }
 						ev.currentTarget.disabled = true;
 						closeModal(false);
-						await opts.onConfirm();
+						try { await opts.onConfirm(); }
+						finally { restoreFocus(); }
 					} }, opts.confirmLabel)
 				])
 			]);
 			openModal(opts.title, body, 'etm-modal-md', opts.triggerEl, {
 				kind: 'confirm',
+				fallbackFocus: () => rootEl.querySelector('#etm-refresh'),
 				onCancel: () => { closeModal(true); if (opts.onCancel) opts.onCancel(); }
 			});
 		}
@@ -977,7 +1067,9 @@ return view.extend({
 		function fieldRow(labelText, control, opts) {
 			opts = opts || {};
 			const id = control.id || '';
-			const labelEl = E('label', { for: id || undefined, class: 'etm-form-label' }, [labelText, opts.required ? E('span', { class: 'etm-required-star', 'aria-hidden': 'true' }, ' *') : null]);
+			const labelChildren = [labelText];
+			if (opts.required) labelChildren.push(E('span', { class: 'etm-required-star', 'aria-hidden': 'true' }, ' *'));
+			const labelEl = E('label', { for: id || undefined, class: 'etm-form-label' }, labelChildren);
 			if (opts.required) control.setAttribute('aria-required', 'true');
 			if (opts.help) control.setAttribute('aria-describedby', (id ? id + '-help' : undefined));
 			const wrap = E('div', { class: 'etm-field-wrap' }, [control]);
@@ -1057,11 +1149,11 @@ return view.extend({
 
 				const modeJoin = E('button', { class: 'btn etm-mode-card' + (c.mode === 'join' ? ' selected' : ''), type: 'button', 'aria-pressed': c.mode === 'join' ? 'true' : 'false', click: () => { c.mode = 'join'; rebuild(); } }, [
 					E('span', { class: 'etm-mode-title' }, _('Join existing network')),
-					E('span', { class: 'etm-muted' }, _('Connect using an existing network name, network secret, and peer URI.'))
+					E('span', { class: 'etm-mode-desc' }, _('Connect using an existing network name, network secret, and peer URI.'))
 				]);
 				const modeCreate = E('button', { class: 'btn etm-mode-card' + (c.mode === 'create' ? ' selected' : ''), type: 'button', 'aria-pressed': c.mode === 'create' ? 'true' : 'false', click: () => { c.mode = 'create'; rebuild(); } }, [
 					E('span', { class: 'etm-mode-title' }, _('Create new network identity')),
-					E('span', { class: 'etm-mode-title' }, _('Create a new isolated network identity and explicitly generate a 256-bit random secret.'))
+					E('span', { class: 'etm-mode-desc' }, _('Create a new isolated network identity and explicitly generate a 256-bit random secret.'))
 				]);
 				const errLabel = E('div', { class: 'etm-field-error', id: 'etm-create-label-error', role: 'alert', hidden: true });
 				const errId = E('div', { class: 'etm-field-error', id: 'etm-create-id-error', role: 'alert', hidden: true });
@@ -1077,18 +1169,12 @@ return view.extend({
 				const validateBtn = E('button', { class: 'btn cbi-button', id: 'etm-create-validate', type: 'button', click: () => submitCreate(false) }, _('Validate configuration'));
 				const saveBtn = E('button', { class: 'btn cbi-button cbi-button-add important', id: 'etm-create', type: 'button', click: () => submitCreate(true) }, _('Save (disabled)'));
 				els.validateBtn = validateBtn; els.saveBtn = saveBtn;
-				const adv = E('details', { class: 'etm-advanced' }, [
+				const adv = E('details', { class: 'etm-adv-details' }, [
 					E('summary', {}, _('Advanced options (TUN device, local RPC port and listener port)')),
 					fieldRow(_('TUN device'), els.device, { required: true, help: _('Written to [flags].dev_name in TOML. Must be unique across networks.'), errorId: 'etm-create-device-error' }),
-					E('div', { id: 'etm-create-device-error-slot' }, errDevice),
 					fieldRow(_('Local RPC port'), els.rpc, { required: true, help: _('Local loopback RPC port (1024-65535). Cannot be changed after creation.'), errorId: 'etm-create-port-error' }),
-					E('div', { id: 'etm-create-port-error-slot' }, errRpc),
-					fieldRow(_('Listener port'), els.listen, { required: true, help: _('Generates tcp://0.0.0.0:<port> and udp://0.0.0.0:<port> listeners.'), errorId: 'etm-create-listen-error' }),
-					E('div', { id: 'etm-create-listen-error-slot' }, errListen)
+					fieldRow(_('Listener port'), els.listen, { required: true, help: _('Generates tcp://0.0.0.0:<port> and udp://0.0.0.0:<port> listeners.'), errorId: 'etm-create-listen-error' })
 				]);
-				// fieldRow already creates its own error div when errorId given; the slots above would duplicate ids.
-				// Remove duplicates: keep fieldRow error divs, drop slots by clearing.
-				adv.querySelectorAll('[id$="-error-slot"]').forEach(n => n.remove());
 				const body = E('div', { class: 'etm-modal-body-inner' }, [
 					E('div', { class: 'etm-mode-grid' }, [modeJoin, modeCreate]),
 					fieldRow(_('Display name'), els.label, { required: true, errorId: 'etm-create-label-error' }),
@@ -1184,7 +1270,13 @@ return view.extend({
 					setFieldError(cf.input, cf.err, errorMessages[cf.code] || cf.code);
 					ok = false;
 				});
-				if (els.errors.rpcBox) { els.errors.rpcBox.hidden = true; els.errors.rpcBox.textContent = ''; }
+				if (els.errors.rpcBox) {
+					els.errors.rpcBox.classList.remove('etm-banner-success');
+					els.errors.rpcBox.classList.add('etm-banner-error');
+					els.errors.rpcBox.setAttribute('role', 'alert');
+					els.errors.rpcBox.hidden = true;
+					els.errors.rpcBox.textContent = '';
+				}
 				return ok;
 			}
 			async function submitCreate(isSave) {
@@ -1203,7 +1295,7 @@ return view.extend({
 				const source = makeTemplate({ id: c.id, name: c.name, secret: secret, ipv4: c.ipv4, device: c.device, listenPort: listenN, peer: c.peersText });
 				try {
 					if (utf8Bytes(source) > 65536) throw { _uiMessage: _('TOML document exceeds the 65,536-byte UTF-8 limit.') };
-					const v = await rpcApi.validate(c.id, source, Number(c.rpcPort), null, null);
+					const v = await rpcApi.validate(c.id, source, Number(c.rpcPort), '', 0);
 					if (epoch !== state.viewEpoch || state.privacy) return;
 					if (!v || v.ok !== true) {
 						assertResult(v);
@@ -1228,13 +1320,17 @@ return view.extend({
 					await refreshList(true);
 				} catch (e) {
 					if (epoch === state.viewEpoch && !state.privacy) {
-						if (e && e.rpcFailure && els.errors.rpcBox) {
+						const failure = e && e.rpcFailure ? e.rpcFailure : null;
+						const message = failure ? errorText(failure) : (e && e._uiMessage ? e._uiMessage : _('The request could not be completed.'));
+						if (els.errors.rpcBox) {
 							els.errors.rpcBox.classList.remove('etm-banner-success');
 							els.errors.rpcBox.classList.add('etm-banner-error');
 							els.errors.rpcBox.setAttribute('role', 'alert');
 							els.errors.rpcBox.hidden = false;
-							els.errors.rpcBox.textContent = errorText(e.rpcFailure);
-							const code = e.rpcFailure.code;
+							els.errors.rpcBox.textContent = message;
+						}
+						if (failure) {
+							const code = failure.code;
 							if (code === 'network_exists') setFieldError(els.id, els.errors.id, errorMessages[code]);
 							if (code === 'rpc_port_conflict') setFieldError(els.rpc, els.errors.rpc, errorMessages[code]);
 							if (code === 'tun_device_conflict') setFieldError(els.device, els.errors.device, errorMessages[code]);
@@ -1250,7 +1346,11 @@ return view.extend({
 					if (els.saveBtn) els.saveBtn.disabled = false;
 				}
 			}
-			openModal(_('Create or join EasyTier network'), build(), 'etm-modal-lg', triggerEl, { kind: 'create', onCancel: () => { c.secret = ''; closeModal(true); } });
+			openModal(_('Create or join EasyTier network'), build(), 'etm-modal-lg', triggerEl, {
+				kind: 'create',
+				fallbackFocus: () => rootEl.querySelector('#etm-new-join, #etm-empty-join, #etm-refresh'),
+				onCancel: () => { c.secret = ''; closeModal(true); }
+			});
 		}
 
 		// ---- Editor ----
@@ -1440,8 +1540,8 @@ return view.extend({
 					E('span', { class: editorBadgeClass(session), id: 'etm-editor-state-badge' },
 						editorBadgeText(session))
 				]),
-				E('span', { class: 'etm-badge etm-badge-dirty', id: 'etm-dirty-badge', hidden: !dirty }, _('Unsaved changes')),
-				E('span', { class: 'etm-badge etm-badge-ready', id: 'etm-validated-badge', hidden: !(session.validation && session.validation.source === session.source && session.validation.label === session.label) }, _('Validated (unsaved)'))
+				E('span', { class: 'etm-badge etm-badge-dirty', id: 'etm-dirty-badge', hidden: dirty ? undefined : true }, _('Unsaved changes')),
+				E('span', { class: 'etm-badge etm-badge-ready', id: 'etm-validated-badge', hidden: (session.validation && session.validation.source === session.source && session.validation.label === session.label) ? undefined : true }, _('Validated (unsaved)'))
 			]);
 			editorEl.appendChild(header);
 
@@ -1515,8 +1615,8 @@ return view.extend({
 				E('p', { class: 'etm-muted etm-footer-hint' }, hint),
 				E('div', { class: 'etm-footer-actions' }, [
 					E('button', { class: 'btn cbi-button', id: 'etm-discard', disabled: state.applying || state.validating || undefined, click: ev => requestLeaveEditor(null, ev.currentTarget) }, _('Discard changes')),
-					E('button', { class: 'btn cbi-button', id: 'etm-editor-validate', disabled: state.validating || state.applying, click: () => onEditorValidate(session) }, state.validating ? _('Validating...') : _('Validate configuration')),
-					E('button', { class: 'btn cbi-button cbi-button-action important', id: 'etm-editor-save', disabled: state.validating || state.applying, click: () => onEditorSave(session) },
+					E('button', { class: 'btn cbi-button', id: 'etm-editor-validate', disabled: (state.validating || state.applying) || undefined, click: () => onEditorValidate(session) }, state.validating ? _('Validating...') : _('Validate configuration')),
+					E('button', { class: 'btn cbi-button cbi-button-action important', id: 'etm-editor-save', disabled: (state.validating || state.applying) || undefined, click: () => onEditorSave(session) },
 						session.enabled ? _('Save and apply') : _('Save configuration'))
 				])
 			]);
@@ -1643,7 +1743,7 @@ return view.extend({
 				E('option', { value: 'clear', disabled: hasIdentity ? undefined : true }, _('Remove secret'))
 			]);
 			secretMode.value = session.secretPolicy;
-			const newSecretWrap = E('div', { hidden: session.secretPolicy !== 'replace' });
+			const newSecretWrap = E('div', { hidden: session.secretPolicy === 'replace' ? undefined : true });
 			const newSecretInput = E('input', { id: 'etm-edit-new-secret', class: 'cbi-input-text', type: 'password', autocomplete: 'new-password', maxlength: '1024' });
 			newSecretInput.value = session.newSecret || '';
 			const showBtn = E('button', { class: 'btn cbi-button', type: 'button', click: ev => {
@@ -1653,7 +1753,7 @@ return view.extend({
 			} }, _('Show'));
 			newSecretWrap.appendChild(fieldRow(_('New network secret'), E('div', { class: 'etm-input-group' }, [newSecretInput, showBtn]), { errorId: 'etm-edit-secret-error' }));
 			if (session.fieldErrors && session.fieldErrors.newSecret) { newSecretInput.setAttribute('aria-invalid', 'true'); }
-			newSecretWrap.appendChild(E('div', { class: 'etm-field-error', id: 'etm-edit-new-secret-error', role: 'alert', hidden: !(session.fieldErrors && session.fieldErrors.newSecret) }, (session.fieldErrors && session.fieldErrors.newSecret) || ''));
+			newSecretWrap.appendChild(E('div', { class: 'etm-field-error', id: 'etm-edit-new-secret-error', role: 'alert', hidden: (session.fieldErrors && session.fieldErrors.newSecret) ? undefined : true }, (session.fieldErrors && session.fieldErrors.newSecret) || ''));
 			newSecretInput.addEventListener('input', () => {
 				session.newSecret = newSecretInput.value; session.validation = null;
 				if (session.fieldErrors) delete session.fieldErrors.newSecret;
@@ -1742,16 +1842,17 @@ return view.extend({
 				wrap.appendChild(E('div', { class: 'etm-field-error', id: 'etm-peers-error', role: 'alert' }, session.fieldErrors.peers));
 			if (!doc) { wrap.appendChild(E('p', {}, _('TOML syntax error. Fix syntax before switching tabs.'))); return wrap; }
 			const peers = Array.isArray(doc.peer) ? doc.peer : [];
-			const header = E('div', { class: 'etm-subtoolbar' }, [
+			const headerChildren = [
 				E('span', {}, _('Configured peers (%d)').replace('%d', '' + peers.length)),
 				E('button', { class: 'btn cbi-button', click: () => { session.peerMode = session.peerMode === 'list' ? 'bulk' : 'list'; if (session.peerMode === 'bulk') { try { session.bulkText = (parseEditorDoc(session).peer || []).map(p => p.uri || '').join('\n'); } catch (e) { session.bulkText = ''; } } renderEditor(); } },
-					session.peerMode === 'list' ? _('Bulk paste mode') : _('List mode')),
-				session.peerMode === 'list' ? E('button', { class: 'btn cbi-button cbi-button-add', click: () => {
-					try { patchEditorDoc(session, d => { d.peer = Array.isArray(d.peer) ? d.peer : []; d.peer.push({ uri: '' }); }); }
-					catch (e) { session.error = _('The TOML document is not valid.'); }
-					renderEditor();
-				} }, _('Add peer')) : null
-			]);
+					session.peerMode === 'list' ? _('Bulk paste mode') : _('List mode'))
+			];
+			if (session.peerMode === 'list') headerChildren.push(E('button', { class: 'btn cbi-button cbi-button-add', click: () => {
+				try { patchEditorDoc(session, d => { d.peer = Array.isArray(d.peer) ? d.peer : []; d.peer.push({ uri: '' }); }); }
+				catch (e) { session.error = _('The TOML document is not valid.'); }
+				renderEditor();
+			} }, _('Add peer')));
+			const header = E('div', { class: 'etm-subtoolbar' }, headerChildren);
 			wrap.appendChild(header);
 			if (session.peerMode === 'bulk') {
 				const bulk = E('textarea', { id: 'etm-peer-bulk', class: 'cbi-input-textarea etm-peer-bulk', rows: '8', spellcheck: 'false' });
@@ -1791,17 +1892,20 @@ return view.extend({
 					renderEditor();
 					requestAnimationFrame(() => { const inputs = editorEl.querySelectorAll('.etm-peer-uri'); if (inputs[idx]) inputs[idx].focus(); });
 				});
-				const row = E('div', { class: 'etm-peer-row' }, [
+				const rowChildren = [
 					E('span', { class: 'etm-badge-proto' }, peerProto(uri)),
-					input,
-					hasExtra ? E('span', { class: 'etm-badge-extra' }, _('Extra fields preserved')) : null,
-					E('button', { class: 'btn cbi-button', 'aria-label': _('Move peer up'), title: _('Move peer up'), disabled: idx === 0, click: () => { movePeer(session, idx, -1); } }, '↑'),
-					E('button', { class: 'btn cbi-button', 'aria-label': _('Move peer down'), title: _('Move peer down'), disabled: idx === peers.length - 1, click: () => { movePeer(session, idx, 1); } }, '↓'),
+					input
+				];
+				if (hasExtra) rowChildren.push(E('span', { class: 'etm-badge-extra' }, _('Extra fields preserved')));
+				rowChildren.push(
+					E('button', { class: 'btn cbi-button', 'aria-label': _('Move peer up'), title: _('Move peer up'), disabled: idx === 0 || undefined, click: () => { movePeer(session, idx, -1); } }, '↑'),
+					E('button', { class: 'btn cbi-button', 'aria-label': _('Move peer down'), title: _('Move peer down'), disabled: idx === peers.length - 1 || undefined, click: () => { movePeer(session, idx, 1); } }, '↓'),
 					E('button', { class: 'btn cbi-button cbi-button-negative', 'aria-label': _('Remove peer'), title: _('Remove peer'), click: () => {
 						try { patchEditorDoc(session, d => { d.peer.splice(idx, 1); }); } catch (e) { session.error = _('The TOML document is not valid.'); }
 						renderEditor();
 					} }, _('Remove peer'))
-				]);
+				);
+				const row = E('div', { class: 'etm-peer-row' }, rowChildren);
 				if (peerInvalid)
 					row.appendChild(E('div', { class: 'etm-field-error', id: peerErrId, role: 'alert' }, _('Invalid peer URI. Use scheme://host:port (e.g. tcp://198.51.100.10:11010).')));
 				list.appendChild(row);
@@ -1873,7 +1977,7 @@ return view.extend({
 			chains.forEach((chain, idx) => {
 				const titleKey = chain.chain_type === 1 ? _('Inbound chain (type 1, %s)') : chain.chain_type === 2 ? _('Outbound chain (type 2, %s)') : _('Forward chain (type 3, %s)');
 				const title = titleKey.replace('%s', chain.name != null ? '' + chain.name : ('chain-' + (idx + 1)));
-				const enabledCb = E('input', { type: 'checkbox', id: 'etm-acl-enabled-' + idx, checked: chain.enabled === true });
+				const enabledCb = E('input', { type: 'checkbox', id: 'etm-acl-enabled-' + idx, checked: chain.enabled === true || undefined });
 				enabledCb.addEventListener('change', () => {
 					try { patchEditorDoc(session, d => { d.acl.acl_v1.chains[idx].enabled = enabledCb.checked; }); }
 					catch (e) { session.error = _('The TOML document is not valid.'); }
@@ -2259,7 +2363,7 @@ return view.extend({
 			items.forEach(([k, v]) => {
 				grid.appendChild(E('div', { class: 'etm-kv-item' }, [
 					E('span', { class: 'etm-kv-key' }, k),
-					E('span', { class: 'etm-kv-value' }, v == null || v === '' ? _('Unavailable') : '' + v)
+					E('span', { class: 'etm-kv-val' }, v == null || v === '' ? _('Unavailable') : '' + v)
 				]));
 			});
 			return grid;
@@ -2411,7 +2515,7 @@ return view.extend({
 			const body = E('div', { class: 'etm-diag-modal' });
 			const alertsHost = E('div', { class: 'etm-diag-alerts' });
 			const sectionsHost = E('div', { class: 'etm-diag-sections' });
-			const copyBtn = E('button', { class: 'btn cbi-button', id: 'etm-copy-diag', disabled: !data || !!(data && (data._pidChanged || (data.readiness && data.readiness.code === 'process_changed_during_readiness_check'))), click: async () => {
+			const copyBtn = E('button', { class: 'btn cbi-button', id: 'etm-copy-diag', disabled: (!data || !!(data && (data._pidChanged || (data.readiness && data.readiness.code === 'process_changed_during_readiness_check')))) || undefined, click: async () => {
 				if (!state.diag || state.diag._pidChanged) return;
 				try { await copyText(JSON.stringify(projectDiagnosis(state.diag), null, 2)); notifySuccess(_('Privacy-safe diagnostics copied to clipboard.')); }
 				catch (e) { reportCaught(e); }
@@ -2459,6 +2563,7 @@ return view.extend({
 			body._etmDiag = { row: row, alertsHost: alertsHost, sectionsHost: sectionsHost, copyBtn: copyBtn, resampleBtn: resampleBtn, renderInto: renderInto };
 			openModal(_('Instance diagnostics — %s').replace('%s', titleLabel), body, 'etm-modal-lg', triggerEl, {
 				kind: 'diagnose',
+				fallbackFocus: () => rootEl.querySelector('#etm-refresh'),
 				onCancel: () => { bumpEpoch(); state.diag = null; closeModal(true); }
 			});
 		}
@@ -2533,6 +2638,7 @@ return view.extend({
 			]);
 			openModal(_('Global NAT / STUN probe'), body, 'etm-modal-md', triggerEl, {
 				kind: 'stun',
+				fallbackFocus: () => rootEl.querySelector('#etm-stun-btn'),
 				onCancel: () => { bumpEpoch(); state.stunResult = null; closeModal(true); }
 			});
 			let result = null;
@@ -2597,8 +2703,8 @@ return view.extend({
 		updatePolling();
 		return rootEl;
 	},
-	handleSave() {},
-	handleSaveApply() {},
-	handleReset() {},
+	handleSave: null,
+	handleSaveApply: null,
+	handleReset: null,
 	async load() {}
 });

@@ -158,14 +158,38 @@ class GuestVM:
         self.wait_boot(wait_lan=wait_lan)
 
     def wait_boot(self, wait_lan: bool = True, timeout: int = 180):
+        deadline = time.monotonic() + timeout
         idx = self.q.expect(["Please press Enter", r"root@[^#]+#"], timeout=timeout)
         if idx == 0:
-            self.q.sendline("")
-            self.q.expect(r"root@[^#]+#", timeout=45)
+            # The console activation prompt is printed before the shell tty is
+            # fully ready on some boots; retry until the shell prompt appears.
+            prompt_deadline = min(deadline, time.monotonic() + 75)
+            while True:
+                self.q.sendline("")
+                try:
+                    self.q.expect(r"root@[^#]+#", timeout=2)
+                    break
+                except pexpect.TIMEOUT:
+                    if time.monotonic() >= prompt_deadline:
+                        raise RuntimeError(f"{self.name} shell prompt did not appear after console activation")
         else:
-            # Establish a fresh prompt after consuming the first boot prompt.
-            self.q.sendline("")
-            self.q.expect(r"root@[^#]+#", timeout=45)
+            self.q.expect(r"root@[^#]+#", timeout=max(15, min(60, int(deadline - time.monotonic()))))
+        # Late kernel/service messages can interleave serial output right after
+        # the first shell prompt. Wait for a quiet window before issuing probes.
+        quiet_since = time.monotonic()
+        while time.monotonic() - quiet_since < 2.5:
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"{self.name} boot console did not settle")
+            try:
+                data = self.q.read_nonblocking(size=65536, timeout=0.2)
+                if data:
+                    quiet_since = time.monotonic()
+            except pexpect.TIMEOUT:
+                continue
+            except pexpect.EOF as error:
+                raise RuntimeError(f"{self.name} console closed while booting") from error
+        self.q.sendline("")
+        self.q.expect(r"root@[^#]+#", timeout=30)
         self.cmd(":")
         if wait_lan:
             res = self.cmd(
@@ -174,6 +198,13 @@ class GuestVM:
             )
             if res["rc"] != 0:
                 raise RuntimeError(f"{self.name} LAN readiness failed: {res['output']}")
+
+    def reboot(self, wait_lan: bool = True, timeout: int = 300):
+        self.cmd("sync", timeout=30)
+        self.q.expect(r"root@[^#]+#", timeout=15)
+        self.q.sendline("reboot")
+        self.q.expect("reboot: Restarting system", timeout=120)
+        self.wait_boot(wait_lan=wait_lan, timeout=timeout)
 
     def cmd(self, command: str, timeout: int = 90) -> dict:
         if len(command.encode()) > 240 or "\n" in command:

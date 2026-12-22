@@ -763,11 +763,14 @@
   margin-bottom: 16px;
 }
 
-.etm-mode-card {
+.etm-mode-grid .etm-mode-card {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
+  box-sizing: border-box;
+  height: auto;
+  min-height: 0;
   padding: 12px 14px;
   border-radius: 5px;
   border: 1.5px solid var(--border-color-high, currentColor);
@@ -776,9 +779,12 @@
   text-align: left;
   cursor: pointer;
   font-family: inherit;
+  line-height: normal;
+  white-space: normal;
+  text-transform: none;
 }
 
-.etm-mode-card.selected {
+.etm-mode-grid .etm-mode-card.selected {
   border-color: var(--primary-color-high, inherit);
   background: var(--background-color-medium, transparent);
 }
@@ -1109,3 +1115,188 @@
 .etm-root :focus-visible { outline: 2px solid var(--focus-ring, var(--primary-color-high, currentColor)); outline-offset: 1px; }
 
 /* single authoritative tablist rendered by overview.js */
+
+/* Hidden-state correctness and modal component layout */
+.etm-root [hidden],
+.etm-banner[hidden],
+.etm-modal-body-inner [hidden],
+.etm-diag-modal [hidden],
+.etm-stun-modal [hidden],
+.etm-confirm-body [hidden] {
+  display: none !important;
+}
+
+.etm-overview-wrap,
+.etm-editor-wrap {
+  width: 100%;
+  min-width: 0;
+}
+
+.etm-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.etm-icon svg {
+  display: block;
+}
+
+.etm-live-status {
+  font-size: 12.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  margin-bottom: 4px;
+}
+
+.etm-live-status:empty {
+  display: none;
+}
+
+.etm-live-status.alert-message-error {
+  color: var(--error-color-high, inherit);
+}
+
+.etm-form-grid-row {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 4px 18px;
+  align-items: start;
+  max-width: 820px;
+  min-width: 0;
+  margin-bottom: 12px;
+}
+
+.etm-adv-details .etm-form-grid-row {
+  margin-top: 12px;
+}
+
+.etm-adv-details .etm-form-grid-row:last-child {
+  margin-bottom: 0;
+}
+
+.etm-modal-body-inner {
+  padding: 16px 18px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.etm-modal-body-inner > .etm-form-grid-row:last-of-type {
+  margin-bottom: 12px;
+}
+
+.etm-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border-color-medium, currentColor);
+  background: var(--background-color-medium, transparent);
+}
+
+.etm-modal-body-inner > .etm-modal-footer {
+  margin: 16px -18px -16px;
+}
+
+.etm-mode-card {
+  min-width: 0;
+}
+
+.etm-mode-card .etm-mode-title,
+.etm-mode-card .etm-mode-desc {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  text-align: left;
+}
+
+.etm-mode-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-color-medium, inherit);
+}
+
+.etm-confirm-body,
+.etm-stun-modal {
+  padding: 16px 18px;
+  overflow-wrap: anywhere;
+}
+
+.etm-confirm-body > p:first-child,
+.etm-stun-modal > p:first-child {
+  margin-top: 0;
+}
+
+.etm-confirm-body > p:last-of-type {
+  margin-bottom: 14px;
+}
+
+.etm-confirm-body .etm-footer-actions {
+  justify-content: flex-end;
+}
+
+.etm-diag-modal {
+  padding: 14px 18px 0;
+  min-width: 0;
+}
+
+.etm-diag-alerts {
+  min-width: 0;
+}
+
+.etm-diag-sections {
+  padding-bottom: 14px;
+  min-width: 0;
+}
+
+.etm-peer-bulk {
+  width: 100%;
+  min-height: 160px;
+  font-family: var(--font-mono, monospace);
+}
+
+.etm-peer-uri {
+  flex: 1 1 260px;
+  min-width: 0;
+  width: auto;
+}
+
+.etm-empty-card .etm-footer-actions {
+  justify-content: center;
+}
+
+@media (max-width: 768px) {
+  .etm-form-grid-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .etm-form-grid-row .etm-form-label {
+    padding-top: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .etm-modal-body-inner,
+  .etm-confirm-body,
+  .etm-stun-modal,
+  .etm-diag-modal {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .etm-modal-body-inner > .etm-modal-footer {
+    margin-left: -12px;
+    margin-right: -12px;
+    margin-bottom: -12px;
+  }
+
+  .etm-modal-footer {
+    padding: 10px 12px;
+  }
+}

@@ -87,6 +87,19 @@ class EasyTierPrivacyTests(unittest.TestCase):
         self.assertNotIn("identity.rpc_port", stun)
         self.assertIn("/usr/bin/timeout 5 /usr/bin/easytier-cli -o json stun", backend)
 
+    def test_core_cli_vpn_portal_null_sentinel_is_not_rendered(self):
+        backend = BACKEND.read_text(encoding="utf-8")
+        portal = backend[backend.index("function public_vpn_portal"):backend.index("function public_stun")]
+        self.assertIn("let result = { vpn_type: null, connected_clients: null };", portal)
+        self.assertIn("value.vpn_type != 'null'", portal)
+        self.assertIn(
+            "if (type(value.vpn_type) == 'string' && length(value.vpn_type) <= 32 && value.vpn_type != 'null')",
+            portal,
+        )
+        diagnose = backend[backend.index("\tdiagnose: {"):backend.index("\tstun: {")]
+        self.assertIn("return public_vpn_portal(raw);", diagnose)
+        self.assertNotIn("cleaned.vpn_type != null || cleaned.connected_clients != null", diagnose)
+
     def test_audit_fixes_backend_contracts(self):
         backend = BACKEND.read_text(encoding="utf-8")
         app = APP.read_text(encoding="utf-8")

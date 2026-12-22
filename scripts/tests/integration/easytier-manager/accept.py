@@ -14,6 +14,7 @@ import time
 
 REPO = Path(__file__).resolve().parents[4]
 import common  # noqa: E402
+import probes  # noqa: E402
 
 WORK = Path(os.environ["EASYTIER_ACCEPT_WORK"]).resolve()
 common.WORK = WORK
@@ -71,6 +72,214 @@ def marked_json(raw: str, start: str, end: str):
     return json.loads(payload)
 
 
+EXPECTED_RPC_METHODS = {
+    "list": set(),
+    "get_source": {"id"},
+    "validate": {"id", "source", "rpc_port", "expected_generation", "expected_revision"},
+    "create": {"id", "label", "rpc_port", "source"},
+    "apply": {"id", "source", "label", "expected_generation", "expected_revision"},
+    "set_enabled": {"id", "enabled", "expected_generation", "expected_revision"},
+    "set_label": {"id", "label", "expected_generation", "expected_revision"},
+    "restore": {"id", "expected_generation", "expected_revision"},
+    "delete": {"id", "expected_generation", "expected_revision"},
+    "diagnose": {"id"},
+    "stun": set(),
+}
+EXPECTED_READ_METHODS = {"list", "diagnose", "stun"}
+EXPECTED_WRITE_METHODS = set(EXPECTED_RPC_METHODS) - EXPECTED_READ_METHODS
+REMOVED_RPC_METHODS = {"save_draft", "import_legacy", "delete_last_good", "start_instance", "stop_instance"}
+
+
+def parse_ubus_methods(raw: str):
+    methods = {}
+    for line in raw.splitlines():
+        match = re.match(r'^\s*"([a-z_]+)"\s*:\s*\{(.*)\}\s*$', line)
+        if match:
+            methods[match.group(1)] = set(re.findall(r'"([^"]+)"\s*:', match.group(2)))
+    return methods
+
+
+def runtime_smoke_snapshot(router: GuestVM, expect_empty: bool):
+    raw_methods = guest(router, "ubus -v list luci.easytier-manager")
+    methods = parse_ubus_methods(raw_methods)
+    first_raw = guest(router, "ubus call luci.easytier-manager list '{}'")
+    second_raw = guest(router, "ubus call luci.easytier-manager list '{}'")
+    first = json.loads(first_raw)
+    second = json.loads(second_raw)
+    acl = json.loads(guest(router, "cat /usr/share/rpcd/acl.d/luci-app-easytier-manager.json"))["luci-app-easytier-manager"]
+    acl_read = set(acl["read"]["ubus"]["luci.easytier-manager"])
+    acl_write = set(acl["write"]["ubus"]["luci.easytier-manager"])
+    log_errors = guest(router, "logread 2>/dev/null | grep -Ei 'easytier-manager|undeclared variable|Reference error' | tail -n 30 || true")
+    return {
+        "methods": sorted(methods),
+        "signatures": {name: sorted(args) for name, args in sorted(methods.items())},
+        "methods_exact": methods == EXPECTED_RPC_METHODS,
+        "acl_read": sorted(acl_read),
+        "acl_write": sorted(acl_write),
+        "acl_exact": acl_read == EXPECTED_READ_METHODS and acl_write == EXPECTED_WRITE_METHODS,
+        "deleted_absent": not (set(methods) & REMOVED_RPC_METHODS) and
+                          not (acl_read & REMOVED_RPC_METHODS) and not (acl_write & REMOVED_RPC_METHODS),
+        "list_shape": isinstance(first, dict) and isinstance(first.get("instances"), list) and
+                      isinstance(second, dict) and isinstance(second.get("instances"), list),
+        "list_repeat_equal": first == second,
+        "list_empty": first.get("instances") == [],
+        "expect_empty": expect_empty,
+        "list_rpc_errors": "undeclared variable" in log_errors or "Reference error" in log_errors,
+        "raw_methods": probes.strip_ansi(raw_methods),
+    }
+
+
+def smoke_passed(snapshot: dict) -> bool:
+    return (snapshot["methods_exact"] and snapshot["acl_exact"] and snapshot["deleted_absent"] and
+            snapshot["list_shape"] and snapshot["list_repeat_equal"] and
+            (not snapshot["expect_empty"] or snapshot["list_empty"]) and not snapshot["list_rpc_errors"])
+
+
+def wait_for_manager_ready(router: GuestVM, timeout: int = 30):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            last = runtime_smoke_snapshot(router, False)
+            if smoke_passed(last) and last["methods"]:
+                return last
+        except Exception as error:
+            last = {"error": str(error)[:400]}
+        time.sleep(1)
+    raise RuntimeError(f"manager RPC did not become ready after restart/reboot: {last}")
+
+
+def ping_probe(vm: GuestVM, target: str, device: str, count: int, expect_success: bool, timeout: int = 30):
+    route = guest(vm, f"ip route get {shlex.quote(target)}", timeout=15)
+    route_ok = probes.route_uses_device(route, device)
+    command = f"""rm -f /tmp/etm-ping-probe.log
+if ping -I {shlex.quote(device)} -c {count} -W 2 {shlex.quote(target)} >/tmp/etm-ping-probe.log 2>&1; then rc=0; else rc=$?; fi
+cat /tmp/etm-ping-probe.log
+echo ping_rc=$rc
+"""
+    output = guest(vm, command, timeout=timeout)
+    rc = probes.parse_ping_rc(output)
+    ping_ok, detail = probes.ping_outcome(output, rc, count, expect_success)
+    return {
+        "ok": route_ok and ping_ok,
+        "route_ok": route_ok,
+        "route": probes.strip_ansi(route).strip(),
+        "device": device,
+        "ping_ok": ping_ok,
+        "ping_rc": rc,
+        "summary": probes.parse_ping(output),
+        "detail": detail,
+        "output": probes.strip_ansi(output)[-400:],
+    }
+
+
+def wait_route_ping(vm: GuestVM, target: str, device: str, timeout: int = 30):
+    route = guest(vm, f"ip route get {shlex.quote(target)}", timeout=15)
+    route_ok = probes.route_uses_device(route, device)
+    if not route_ok:
+        return {"ok": False, "route_ok": False, "route": probes.strip_ansi(route).strip(),
+                "device": device, "ping_ok": False, "ping_rc": None, "summary": None,
+                "detail": {"reason": "route_device_mismatch"}, "output": ""}
+    command = f"""for n in $(seq 1 {timeout}); do
+  if ping -I {shlex.quote(device)} -c 1 -W 2 {shlex.quote(target)} >/tmp/etm-ping-probe.log 2>&1; then rc=0; else rc=$?; fi
+  if [ "$rc" = 0 ]; then break; fi
+  sleep 1
+done
+cat /tmp/etm-ping-probe.log
+echo ping_rc=$rc
+"""
+    output = guest(vm, command, timeout=timeout + 15)
+    rc = probes.parse_ping_rc(output)
+    ping_ok, detail = probes.ping_outcome(output, rc, 1, True)
+    return {
+        "ok": route_ok and ping_ok,
+        "route_ok": route_ok,
+        "route": probes.strip_ansi(route).strip(),
+        "device": device,
+        "ping_ok": ping_ok,
+        "ping_rc": rc,
+        "summary": probes.parse_ping(output),
+        "detail": detail,
+        "output": probes.strip_ansi(output)[-400:],
+    }
+
+
+def make_managed_source(network_id: str, hostname: str, name: str, secret: str, ipv4: str,
+                        device: str, listen_port: int, rpc_port: int, peer_uris: list[str],
+                        padding_comments: int = 0):
+    def q(value: str):
+        return json.dumps(value)
+    peers = "".join(f"\n[[peer]]\nuri = {q(uri)}\n" for uri in peer_uris)
+    padding = ""
+    if padding_comments:
+        padding = ("\n# " + ("x" * 180)) * padding_comments + "\n"
+    return (
+        "# EasyTier network config; change ACL defaults intentionally before enabling.\n"
+        f"instance_name = {q(network_id)}\nhostname = {q(hostname)}\n"
+        f"ipv4 = {q(ipv4)}\ndhcp = false\n"
+        f"listeners = [{q(f'tcp://0.0.0.0:{listen_port}')}, {q(f'udp://0.0.0.0:{listen_port}')}]\n\n"
+        f"[network_identity]\nnetwork_name = {q(name)}\nnetwork_secret = {q(secret)}\n\n"
+        f"{peers}\n[flags]\nprivate_mode = true\nenable_ipv6 = false\nenable_encryption = true\n"
+        f"dev_name = {q(device)}\naccept_dns = false\ndisable_upnp = true\n\n"
+        "[[acl.acl_v1.chains]]\nname = \"inbound-default-deny\"\nchain_type = 1\nenabled = true\ndefault_action = 2\n\n"
+        "[[acl.acl_v1.chains]]\nname = \"outbound-default-deny\"\nchain_type = 2\nenabled = true\ndefault_action = 2\n\n"
+        "[[acl.acl_v1.chains]]\nname = \"forward-default-deny\"\nchain_type = 3\nenabled = true\ndefault_action = 2\n"
+        + padding
+    )
+
+
+def decode_rpc_http_response(text: str):
+    parsed = json.loads(text)
+    if isinstance(parsed, dict) and isinstance(parsed.get("result"), list) and len(parsed["result"]) >= 2:
+        payload = parsed["result"][1]
+        if isinstance(payload, dict):
+            return payload
+    if isinstance(parsed, list):
+        if len(parsed) >= 2 and isinstance(parsed[1], dict):
+            return parsed[1]
+        for item in parsed:
+            if isinstance(item, dict) and isinstance(item.get("result"), list) and len(item["result"]) >= 2:
+                payload = item["result"][1]
+                if isinstance(payload, dict):
+                    return payload
+    return parsed
+
+
+def _walk_json_values(value):
+    if isinstance(value, dict):
+        yield value
+        for item in value.values():
+            yield from _walk_json_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _walk_json_values(item)
+
+
+def decode_rpc_request_body(body: str):
+    """Parse a LuCI ubus HTTP request body or return enough safe facts to verify it."""
+    try:
+        parsed = json.loads(body)
+    except Exception:
+        return {"parsed": False, "bodyLength": len(body or ""), "body": (body or "")[:1000],
+                "strings": [], "dicts": []}
+    strings = []
+    dicts = []
+
+    def walk(value):
+        if isinstance(value, dict):
+            dicts.append(value)
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+        elif isinstance(value, str):
+            strings.append(value)
+    walk(parsed)
+    return {"parsed": True, "body": (body or "")[:1600], "strings": strings, "dicts": dicts}
+
+
+
 def make_peer_config(name, ip, secret, device, listen_port, router_port):
     return "\n".join([
         f'instance_name = "{name}"',
@@ -102,6 +311,23 @@ def make_peer_config(name, ip, secret, device, listen_port, router_port):
     ])
 
 
+def browser_unauth_check(browser: AdminBrowser):
+    raw = browser.code("""async page => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto('http://192.168.5.1/cgi-bin/luci/admin/vpn/easytier-manager', {waitUntil:'networkidle'});
+  return JSON.stringify({
+    url:page.url(),
+    passwordFields:await page.locator('input[name="luci_password"]').count(),
+    usernameFields:await page.locator('input[name="luci_username"]').count(),
+    managerRoot:await page.locator('#etm-root').count(),
+    managerRows:await page.locator('#etm-overview-table tbody tr').count(),
+    errors
+  });
+}""", "manager-unauth.js", timeout=45)
+    return json_result(raw)
+
+
 def browser_login(browser: AdminBrowser, password: str):
     raw = browser.code(f"""
 async page => {{
@@ -125,7 +351,13 @@ async page => {{
 def browser_create(browser: AdminBrowser, values: dict):
     script = f"""
 async page => {{
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
   await page.locator('#etm-new-join').click();
+  await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active') &&
+    document.querySelector('#modal_overlay .modal #etm-create-id'), null, {{timeout:15000}});
+  await page.locator('#modal_overlay .modal .etm-adv-details summary').click();
+  await page.waitForFunction(() => document.querySelector('#modal_overlay .modal .etm-adv-details')?.open === true, null, {{timeout:10000}});
   await page.locator('#etm-create-id').fill({json.dumps(values['id'])});
   await page.locator('#etm-create-label').fill({json.dumps(values['label'])});
   await page.locator('#etm-create-name').fill({json.dumps(values['name'])});
@@ -135,21 +367,45 @@ async page => {{
   await page.locator('#etm-create-port').fill({json.dumps(str(values['rpc_port']))});
   await page.locator('#etm-create-listen-port').fill({json.dumps(str(values['listen_port']))});
   await page.locator('#etm-create-peer').fill({json.dumps(values.get('peer',''))});
+  await page.locator('#etm-status').evaluate(el => {{ el.textContent = ''; el.classList.remove('alert-message-error'); }});
   await page.locator('#etm-create').click();
-  await page.waitForFunction(() => !document.querySelector('.modal') ||
-    document.querySelector('#etm-status')?.classList.contains('alert-message-error'), null, {{timeout:30000}});
-  const failed = !!document.querySelector('.modal') &&
-    !!document.querySelector('#etm-status')?.classList.contains('alert-message-error');
+  await page.waitForFunction(() => {{
+    const open = document.body.classList.contains('modal-overlay-active');
+    const statusError = !!document.querySelector('#etm-status')?.classList.contains('alert-message-error');
+    const inline = Array.from(document.querySelectorAll('#modal_overlay .modal .etm-banner-error'))
+      .some(node => !node.hidden && getComputedStyle(node).display !== 'none' && node.textContent.trim().length > 0);
+    return !open || statusError || inline;
+  }}, null, {{timeout:30000}});
+  await page.waitForFunction(() => {{
+    const open = document.body.classList.contains('modal-overlay-active');
+    const statusError = !!document.querySelector('#etm-status')?.classList.contains('alert-message-error');
+    const ae = document.activeElement;
+    return open || statusError || (ae && ae.id === 'etm-new-join');
+  }}, null, {{timeout:5000}}).catch(() => {{}});
+  const overlayOpen = await page.evaluate(() => document.body.classList.contains('modal-overlay-active'));
+  const statusError = await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false);
+  const inlineError = await page.locator('#modal_overlay .modal .etm-banner-error:not([hidden])').first().innerText().catch(() => '');
+  const failed = overlayOpen && (statusError || inlineError.trim().length > 0);
   const status = await page.locator('#etm-status').innerText().catch(() => '');
-  const rows = await page.locator('#etm-overview-table tbody tr').evaluateAll(nodes =>
-    nodes.map(node => node.textContent));
-  const selected = rows.some(text => text.includes({json.dumps(values['id'])}));
+  let selected = false;
+  for (let attempt = 0; attempt < 40 && !failed; attempt++) {{
+    selected = await page.locator('#etm-overview-table tbody tr').evaluateAll((nodes, id) =>
+      nodes.some(node => node.textContent && node.textContent.includes(id)), {json.dumps(values['id'])});
+    if (selected || overlayOpen) break;
+    await page.waitForTimeout(150);
+  }}
   const form = await page.locator('#etm-create-id').inputValue().catch(() => '');
-  return JSON.stringify({{status, failed, selected, formId:form,
+  const focusId = await page.evaluate(() => document.activeElement?.id || '');
+  const modalText = await page.locator('#modal_overlay .modal').innerText().catch(() => '');
+  const overviewText = await page.locator('#etm-overview-table, .etm-empty-card').first().innerText().catch(() => '');
+  return JSON.stringify({{status, failed, selected, formId:form, inlineError, overlayOpen, statusError,
+    persistentModalCount:await page.locator('.modal').count(), focusId, pageErrors,
+    modalText:modalText.slice(0,600), overviewText:overviewText.slice(0,500),
+    url:page.url(),
     sourceVisible:await page.locator('#etm-toml-source').isVisible().catch(() => false)}});
 }}
 """
-    result = json_result(browser.code(script, f"create-{values['id']}.js", timeout=45))
+    result = json_result(browser.code(script, f"create-{values['id']}.js", timeout=90))
     # Normalize to the v1-shaped dict the main flow expects.
     result["picker"] = {"selected": values["id"] if result.get("selected") else ""}
     result["form"] = {"id": result.get("formId", "")}
@@ -159,12 +415,12 @@ async page => {{
 def browser_disable_stun(browser: AdminBrowser, id: str):
     raw = browser.code(f"""async page => {{
   await page.locator('[data-edit="{id}"]').click();
-  await page.locator('#etm-toml-source').waitFor({{timeout:30000}});
   await page.locator('#etm-tab-toml').click();
+  await page.locator('#etm-toml-source').waitFor({{timeout:30000}});
   const editor = page.locator('#etm-toml-source');
   const source = await editor.inputValue();
   if (!source.includes('stun_servers = []')) {{
-    await editor.fill('stun_servers = []\nstun_servers_v6 = []\n' + source);
+    await editor.fill('stun_servers = []\\nstun_servers_v6 = []\\n' + source);
     await page.locator('#etm-editor-save').click();
     await page.waitForFunction(() => !document.querySelector('#etm-editor-save'), null, {{timeout:30000}});
   }} else {{
@@ -175,19 +431,297 @@ def browser_disable_stun(browser: AdminBrowser, id: str):
     return json_result(raw)
 
 
+def browser_modal_contract_tests(browser: AdminBrowser):
+    raw = browser.code("""async page => {
+  const results = {};
+  results.initialNullLeaves = await page.locator('#etm-root').evaluate(root =>
+    Array.from(root.querySelectorAll('*')).filter(el => !el.children.length && el.textContent.trim() === 'null').length);
+  results.initialNullText = (await page.locator('#etm-root').innerText()).includes('null');
+  await page.locator('#etm-new-join').click();
+  await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active') &&
+    document.querySelector('#modal_overlay .modal #etm-create-id'), null, {timeout:15000});
+  await page.evaluate(() => { window.__etmOriginalModal = document.querySelector('#modal_overlay .modal'); });
+  const modal = page.locator('#modal_overlay .modal');
+  results.openOverlay = await page.evaluate(() => document.body.classList.contains('modal-overlay-active'));
+  results.persistentOnOpen = await page.locator('.modal').count();
+  results.dialogRole = await modal.getAttribute('role');
+  results.ariaModal = await modal.getAttribute('aria-modal');
+  results.modeDescCount = await modal.locator('.etm-mode-desc').count();
+  results.modeDescDisplay = await modal.locator('.etm-mode-desc').evaluateAll(nodes => nodes.map(n => getComputedStyle(n).display));
+  results.modeDescWidths = await modal.locator('.etm-mode-desc').evaluateAll(nodes => nodes.map(n => Math.round(n.getBoundingClientRect().width)));
+  const firstRow = modal.locator('.etm-form-grid-row').first();
+  results.formRowColumns = await firstRow.evaluate(el => getComputedStyle(el).gridTemplateColumns);
+  results.formRowCount = await modal.locator('.etm-form-grid-row').count();
+  results.bodyPadding = await modal.locator('.etm-modal-body-inner').evaluate(el => getComputedStyle(el).padding);
+  results.footerButtons = await modal.locator('.etm-modal-footer button').count();
+  results.detailsPresent = await modal.locator('.etm-adv-details').count();
+  results.initialBanner = await modal.locator('.etm-banner-error').evaluate(el => ({
+    hidden: el.hidden, display: getComputedStyle(el).display, text: el.textContent.trim()
+  }));
+  results.initialNullModalLeaves = await modal.evaluate(root =>
+    Array.from(root.querySelectorAll('*')).filter(el => !el.children.length && el.textContent.trim() === 'null').length);
+  results.focusInsideOnOpen = await page.evaluate(() => !!document.activeElement?.closest?.('#modal_overlay .modal'));
+  const focusableCount = await modal.locator('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])').count();
+  if (focusableCount > 0) {
+    await modal.locator('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])').last().focus();
+    await page.keyboard.press('Tab');
+    results.tabWrapsInside = await page.evaluate(() => !!document.activeElement?.closest?.('#modal_overlay .modal'));
+  }
+  await page.locator('#etm-create-label').fill('Transport probe');
+  await page.locator('#etm-create-id').fill('transport_probe');
+  await page.locator('#etm-create-name').fill('accept-transport');
+  await page.locator('#etm-create-secret').fill('transport-secret-123');
+  await page.locator('#etm-create-ipv4').fill('10.154.0.1/24');
+  await modal.locator('.etm-adv-details summary').click();
+  await page.waitForFunction(() => document.querySelector('#modal_overlay .modal .etm-adv-details')?.open === true, null, {timeout:10000});
+  results.detailsOpen = await modal.locator('.etm-adv-details').evaluate(el => el.open);
+  await page.locator('#etm-create-device').fill('et_transport');
+  await page.locator('#etm-create-port').fill('15992');
+  await page.locator('#etm-create-listen-port').fill('11080');
+  await page.locator('#etm-create-peer').fill('');
+  let aborted = 0;
+  const handler = async route => {
+    const body = route.request().postData() || '';
+    if (body.includes('validate') && body.includes('transport_probe')) {
+      aborted++;
+      await route.abort('failed');
+    } else {
+      await route.continue();
+    }
+  };
+  await page.route('**/*', handler);
+  await page.locator('#etm-create-validate').click();
+  await page.waitForFunction(() => {
+    const box = document.querySelector('#modal_overlay .modal .etm-banner-error');
+    return box && !box.hidden && getComputedStyle(box).display !== 'none' && box.textContent.trim().length > 0;
+  }, null, {timeout:15000});
+  results.transportBanner = await modal.locator('.etm-banner-error').evaluate(el => ({
+    hidden: el.hidden, display: getComputedStyle(el).display, role: el.getAttribute('role'), text: el.textContent.trim(),
+    className: el.className
+  }));
+  results.transportStatus = {
+    error: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
+    text: await page.locator('#etm-status').innerText().catch(() => '')
+  };
+  results.buttonsEnabled = !(await page.locator('#etm-create-validate').isDisabled()) && !(await page.locator('#etm-create').isDisabled());
+  results.retained = {
+    label: await page.locator('#etm-create-label').inputValue(),
+    id: await page.locator('#etm-create-id').inputValue(),
+    name: await page.locator('#etm-create-name').inputValue(),
+    secret: await page.locator('#etm-create-secret').inputValue(),
+    ipv4: await page.locator('#etm-create-ipv4').inputValue(),
+    device: await page.locator('#etm-create-device').inputValue(),
+    rpcPort: await page.locator('#etm-create-port').inputValue(),
+    listenPort: await page.locator('#etm-create-listen-port').inputValue()
+  };
+  results.modalStillOpen = await page.evaluate(() => document.body.classList.contains('modal-overlay-active'));
+  results.aborted = aborted;
+  await page.unroute('**/*', handler).catch(() => {});
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {timeout:15000});
+  await page.waitForFunction(() => document.activeElement?.id === 'etm-new-join', null, {timeout:5000}).catch(() => {});
+  results.afterEscape = {
+    overlayOpen: await page.evaluate(() => document.body.classList.contains('modal-overlay-active')),
+    sameNode: await page.evaluate(() => document.querySelector('#modal_overlay .modal') === window.__etmOriginalModal),
+    modalCount: await page.locator('.modal').count(),
+    modalChildren: await modal.evaluate(el => el.children.length),
+    focusId: await page.evaluate(() => document.activeElement?.id || '')
+  };
+  const cycles = [];
+  for (let i = 0; i < 3; i++) {
+    await page.locator('#etm-new-join').click();
+    await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'), null, {timeout:15000});
+    await page.waitForFunction(() => document.querySelector('#modal_overlay .modal #etm-create-id'), null, {timeout:15000});
+    const emptySecret = (await page.locator('#etm-create-secret').inputValue()) === '';
+    const bannerHidden = await modal.locator('.etm-banner-error').evaluate(el =>
+      el.hidden && getComputedStyle(el).display === 'none' && el.textContent.trim() === '');
+    if (i === 0) {
+      await page.locator('#modal_overlay .modal .etm-modal-footer button').first().click();
+    } else {
+      await page.keyboard.press('Escape');
+    }
+    await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {timeout:15000});
+    await page.waitForFunction(() => document.activeElement?.id === 'etm-new-join', null, {timeout:5000}).catch(() => {});
+    cycles.push({
+      emptySecret, bannerHidden,
+      sameNode: await page.evaluate(() => document.querySelector('#modal_overlay .modal') === window.__etmOriginalModal),
+      focusId: await page.evaluate(() => document.activeElement?.id || '')
+    });
+  }
+  await page.locator('#etm-refresh').click();
+  await page.waitForTimeout(500);
+  await page.locator('#etm-new-join').click();
+  await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'), null, {timeout:15000});
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {timeout:15000});
+  await page.waitForFunction(() => document.activeElement?.id === 'etm-new-join', null, {timeout:5000}).catch(() => {});
+  results.cycles = cycles;
+  results.afterRefreshFocusId = await page.evaluate(() => document.activeElement?.id || '');
+  return JSON.stringify(results);
+}""", "modal-contract-tests.js", timeout=70)
+    return json_result(raw)
+
+
+def browser_notification_recovery_test(browser: AdminBrowser):
+    raw = browser.code("""async page => {
+  const results = {};
+  let aborted = 0;
+  const handler = async route => {
+    const body = route.request().postData() || '';
+    if (body.includes('list') && body.includes('luci.easytier-manager')) {
+      aborted++;
+      await route.abort('failed');
+    } else {
+      await route.continue();
+    }
+  };
+  const alertCount = () => page.evaluate(() =>
+    Array.from(document.querySelectorAll('.alert-message'))
+      .filter(node => !node.closest('#etm-root')).length);
+  results.initialAlerts = await alertCount();
+  await page.route('**/*', handler);
+  await page.locator('#etm-status').evaluate(el => { el.textContent = ''; el.classList.remove('alert-message-error'); });
+  await page.locator('#etm-refresh').click();
+  await page.waitForFunction(() => document.querySelector('#etm-status')?.classList.contains('alert-message-error'), null, {timeout:15000});
+  await page.waitForTimeout(200);
+  results.firstError = {
+    alerts: await alertCount(),
+    status: await page.locator('#etm-status').innerText().catch(() => ''),
+    aborted
+  };
+  await page.locator('#etm-refresh').click();
+  for (let i = 0; i < 40 && aborted < 2; i++) await page.waitForTimeout(100);
+  await page.waitForTimeout(250);
+  results.secondError = {
+    alerts: await alertCount(),
+    status: await page.locator('#etm-status').innerText().catch(() => ''),
+    aborted
+  };
+  for (let cycle = 0; cycle < 3; cycle++) {
+    await page.locator('#etm-new-join').click();
+    await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'), null, {timeout:10000});
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {timeout:10000});
+  }
+  results.afterModalCycles = { alerts: await alertCount(), aborted };
+  await page.waitForTimeout(11000);
+  results.afterPollInterval = {
+    alerts: await alertCount(),
+    statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
+    status: await page.locator('#etm-status').innerText().catch(() => ''),
+    aborted
+  };
+  await page.unroute('**/*', handler).catch(() => {});
+  await page.locator('#etm-refresh').click();
+  await page.waitForFunction(() => {
+    const status = document.querySelector('#etm-status');
+    return status && !status.classList.contains('alert-message-error') && status.textContent.trim().length > 0;
+  }, null, {timeout:20000});
+  await page.waitForTimeout(250);
+  results.afterRecovery = {
+    alerts: await alertCount(),
+    errorAlerts: await page.evaluate(() => Array.from(document.querySelectorAll('.alert-message-error')).length),
+    status: await page.locator('#etm-status').innerText().catch(() => ''),
+    statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
+    bannerErrors: await page.locator('#etm-root .etm-banner-error').count()
+  };
+  let laterAborted = 0;
+  const laterHandler = async route => {
+    const body = route.request().postData() || '';
+    if (body.includes('list') && body.includes('luci.easytier-manager')) {
+      laterAborted++;
+      await route.abort('failed');
+    } else {
+      await route.continue();
+    }
+  };
+  await page.route('**/*', laterHandler);
+  await page.locator('#etm-refresh').click();
+  await page.waitForFunction(() => document.querySelector('#etm-status')?.classList.contains('alert-message-error'), null, {timeout:15000});
+  await page.waitForTimeout(200);
+  results.afterNewError = {
+    alerts: await alertCount(),
+    errorAlerts: await page.evaluate(() => Array.from(document.querySelectorAll('.alert-message-error')).length),
+    statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
+    aborted: laterAborted
+  };
+  await page.unroute('**/*', laterHandler).catch(() => {});
+  return JSON.stringify(results);
+}""", "notification-recovery.js", timeout=50)
+    return json_result(raw)
+
+
+def browser_delete_network(browser: AdminBrowser, network_id: str, reload_first: bool = False):
+    raw = browser.code(f"""async page => {{
+  if ({'true' if reload_first else 'false'}) {{
+    // A failed save keeps a dirty editor open. Leave it through the product's
+    // own discard confirmation so the beforeunload guard is cleared before reload.
+    if (await page.locator('#etm-back-overview').count()) {{
+      await page.locator('#etm-back-overview').click();
+      await page.waitForFunction(() => !document.querySelector('#etm-back-overview') ||
+        document.querySelector('#etm-confirm-ok'), null, {{timeout:15000}});
+      if (await page.locator('#etm-confirm-ok').count()) {{
+        await page.locator('#etm-confirm-ok').click();
+        await page.waitForFunction(() => !document.querySelector('#etm-back-overview') &&
+          !document.body.classList.contains('modal-overlay-active'), null, {{timeout:15000}});
+      }}
+    }}
+    await page.goto('http://192.168.5.1/cgi-bin/luci/admin/vpn/easytier-manager', {{waitUntil:'networkidle'}});
+    await page.locator('#etm-overview-table, .etm-empty-card').first().waitFor({{timeout:20000}});
+  }}
+  await page.locator('[data-menu="{network_id}"]').waitFor({{timeout:15000}});
+  await page.locator('[data-menu="{network_id}"]').click();
+  await page.locator('.etm-dropdown-menu button').last().click();
+  await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active') &&
+    document.querySelector('#etm-confirm-ok'), null, {{timeout:15000}});
+  await page.locator('#etm-status').evaluate(el => {{ el.textContent = ''; el.classList.remove('alert-message-error'); }});
+  await page.locator('#etm-confirm-ok').click();
+  await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {{timeout:15000}});
+  let failed = false;
+  let rowGone = false;
+  for (let attempt = 0; attempt < 120; attempt++) {{
+    failed = await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false);
+    rowGone = (await page.locator('[data-edit="{network_id}"]').count()) === 0 &&
+      (await page.locator('[data-menu="{network_id}"]').count()) === 0;
+    if (failed || rowGone) break;
+    await page.waitForTimeout(250);
+  }}
+  await page.waitForTimeout(200);
+  return JSON.stringify({{
+    failed, completed: !failed && rowGone, rowGone,
+    status: await page.locator('#etm-status').innerText().catch(() => ''),
+    persistentModalCount: await page.locator('.modal').count(),
+    overlayOpen: await page.evaluate(() => document.body.classList.contains('modal-overlay-active')),
+    focusId: await page.evaluate(() => document.activeElement?.id || '')
+  }});
+}}""", f"delete-{network_id}.js", timeout=70)
+    return json_result(raw)
+
+
 def browser_menu_confirm(browser: AdminBrowser, network_id: str, menu_text: str):
     raw = browser.code(f"""async page => {{
   await page.locator('[data-menu="{network_id}"]').click();
   const item = page.locator('.etm-dropdown-menu button').filter({{hasText: {json.dumps(menu_text)}}});
   await item.first().click();
-  const confirmation = await page.locator('.modal .etm-confirm-body').innerText().catch(() => '');
+  await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active') &&
+    document.querySelector('#modal_overlay .modal .etm-confirm-body') &&
+    document.querySelector('#etm-confirm-ok'), null, {{timeout:15000}});
+  const confirmation = await page.locator('#modal_overlay .modal .etm-confirm-body').innerText().catch(() => '');
+  await page.locator('#etm-status').evaluate(el => {{ el.textContent = ''; el.classList.remove('alert-message-error'); }});
   await page.locator('#etm-confirm-ok').click();
-  await page.waitForFunction(() => !document.querySelector('#etm-confirm-ok') &&
-    !document.querySelector('#etm-status')?.classList.contains('alert-message-error'), null, {{timeout:60000}}).catch(() => {{}});
-  await page.waitForFunction(() => document.querySelector('#etm-status')?.classList.contains('alert-message-error') ||
-    !document.querySelector('.modal'), null, {{timeout:60000}}).catch(() => {{}});
-  return JSON.stringify({{status:(await page.locator('#etm-status').innerText().catch(() => '')), confirmation,
-    failed:await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false)}});
+  await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {{timeout:15000}});
+  await page.waitForFunction(() => document.querySelector('#etm-status')?.textContent?.trim().length > 0, null, {{timeout:60000}});
+  await page.waitForFunction((id) => document.activeElement?.getAttribute?.('data-menu') === id, {json.dumps(network_id)}, {{timeout:5000}}).catch(() => {{}});
+  await page.waitForTimeout(150);
+  return JSON.stringify({{
+    status:(await page.locator('#etm-status').innerText().catch(() => '')),
+    confirmation,
+    failed:await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
+    persistentModalCount:await page.locator('.modal').count(),
+    overlayOpen:await page.evaluate(() => document.body.classList.contains('modal-overlay-active')),
+    activeElementId:await page.evaluate(() => document.activeElement?.id || ''),
+    activeElementMenu:await page.evaluate(() => document.activeElement?.getAttribute?.('data-menu') || '')
+  }});
 }}""", f"menu-{network_id}.js", timeout=80)
     return json_result(raw)
 
@@ -201,6 +735,7 @@ async page => {{
   const saveBtn = page.locator('#etm-editor-save');
   await saveBtn.waitFor({{timeout:15000}});
   const wasEnabledLabel = (await saveBtn.innerText()).includes('Save and apply');
+  await page.locator('#etm-status').evaluate(el => {{ el.textContent = ''; el.classList.remove('alert-message-error'); }});
   await saveBtn.click();
   let completed = false;
   let failed = false;
@@ -215,6 +750,45 @@ async page => {{
     source: source.slice(0,80), wasEnabledLabel}});
 }}
 """, "apply.js", timeout=80)
+    return json_result(raw)
+
+
+def browser_enable_network(browser: AdminBrowser, network_id: str):
+    raw = browser.code(f"""async page => {{
+  const captured = [];
+  const waiters = [];
+  const onResponse = response => {{
+    const request = response.request();
+    const body = request.postData() || '';
+    if (body.includes('set_enabled') && body.includes({json.dumps(network_id)})) {{
+      waiters.push(response.text().then(text => captured.push({{
+        url:request.url(), method:request.method(), status:response.status(), body, responseText:text
+      }})).catch(() => {{}}));
+    }}
+  }};
+  page.on('response', onResponse);
+  await page.locator('#etm-status').evaluate(el => {{ el.textContent = ''; el.classList.remove('alert-message-error'); }});
+  await page.locator('[data-enable="{network_id}"]').click();
+  let failed = false;
+  let completed = false;
+  for (let attempt = 0; attempt < 120; attempt++) {{
+    failed = await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false);
+    const disabled = await page.locator('[data-disable="{network_id}"]').count();
+    const statusText = await page.locator('#etm-status').innerText().catch(() => '');
+    if (failed) break;
+    if (disabled && statusText.trim().length > 0) {{ completed = true; break; }}
+    await page.waitForTimeout(250);
+  }}
+  await page.waitForTimeout(150);
+  await Promise.all(waiters);
+  page.off('response', onResponse);
+  return JSON.stringify({{
+    completed, failed,
+    status: await page.locator('#etm-status').innerText().catch(() => ''),
+    requestCaptured: captured,
+    activeElementId: await page.evaluate(() => document.activeElement?.id || '')
+  }});
+}}""", f"enable-{network_id}.js", timeout=70)
     return json_result(raw)
 
 
@@ -283,11 +857,12 @@ def browser_async_regressions(browser: AdminBrowser):
   let staleDiagnosisDiscarded = true;
   try { const copied = JSON.parse(copiedText); staleDiagnosisDiscarded = !('source' in copied) && !('network_secret' in copied); } catch (e) {}
   await diagnosisDelay.remove();
-  const closeBtn = page.locator('.modal .etm-modal-footer button').last();
+  const closeBtn = page.locator('#modal_overlay .modal .etm-modal-footer button').last();
   if (await closeBtn.count()) await closeBtn.click().catch(() => {});
+  await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {timeout:10000}).catch(() => {});
 
   await page.locator('[data-edit="net_b"]').click();
-  await page.locator('#etm-toml-source').waitFor({timeout:10000});
+  await page.locator('#etm-editor-save').waitFor({timeout:10000});
   const applyDelay = await delayRpc('apply', 'net_b');
   await page.locator('#etm-editor-save').click();
   await Promise.race([applyDelay.requestSeen, page.waitForTimeout(8000).then(() => { throw new Error('apply RPC was not intercepted: ' + JSON.stringify(applyDelay.seen)); })]);
@@ -311,10 +886,11 @@ def browser_chain_action(browser: AdminBrowser, id: str, index: int, action: int
   await page.locator('#etm-tab-acl').click();
   const selects = page.locator('.etm-acl-card select');
   for (const chain of await selects.all()) await chain.selectOption({json.dumps(str(action))});
+  const chainCount = await selects.count();
+  const actions = await selects.evaluateAll(nodes => nodes.map(node => node.value));
   await page.locator('#etm-tab-toml').click();
   const source = await page.locator('#etm-toml-source').inputValue();
-  return JSON.stringify({{chainCount:await selects.count(),
-    actions:await selects.evaluateAll(nodes => nodes.map(node => node.value)),
+  return JSON.stringify({{chainCount, actions,
     sourceActions:[...source.matchAll(/^default_action\\s*=\\s*(\\d+)/gm)].map(match => match[1])}});
 }}""", f"acl-{id}-{action}.js", timeout=30)
     return json_result(raw)
@@ -365,27 +941,41 @@ printf '%s %s %s %s %s\\n' "$rss" "$pss" "$pss_available" "$threads" "$ticks"
 
     start = snapshot()
     ping_pid = None
+    ping_route = guest(router, "ip route get 10.144.0.2", timeout=15)
+    ping_route_ok = probes.route_uses_device(ping_route, "et_net_a")
     if load:
-        guest(router, "rm -f /tmp/easytier-resource-ping.log")
-        ping_pid = guest(router, "ping -q -c 4 -W 2 10.144.0.2 >/tmp/easytier-resource-ping.log 2>&1 & echo $!").strip().splitlines()[-1]
+        guest(router, "rm -f /tmp/easytier-resource-ping.log /tmp/easytier-resource-ping.rc")
+        ping_pid = guest(router, "(ping -I et_net_a -q -c 4 -W 2 10.144.0.2 >/tmp/easytier-resource-ping.log 2>&1; echo $? >/tmp/easytier-resource-ping.rc) & echo $!").strip().splitlines()[-1]
     time.sleep(6 if load else 5)
     end = snapshot()
     ping = guest(router, "cat /tmp/easytier-resource-ping.log 2>/dev/null || true") if load else ""
-    for _ in range(8):
-        if not load or re.search(r"[0-9]+(?:\.[0-9]+)?% packet loss", ping):
+    rc_text = ""
+    for _ in range(10):
+        if not load:
+            break
+        rc_text = guest(router, "cat /tmp/easytier-resource-ping.rc 2>/dev/null || true").strip()
+        if rc_text.isdigit() and probes.parse_ping(ping) is not None:
             break
         time.sleep(1)
         ping = guest(router, "cat /tmp/easytier-resource-ping.log 2>/dev/null || true")
+    ping_rc = int(rc_text) if rc_text.isdigit() else None
+    ping_ok, ping_detail = (False, {"reason": "not_run"})
+    if load:
+        ping_ok, ping_detail = probes.ping_outcome(ping, ping_rc, 4, True)
+        ping_ok = ping_ok and ping_route_ok
+    summary = probes.parse_ping(ping) if load else None
     loss = "not-run"
-    for words in (line.split() for line in ping.splitlines()):
-        for index, word in enumerate(words[:-2]):
-            if word.endswith("%") and words[index + 1:index + 3] == ["packet", "loss"]:
-                loss = "0% packet loss" if float(word[:-1]) == 0 else f"{word} packet loss"
-                break
+    if summary is not None:
+        loss = f"{summary['loss_percent']:g}% packet loss"
     return {"instances_expected":count,"load":"light-ping" if load else "idle", "start":start,"end":end,
             "cpu_ticks_over_5s":end["cpu_ticks"] - start["cpu_ticks"],
             "ping_loss":loss,
-            "ping_pid":ping_pid,"ping_output":ping[-500:] if load else ""}
+            "ping_ok":ping_ok if load else None,
+            "ping_rc":ping_rc,
+            "ping_route_ok":ping_route_ok,
+            "ping_route":probes.strip_ansi(ping_route).strip(),
+            "ping_detail":ping_detail,
+            "ping_pid":ping_pid,"ping_output":probes.strip_ansi(ping)[-500:] if load else ""}
 
 
 def main():
@@ -463,6 +1053,74 @@ uci commit firewall
                isinstance(checker_unavailable.get("details"), dict), checker_unavailable)
         firewall_before = guest(router, "uci export firewall")
 
+        wait_for_manager_ready(router, timeout=60)
+        boot_smoke = runtime_smoke_snapshot(router, True)
+        record("fresh target boot registers the manager RPC object with exact signatures and empty repeatable list",
+               smoke_passed(boot_smoke), boot_smoke)
+        guest(router, "/etc/init.d/rpcd restart")
+        time.sleep(1)
+        restarted_smoke = wait_for_manager_ready(router)
+        restarted_smoke["expect_empty"] = True
+        restarted_smoke["list_empty"] = restarted_smoke.get("list_empty", False)
+        restarted_snapshot = runtime_smoke_snapshot(router, True)
+        record("rpcd restart reloads all manager methods without runtime errors",
+               smoke_passed(restarted_smoke) and smoke_passed(restarted_snapshot),
+               {"ready": restarted_smoke, "snapshot": restarted_snapshot})
+        router.reboot(wait_lan=True, timeout=300)
+        cold_smoke = wait_for_manager_ready(router)
+        cold_snapshot = runtime_smoke_snapshot(router, True)
+        record("cold reboot preserves manager object registration and repeatable empty list",
+               smoke_passed(cold_snapshot), {"ready": cold_smoke, "snapshot": cold_snapshot})
+        pd8_probe = guest(router, """set -eu
+mkdir -p /etc/easytier-manager/pending/recovery_probe
+printf 'not-json\\n' > /etc/easytier-manager/pending/recovery_probe/transaction.json
+chmod 0600 /etc/easytier-manager/pending/recovery_probe/transaction.json
+set +e
+/etc/init.d/easytier-manager start >/tmp/etm-init-start.out 2>&1
+init_rc=$?
+/etc/init.d/easytier-manager status >/tmp/etm-init-status.out 2>&1
+status_rc=$?
+set -e
+printf 'init_rc=%s\\n' "$init_rc"
+printf 'status_rc=%s\\n' "$status_rc"
+printf 'status='; cat /tmp/etm-init-status.out
+if test -f /var/run/easytier-manager/start-failure; then
+  printf 'failure=%s\\n' "$(cat /var/run/easytier-manager/start-failure)"
+  printf 'failure_mode=%s\\n' "$(ls -ld /var/run/easytier-manager/start-failure | awk '{print substr($1,2) ":" $3 ":" $4}')"
+else
+  echo failure-marker-missing
+fi
+printf 'failure_dir_mode=%s\\n' "$(ls -ld /var/run/easytier-manager | awk '{print substr($1,2) ":" $3 ":" $4}')"
+if test -f /etc/easytier-manager/pending/recovery_probe/transaction.json; then echo pending-retained; else echo pending-lost; fi
+rm -rf /etc/easytier-manager/pending/recovery_probe
+set +e
+/etc/init.d/easytier-manager start >/tmp/etm-init-recover.out 2>&1
+recovered_rc=$?
+/etc/init.d/easytier-manager status >/tmp/etm-init-status-recovered.out 2>&1
+recovered_status_rc=$?
+set -e
+printf 'recovered_rc=%s\\n' "$recovered_rc"
+printf 'recovered_status_rc=%s\\n' "$recovered_status_rc"
+printf 'recovered_status='; cat /tmp/etm-init-status-recovered.out
+if test ! -e /var/run/easytier-manager/start-failure; then echo marker-cleared; else echo marker-stale; fi
+rm -f /tmp/etm-init-start.out /tmp/etm-init-status.out /tmp/etm-init-recover.out /tmp/etm-init-status-recovered.out
+""")
+        pd8_fields = dict(re.findall(r"^(init_rc|status_rc|status|failure|failure_mode|failure_dir_mode|recovered_rc|recovered_status_rc|recovered_status)=([^\n]*)$",
+                                     pd8_probe, re.M))
+        record("init and rc.common return nonzero on recovery failure, retain pending record, expose degraded status, and recover",
+               pd8_fields.get("init_rc") not in (None, "0") and
+               pd8_fields.get("status_rc") not in (None, "0") and
+               pd8_fields.get("status", "").strip() == "degraded: recovery_failed" and
+               pd8_fields.get("failure") == "recovery_failed" and
+               pd8_fields.get("failure_mode") == "rw-------:root:root" and
+               pd8_fields.get("failure_dir_mode") == "rwx------:root:root" and
+               "pending-retained" in pd8_probe and "pending-lost" not in pd8_probe and
+               pd8_fields.get("recovered_rc") == "0" and
+               pd8_fields.get("recovered_status_rc") == "0" and
+               "degraded" not in pd8_fields.get("recovered_status", "") and
+               "marker-cleared" in pd8_probe and "marker-stale" not in pd8_probe,
+               {"fields": pd8_fields, "probe": pd8_probe})
+
         peer_a = make_peer_config("peer-a", "10.144.0.2", secret_a, "et_peer_a", 11010, 11010)
         peer_b = make_peer_config("peer-b", "10.145.0.2", secret_b, "et_peer_b", 11020, 11020)
         peer.put_file("/etc/easytier-peer/a.toml", peer_a, "0600")
@@ -475,6 +1133,11 @@ uci commit firewall
 
         browser = AdminBrowser("easytier-manager-accept-" + secrets.token_hex(4))
         browser.open("http://192.168.5.1/cgi-bin/luci/")
+        unauth = browser_unauth_check(browser)
+        record("unauthenticated manager route requires real LuCI session and exposes no manager data",
+               unauth["passwordFields"] >= 1 and unauth["usernameFields"] >= 1 and
+               unauth["managerRoot"] == 0 and unauth["managerRows"] == 0 and not unauth["errors"],
+               unauth)
         login = browser_login(browser, password)
         record("authenticated real LuCI manager route loads without browser errors",
                "admin/vpn/easytier-manager" in login["url"] and "EasyTier" in login["heading"] and not login["errors"], login)
@@ -491,7 +1154,13 @@ uci commit firewall
   await page.locator('#etm-create-id').fill('Invalid ID');
   await page.locator('#etm-create').click();
   await page.waitForFunction(() => document.querySelector('#etm-create-id-error')?.textContent, null, {timeout:15000});
-  return JSON.stringify({status:(await page.locator('#etm-create-id-error').innerText()) + ' ' + (await page.locator('#etm-status').innerText().catch(() => ''))});
+  const field = page.locator('#etm-create-id');
+  return JSON.stringify({
+    error:await page.locator('#etm-create-id-error').innerText(),
+    ariaInvalid:await field.getAttribute('aria-invalid'),
+    fieldErrorVisible:await page.locator('#etm-create-id-error').isVisible(),
+    modalOpen:await page.evaluate(() => document.body.classList.contains('modal-overlay-active'))
+  });
 }""", "rpc-error-en.js", timeout=25))
         guest(router, "uci set luci.main.lang='zh-cn' && uci commit luci")
         browser.code("""async page => {
@@ -506,17 +1175,32 @@ uci commit firewall
   await page.locator('#etm-create-id').fill('Invalid ID');
   await page.locator('#etm-create').click();
   await page.waitForFunction(() => document.querySelector('#etm-create-id-error')?.textContent, null, {timeout:15000});
-  return JSON.stringify({status:(await page.locator('#etm-create-id-error').innerText()) + ' ' + (await page.locator('#etm-status').innerText().catch(() => ''))});
+  const field = page.locator('#etm-create-id');
+  const result = {
+    error:await page.locator('#etm-create-id-error').innerText(),
+    ariaInvalid:await field.getAttribute('aria-invalid'),
+    fieldErrorVisible:await page.locator('#etm-create-id-error').isVisible(),
+    modalOpen:await page.evaluate(() => document.body.classList.contains('modal-overlay-active'))
+  };
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {timeout:15000});
+  return JSON.stringify(result);
 }""", "rpc-error-zh.js", timeout=25))
-        languages = {"english": english, "english_error": invalid_en.get("status"),
-                     "chinese": chinese, "chinese_error": invalid_zh.get("status")}
-        record("real browser follows the global LuCI language for menu, page, and RPC errors",
+        record("real browser local validation exposes stable field and ARIA error state in English and Chinese",
+               invalid_en.get("ariaInvalid") == "true" and invalid_en.get("fieldErrorVisible") is True and
+               bool(invalid_en.get("error", "").strip()) and invalid_en.get("modalOpen") is True and
+               invalid_zh.get("ariaInvalid") == "true" and invalid_zh.get("fieldErrorVisible") is True and
+               bool(invalid_zh.get("error", "").strip()) and invalid_zh.get("modalOpen") is True,
+               {"english": invalid_en, "chinese": invalid_zh})
+        languages = {"english": english, "english_error": invalid_en.get("error"),
+                     "chinese": chinese, "chinese_error": invalid_zh.get("error")}
+        record("translation test verifies exact English/Chinese menu, page, privacy, and validation strings",
                english.get("heading") == "EasyTier multi-network manager" and
                english.get("menu") == "EasyTier multi-network manager" and (english.get("privacy") or "").startswith("Privacy mode") and
-               "Local ID must match" in invalid_en.get("status", "") and
+               invalid_en.get("error") == "Local ID must match ^[a-z][a-z0-9_]{0,23}$." and
                chinese.get("heading") == "EasyTier 多网络管理器" and
                chinese.get("menu") == "EasyTier 多网络管理器" and (chinese.get("privacy") or "").startswith("隐私模式") and
-               "Local ID" in invalid_zh.get("status", ""), languages)
+               invalid_zh.get("error") == "本地 ID 必须符合 ^[a-z][a-z0-9_]{0,23}$。", languages)
         translation = guest(router, "find /usr/lib/lua/luci/i18n -maxdepth 1 -type f -name 'easytier-manager.zh-cn.lmo' -print").strip()
         record("Chinese EasyTier manager translation is installed", bool(translation), translation)
         guest(router, f"mv {shlex.quote(translation)} /tmp/easytier-manager.zh-cn.lmo.acceptance-disabled")
@@ -533,29 +1217,61 @@ uci commit firewall
     privacy:(await page.locator('#etm-privacy-toggle').textContent())?.trim(),error:await page.locator('#etm-create-id-error').innerText()});
 }""", "missing-translation-fallback.js", timeout=30))
         fallback_browser.close()
-        record("missing app translations fall back to English while LuCI remains in Chinese",
+        record("missing app translations fall back to exact English while LuCI remains in Chinese",
                "admin/vpn/easytier-manager" in fallback_login["url"] and not fallback_login["errors"] and
                fallback.get("heading") == "EasyTier multi-network manager" and
                fallback.get("menu") == "EasyTier multi-network manager" and
                (fallback.get("privacy") or "").startswith("Privacy mode") and
-               "Local ID must match" in fallback.get("error", ""), fallback)
+               fallback.get("error") == "Local ID must match ^[a-z][a-z0-9_]{0,23}$.", fallback)
         guest(router, f"mv /tmp/easytier-manager.zh-cn.lmo.acceptance-disabled {shlex.quote(translation)}")
+        guest(router, "uci set luci.main.lang='en' && uci commit luci")
+        browser.code("""async page => {
+  await page.goto('http://192.168.5.1/cgi-bin/luci/admin/vpn/easytier-manager', {waitUntil:'networkidle'});
+  await page.locator('#etm-overview-table, .etm-empty-card, #etm-new-join').first().waitFor({timeout:20000});
+}""", "restore-english.js", timeout=30)
         assets = guest(router, """wget -q -O /dev/null http://127.0.0.1/luci-static/resources/view/easytier-manager/overview.js && echo view
 wget -q -O /dev/null http://127.0.0.1/luci-static/resources/easytier-manager/toml-patch.js && echo editor
 """)
         record("LuCI view and bundled TOML editor are served offline", "view" in assets and "editor" in assets)
 
-        rpc_methods = guest(router, "ubus -v list luci.easytier-manager")
         rpc_invalid = json.loads(guest(router, "ubus call luci.easytier-manager create '{\"id\":\"\",\"label\":\"\",\"rpc_port\":15990,\"source\":\"\"}'"))
-        record("manager RPC registers create and returns structured validation errors",
-               "create" in rpc_methods and rpc_invalid.get("ok") is False and
+        rpc_invalid_toml = json.loads(guest(router, "ubus call luci.easytier-manager create '{\"id\":\"rpc_probe_invalid\",\"label\":\"RPC probe\",\"rpc_port\":15990,\"source\":\"x\"}'"))
+        record("manager RPC returns stable structured validation errors for invalid ID and invalid TOML",
+               rpc_invalid.get("ok") is False and
                rpc_invalid.get("code") == "invalid_instance_id" and
                rpc_invalid.get("error") == "The network ID is invalid." and
-               isinstance(rpc_invalid.get("details"), dict), rpc_invalid)
-        rpc_probe = json.loads(guest(router, "ubus call luci.easytier-manager create '{\"id\":\"rpc_probe\",\"label\":\"RPC probe\",\"rpc_port\":15990,\"source\":\"x\"}'"))
-        record("typed manager RPC creates and deletes a synthetic probe with lock release",
-               rpc_probe.get("ok") is False and rpc_probe.get("code") in ("invalid_toml", "invalid_config", "core_config_rejected"),
-               {"create": rpc_probe})
+               isinstance(rpc_invalid.get("details"), dict) and
+               rpc_invalid_toml.get("ok") is False and
+               rpc_invalid_toml.get("code") == "invalid_toml" and
+               isinstance(rpc_invalid_toml.get("error"), str) and
+               isinstance(rpc_invalid_toml.get("details"), dict),
+               {"invalid_id": rpc_invalid, "invalid_toml": rpc_invalid_toml})
+        probe_source = make_managed_source("rpc_probe", "openwrt", "accept-rpc-probe", secret_c,
+                                           "10.153.0.1/24", "et_rpc_probe", 11090, 15990, [])
+        router.put_file("/tmp/rpc-probe-create.json", json.dumps({
+            "id": "rpc_probe", "label": "RPC probe", "rpc_port": 15990, "source": probe_source}))
+        rpc_probe = json.loads(guest(router, "ubus call luci.easytier-manager create \"$(cat /tmp/rpc-probe-create.json)\""))
+        probe_list_created = json.loads(guest(router, "ubus call luci.easytier-manager list '{}'"))["instances"]
+        probe_created_row = next((row for row in probe_list_created if row["id"] == "rpc_probe"), {})
+        probe_files_created = guest(router, """test -s /etc/easytier-manager/active/rpc_probe.toml && test -s /etc/easytier-manager/last_good/rpc_probe.toml && echo files-created
+test ! -e /var/run/easytier-manager-operation.lock && echo lock-released""")
+        probe_delete_gen, probe_delete_rev = rpc_tokens(router, "rpc_probe")
+        rpc_probe_deleted = json.loads(guest(router, "ubus call luci.easytier-manager delete " +
+            shlex.quote(json.dumps({"id": "rpc_probe", "expected_generation": probe_delete_gen,
+                                    "expected_revision": probe_delete_rev}))))
+        probe_list_after = json.loads(guest(router, "ubus call luci.easytier-manager list '{}'"))["instances"]
+        probe_cleanup = guest(router, """test ! -e /etc/easytier-manager/active/rpc_probe.toml && test ! -e /etc/easytier-manager/last_good/rpc_probe.toml &&
+test ! -e /var/run/easytier-manager-operation.lock && test ! -e /etc/easytier-manager/pending/rpc_probe && ! uci -q get easytier_manager.rpc_probe >/dev/null && echo probe-cleaned""")
+        record("typed manager RPC creates and deletes a synthetic probe with files and lock checks",
+               rpc_probe.get("ok") is True and rpc_probe.get("enabled") is False and
+               re.fullmatch(r"[0-9a-f]{16}", rpc_probe.get("generation", "")) is not None and
+               rpc_probe.get("revision") == 1 and probe_created_row.get("id") == "rpc_probe" and
+               probe_created_row.get("enabled") is False and "files-created" in probe_files_created and
+               "lock-released" in probe_files_created and rpc_probe_deleted.get("ok") is True and
+               not any(row["id"] == "rpc_probe" for row in probe_list_after) and
+               "probe-cleaned" in probe_cleanup,
+               {"create": rpc_probe, "created_row": probe_created_row, "delete": rpc_probe_deleted,
+                "files": probe_files_created, "cleanup": probe_cleanup})
 
         guest(router, "mkdir -p /var/run/easytier-manager-operation.lock && touch -t 200001010000 /var/run/easytier-manager-operation.lock")
         stale_lock_reply = json.loads(guest(router,
@@ -570,43 +1286,126 @@ wget -q -O /dev/null http://127.0.0.1/luci-static/resources/easytier-manager/tom
                "stale-lock-cleared" in stale_lock_state and fresh_lock_reply.get("code") == "manager_busy",
                {"stale_lock":stale_lock_reply,"fresh_lock":fresh_lock_reply,"stale_lock_state":stale_lock_state})
 
+        space_source = make_managed_source("space_probe", "openwrt", "accept-space", secret_c,
+                                           "10.152.0.1/24", "et_net_space", 11070, 15991, [],
+                                           padding_comments=24)
+        router.put_file("/tmp/space-validate.json", json.dumps({"id": "space_probe", "source": space_source, "rpc_port": 15991}))
+        router.put_file("/tmp/space-create.json", json.dumps({
+            "id": "space_probe", "label": "Space probe", "rpc_port": 15991, "source": space_source}))
         storage_failure = guest(router, """set -eu
-mount -t tmpfs -o size=4096,nr_inodes=64 tmpfs /etc/easytier-manager/active
+validate=$(ubus call luci.easytier-manager validate "$(cat /tmp/space-validate.json)")
+printf 'validated-start\\n%s\\nvalidated-end\\n' "$validate"
+mount -t tmpfs -o size=4096,mode=0700 tmpfs /etc/easytier-manager/active
 trap 'umount /etc/easytier-manager/active' EXIT
-source=$(awk 'BEGIN { for (i=0; i<8192; i++) printf "x" }')
-request=$(printf '{\"id\":\"space_probe\",\"label\":\"Space probe\",\"rpc_port\":15991,\"source\":\"%s\"}' "$source")
-reply=$(ubus call luci.easytier-manager create "$request")
+reply=$(ubus call luci.easytier-manager create "$(cat /tmp/space-create.json)")
 umount /etc/easytier-manager/active
 trap - EXIT
-printf '%s\\n' "$reply"
+printf 'reply-start\\n%s\\nreply-end\\n' "$reply"
 if uci -q get easytier_manager.space_probe >/dev/null; then echo section-present; else echo section-absent; fi
-test ! -e /etc/easytier-manager/active/space_probe.toml
-echo no-partial-active
+test ! -e /etc/easytier-manager/active/space_probe.toml && echo no-partial-active
+test ! -e /etc/easytier-manager/last_good/space_probe.toml && echo no-partial-good
+test ! -e /etc/easytier-manager/pending/space_probe && echo no-pending
+test ! -e /var/run/easytier-manager-operation.lock && echo lock-released
+test -d /etc/easytier-manager/active && test "$(ls -ld /etc/easytier-manager/active | awk '{print substr($1,2) ":" $3 ":" $4}')" = 'rwx------:root:root' && echo active-dir-healthy
 """)
-        storage_reply = json.loads(storage_failure.split("section-absent", 1)[0].strip())
-        record("full active storage rejects creation without committing partial state",
-               storage_reply.get("ok") is False and storage_reply.get("code") in ("create_failed", "state_write_failed", "invalid_toml", "invalid_config", "tmp_staging_failed") and
+        storage_validate = marked_json(storage_failure, "validated-start", "validated-end")
+        storage_reply = marked_json(storage_failure, "reply-start", "reply-end")
+        record("validated TOML creation fails at target active write stage and rolls back without partial state",
+               storage_validate.get("ok") is True and storage_reply.get("ok") is False and
+               storage_reply.get("code") == "create_failed" and
+               storage_reply.get("details", {}).get("rollback_completed") is True and
                isinstance(storage_reply.get("error"), str) and
-               isinstance(storage_reply.get("details"), dict) and
                "section-absent" in storage_failure and "section-present" not in storage_failure and
-               "no-partial-active" in storage_failure,
-               {"reply":storage_reply,"section_absent":"section-absent" in storage_failure,
-                "partial_active_absent": "no-partial-active" in storage_failure})
+               all(marker in storage_failure for marker in
+                   ("no-partial-active", "no-partial-good", "no-pending", "lock-released", "active-dir-healthy")),
+               {"validate": storage_validate, "reply": storage_reply,
+                "rollback_markers": [line for line in storage_failure.splitlines() if line in
+                                     ("section-absent", "no-partial-active", "no-partial-good", "no-pending",
+                                      "lock-released", "active-dir-healthy")]})
+        guest(router, "rm -f /tmp/space-validate.json /tmp/space-create.json /tmp/rpc-probe-create.json")
+
+        modal_tests = browser_modal_contract_tests(browser)
+        modal_cycles = modal_tests.get("cycles", [])
+        modal_passed = (
+            modal_tests.get("initialNullLeaves") == 0 and modal_tests.get("initialNullText") is False and
+            modal_tests.get("initialNullModalLeaves") == 0 and
+            modal_tests.get("openOverlay") is True and modal_tests.get("persistentOnOpen") == 1 and
+            modal_tests.get("dialogRole") == "dialog" and modal_tests.get("ariaModal") == "true" and
+            modal_tests.get("modeDescCount") == 2 and modal_tests.get("modeDescDisplay") == ["block", "block"] and
+            all(width > 40 for width in modal_tests.get("modeDescWidths", [])) and
+            modal_tests.get("formRowCount", 0) >= 7 and
+            len((modal_tests.get("formRowColumns") or "none").split()) >= 2 and
+            modal_tests.get("formRowColumns") not in ("none", "") and
+            float((modal_tests.get("bodyPadding") or "0px").split()[0].removesuffix("px")) >= 10 and
+            modal_tests.get("footerButtons") == 3 and modal_tests.get("detailsPresent") == 1 and
+            modal_tests.get("detailsOpen") is True and
+            modal_tests.get("initialBanner", {}).get("hidden") is True and
+            modal_tests.get("initialBanner", {}).get("display") == "none" and
+            modal_tests.get("initialBanner", {}).get("text") == "" and
+            modal_tests.get("focusInsideOnOpen") is True and modal_tests.get("tabWrapsInside") is True and
+            modal_tests.get("transportBanner", {}).get("hidden") is False and
+            modal_tests.get("transportBanner", {}).get("display") != "none" and
+            modal_tests.get("transportBanner", {}).get("role") == "alert" and
+            bool(modal_tests.get("transportBanner", {}).get("text", "").strip()) and
+            "etm-banner-error" in modal_tests.get("transportBanner", {}).get("className", "") and
+            modal_tests.get("transportStatus", {}).get("error") is True and
+            modal_tests.get("buttonsEnabled") is True and
+            modal_tests.get("retained") == {
+                "label": "Transport probe", "id": "transport_probe", "name": "accept-transport",
+                "secret": "transport-secret-123", "ipv4": "10.154.0.1/24", "device": "et_transport",
+                "rpcPort": "15992", "listenPort": "11080"} and
+            modal_tests.get("modalStillOpen") is True and modal_tests.get("aborted") == 1 and
+            modal_tests.get("afterEscape", {}).get("overlayOpen") is False and
+            modal_tests.get("afterEscape", {}).get("sameNode") is True and
+            modal_tests.get("afterEscape", {}).get("modalCount") == 1 and
+            modal_tests.get("afterEscape", {}).get("modalChildren") == 0 and
+            modal_tests.get("afterEscape", {}).get("focusId") == "etm-new-join" and
+            len(modal_cycles) == 3 and all(
+                cycle.get("emptySecret") is True and cycle.get("bannerHidden") is True and
+                cycle.get("sameNode") is True and cycle.get("focusId") == "etm-new-join"
+                for cycle in modal_cycles) and
+            modal_tests.get("afterRefreshFocusId") == "etm-new-join"
+        )
+        record("real browser modal layout, transport feedback, persistent node, focus restoration and safe reopen",
+               modal_passed, modal_tests)
+
+        notification_tests = browser_notification_recovery_test(browser)
+        baseline_alerts = notification_tests.get("initialAlerts", 0)
+        notification_passed = (
+            notification_tests.get("firstError", {}).get("alerts") == baseline_alerts + 1 and
+            notification_tests.get("firstError", {}).get("aborted", 0) >= 1 and
+            bool(notification_tests.get("firstError", {}).get("status", "").strip()) and
+            notification_tests.get("secondError", {}).get("aborted", 0) >= 2 and
+            notification_tests.get("secondError", {}).get("alerts") == baseline_alerts + 1 and
+            notification_tests.get("afterModalCycles", {}).get("alerts") == baseline_alerts + 1 and
+            notification_tests.get("afterPollInterval", {}).get("alerts") == baseline_alerts + 1 and
+            notification_tests.get("afterPollInterval", {}).get("statusError") is True and
+            notification_tests.get("afterRecovery", {}).get("alerts") == baseline_alerts + 1 and
+            notification_tests.get("afterRecovery", {}).get("errorAlerts") == 0 and
+            notification_tests.get("afterRecovery", {}).get("statusError") is False and
+            bool(notification_tests.get("afterRecovery", {}).get("status", "").strip()) and
+            notification_tests.get("afterRecovery", {}).get("bannerErrors") == 0 and
+            notification_tests.get("afterNewError", {}).get("alerts") == baseline_alerts + 2 and
+            notification_tests.get("afterNewError", {}).get("errorAlerts") == 1 and
+            notification_tests.get("afterNewError", {}).get("statusError") is True and
+            notification_tests.get("afterNewError", {}).get("aborted", 0) >= 1
+        )
+        record("real browser dedupes polling failures, survives modal cycles, and clears error notices after recovery",
+               notification_passed, notification_tests)
 
         a_created = browser_create(browser, {"id":"net_a","label":"Synthetic A","name":"accept-a","secret":secret_a,
             "address":"10.144.0.1/24","device":"et_net_a","rpc_port":15901,"listen_port":11010,
             "peer":"tcp://198.51.100.20:11010\nudp://198.51.100.20:11010"})
+        record("browser creates A as a disabled network",
+               a_created["selected"] and not a_created["failed"] and a_created.get("overlayOpen") is False and
+               a_created.get("persistentModalCount") == 1 and a_created.get("focusId") == "etm-new-join" and
+               not a_created.get("inlineError") and not a_created.get("pageErrors"), a_created)
+        initial_good = guest(router, "cmp -s /etc/easytier-manager/active/net_a.toml /etc/easytier-manager/last_good/net_a.toml && echo first-create-copy")
+        record("create initializes last_good equal to active",
+               "first-create-copy" in initial_good,
+               {"last_good_matches_active": "first-create-copy" in initial_good})
         a_created["stun"] = browser_disable_stun(browser, "net_a")
-        record("browser creates A as a disabled network", a_created["selected"] and not a_created["failed"], a_created)
-        browser.code("async page => { await page.locator('[data-edit=\"net_a\"]').click(); await page.locator('#etm-tab-acl').click(); for (const s of await page.locator('.etm-acl-card select').all()) await s.selectOption('1'); await page.locator('#etm-tab-toml').click(); await page.locator('#etm-editor-save').click(); await page.waitForFunction(() => !document.querySelector('#etm-editor-save'), null, {timeout:30000}); }")
-        _gen_a, _rev_a = rpc_tokens(router, "net_a")
-        _src_a = guest(router, "cat /etc/easytier-manager/active/net_a.toml")
-        valid_a = json.loads(guest(router, "ubus call luci.easytier-manager validate " + shlex.quote(json.dumps({"id":"net_a","source":_src_a,"rpc_port":15901,"expected_generation":_gen_a,"expected_revision":_rev_a})), timeout=30))
-        if valid_a.get("ok") is not True:
-            valid_a["core_check"] = guest(router, "/usr/bin/easytier-core --check-config -c /etc/easytier-manager/active/net_a.toml 2>&1; echo core_rc=$?")
-            valid_a["manager_check"] = guest(router, "/usr/bin/easytier-manager-tomlcheck --check-file /etc/easytier-manager/active/net_a.toml 2>&1; echo manager_rc=$?")
-            valid_a["active"] = guest(router, "cat /etc/easytier-manager/active/net_a.toml")
-        record("backend accepts the browser-generated A configuration with Core", valid_a.get("ok") is True, valid_a)
+        a_acl = browser_chain_action(browser, "net_a", 0, 1)
         monitor_script = """i=0
 while [ "$i" -lt 35 ]; do
   printf 'sample=%s time=%s procs=%s ' "$i" "$(date +%s)" "$(pidof easytier-core 2>/dev/null)" >>/tmp/easytier-manager-watch.log
@@ -623,10 +1422,22 @@ done
         guest(router, "date +%s >/tmp/easytier-manager-apply-start")
         applied_a = browser_apply(browser, False)
         guest(router, "date +%s >/tmp/easytier-manager-apply-done")
-        initial_good = guest(router, "cmp -s /etc/easytier-manager/active/net_a.toml /etc/easytier-manager/last_good/net_a.toml && echo first-apply-copy")
-        record("create initializes last_good equal to active",
-               applied_a["completed"] and not applied_a["failed"] and "first-apply-copy" in initial_good,
-               {"apply":applied_a["status"],"last_good_matches_active":"first-apply-copy" in initial_good})
+        a_acl_after = guest(router, "grep '^default_action' /etc/easytier-manager/active/net_a.toml")
+        record("browser saves A ACL and STUN changes through the editor and updates last_good",
+               applied_a["completed"] and not applied_a["failed"] and
+               a_acl.get("chainCount") == 3 and all(v == "1" for v in a_acl.get("actions", [])) and
+               a_acl.get("sourceActions") == ["1", "1", "1"] and
+               [line for line in a_acl_after.splitlines() if line] == ["default_action = 1"] * 3 and
+               guest(router, "grep -Fq 'stun_servers = []' /etc/easytier-manager/last_good/net_a.toml && echo good-prev") == "good-prev",
+               {"apply":applied_a, "acl":a_acl, "active_acl":a_acl_after})
+        _gen_a, _rev_a = rpc_tokens(router, "net_a")
+        _src_a = guest(router, "cat /etc/easytier-manager/active/net_a.toml")
+        valid_a = json.loads(guest(router, "ubus call luci.easytier-manager validate " + shlex.quote(json.dumps({"id":"net_a","source":_src_a,"rpc_port":15901,"expected_generation":_gen_a,"expected_revision":_rev_a})), timeout=30))
+        if valid_a.get("ok") is not True:
+            valid_a["core_check"] = guest(router, "/usr/bin/easytier-core --check-config -c /etc/easytier-manager/active/net_a.toml 2>&1; echo core_rc=$?")
+            valid_a["manager_check"] = guest(router, "/usr/bin/easytier-manager-tomlcheck --check-file /etc/easytier-manager/active/net_a.toml 2>&1; echo manager_rc=$?")
+            valid_a["active"] = guest(router, "cat /etc/easytier-manager/active/net_a.toml")
+        record("backend accepts the browser-generated A configuration with Core", valid_a.get("ok") is True, valid_a)
         _gen_a2, _rev_a2 = rpc_tokens(router, "net_a")
         enabled_a = json.loads(guest(router, "ubus call luci.easytier-manager set_enabled " + shlex.quote(json.dumps({"id":"net_a","enabled":True,"expected_generation":_gen_a2,"expected_revision":_rev_a2})), timeout=60))
         runtime_a = ""
@@ -728,8 +1539,8 @@ uci commit firewall
         router_a_state = guest(router, "/usr/bin/easytier-cli -p 127.0.0.1:15901 -o json peer 2>&1")
         record("A and its synthetic peer establish an EasyTier peer route", "10.144.0.2" in router_a_state and "10.144.0.1" in peer_a_state,
                {"router": router_a_state[:1200], "peer": peer_a_state[:1200]})
-        ping_a = guest(router, "ping -c 3 -W 2 10.144.0.2", timeout=30)
-        record("A reaches its synthetic peer over EasyTier", "3 packets transmitted" in ping_a and "0% packet loss" in ping_a, ping_a[-250:])
+        ping_a = ping_probe(router, "10.144.0.2", "et_net_a", 3, True)
+        record("A reaches its synthetic peer over the exact EasyTier device", ping_a["ok"], ping_a)
 
         b_created = browser_create(browser, {"id":"net_b","label":"Synthetic B","name":"accept-b","secret":secret_b,
             "address":"10.145.0.1/24","device":"et_net_b","rpc_port":15902,"listen_port":11020,
@@ -746,16 +1557,67 @@ uci commit firewall
                async_cases["staleDiagnosisDiscarded"] and async_cases["intercepted"], async_cases)
         record("real browser serializes apply while a request is pending",
                async_cases["controlsLocked"] and async_cases["applyCalls"] == 1, async_cases)
-        browser.code("async page => { await page.locator('[data-edit=\"net_b\"]').click(); await page.locator('#etm-tab-acl').click(); for (const s of await page.locator('.etm-acl-card select').all()) await s.selectOption('1'); await page.locator('#etm-tab-toml').click(); await page.locator('#etm-editor-save').click(); await page.waitForFunction(() => !document.querySelector('#etm-editor-save'), null, {timeout:30000}); }")
+        b_acl_source = browser_chain_action(browser, "net_b", 0, 1)
+        b_acl_apply = browser_apply(browser, True)
         _gen_b0, _rev_b0 = rpc_tokens(router, "net_b")
-        guest(router, "ubus call luci.easytier-manager set_enabled " + shlex.quote(json.dumps({"id":"net_b","enabled":True,"expected_generation":_gen_b0,"expected_revision":_rev_b0})), timeout=60)
-        applied_b = {"completed": True, "failed": False, "status": "enabled via set_enabled"}
-        record("browser applies and enables B", applied_b["completed"] and not applied_b["failed"], applied_b)
+        b_config_before = guest(router, "sha256sum /etc/easytier-manager/active/net_b.toml /etc/easytier-manager/last_good/net_b.toml")
+        applied_b = browser_enable_network(browser, "net_b")
+        b_config_after = guest(router, "sha256sum /etc/easytier-manager/active/net_b.toml /etc/easytier-manager/last_good/net_b.toml")
+        b_active_actions = guest(router, "grep '^default_action' /etc/easytier-manager/active/net_b.toml")
+        b_capture = applied_b.get("requestCaptured", [])
+        enable_request = {}
+        enable_response = {}
+        enable_request_info = decode_rpc_request_body(b_capture[0]["body"]) if b_capture else {}
+        enable_request_args = next((item for item in enable_request_info.get("dicts", [])
+                                    if item.get("id") == "net_b" and "enabled" in item), {})
+        try:
+            enable_response = decode_rpc_http_response(b_capture[0]["responseText"]) if b_capture else {}
+        except Exception:
+            enable_response = {}
+        enable_request = {
+            "url": b_capture[0]["url"] if b_capture else "",
+            "method": b_capture[0]["method"] if b_capture else "",
+            "status": b_capture[0]["status"] if b_capture else 0,
+            "methodPresent": "set_enabled" in enable_request_info.get("strings", []),
+            "objectPresent": "luci.easytier-manager" in enable_request_info.get("strings", []),
+            "args": enable_request_args,
+        }
+        backend_b_rows = json.loads(guest(router, "ubus call luci.easytier-manager list '{}'"))["instances"]
+        backend_b_row = next((row for row in backend_b_rows if row["id"] == "net_b"), {})
         status_b = json.loads(guest(router, "ubus call service list '{\"name\":\"easytier-manager\"}'"))['easytier-manager']['instances']
         a_pid = status_b.get('net_a', {}).get('pid')
         b_pid = status_b.get('net_b', {}).get('pid')
-        ping_b = guest(router, "ping -c 3 -W 2 10.145.0.2", timeout=30)
-        record("B reaches its synthetic peer while A remains managed", "3 packets transmitted" in ping_b and "0% packet loss" in ping_b and bool(a_pid) and bool(b_pid), ping_b[-250:])
+        ping_b = ping_probe(router, "10.145.0.2", "et_net_b", 3, True)
+        enable_request_ok = (
+            len(b_capture) == 1 and enable_request["status"] == 200 and
+            enable_request["methodPresent"] and enable_request["objectPresent"] and
+            enable_request_args.get("id") == "net_b" and enable_request_args.get("enabled") is True and
+            enable_request_args.get("expected_generation") == _gen_b0 and
+            int(enable_request_args.get("expected_revision", -1)) == _rev_b0)
+        enable_response_ok = (
+            isinstance(enable_response, dict) and enable_response.get("ok") is True and
+            enable_response.get("id") == "net_b" and enable_response.get("changed") is True and
+            enable_response.get("enabled") is True and
+            int(enable_response.get("revision", -1)) == _rev_b0 + 1 and
+            isinstance(enable_response.get("pid"), int) and enable_response.get("pid", 0) > 1)
+        record("browser applies ACL and enables B with verified request, response, PID, token, config and traffic",
+               not b_acl_apply["failed"] and b_acl_apply["completed"] and
+               b_acl_source["actions"] == ["1"] * 3 and b_acl_source["sourceActions"] == ["1"] * 3 and
+               applied_b["completed"] and not applied_b["failed"] and enable_request_ok and enable_response_ok and
+               backend_b_row.get("enabled") is True and backend_b_row.get("running") is True and
+               backend_b_row.get("local_ready") is True and backend_b_row.get("generation") == _gen_b0 and
+               backend_b_row.get("revision") == _rev_b0 + 1 and backend_b_row.get("pid") == enable_response.get("pid") and
+               b_pid == enable_response.get("pid") and bool(a_pid) and bool(b_pid) and
+               b_config_before == b_config_after and
+               [line for line in b_active_actions.splitlines() if line] == ["default_action = 1"] * 3 and
+               ping_b["ok"],
+               {"browser_enable": {k:v for k,v in applied_b.items() if k != "requestCaptured"},
+                "request": enable_request, "response": enable_response,
+                "backend_row": backend_b_row, "a_pid": a_pid, "b_pid": b_pid,
+                "config_unchanged_during_enable": b_config_before == b_config_after,
+                "active_actions": [line.strip() for line in b_active_actions.splitlines() if line],
+                "traffic": ping_b})
+        record("B reaches its synthetic peer while A remains managed", ping_b["ok"] and bool(a_pid) and bool(b_pid), ping_b)
         tun_b_before = guest(router, "ip tuntap show dev et_net_b; ip -o -4 addr show dev et_net_b")
         tun_b_plain = re.sub(r"\x1b\[[0-9;]*m", "", tun_b_before)
         record("manager creates a persistent TUN before starting Core", "tun persist" in tun_b_plain and "10.145.0.1/24" in tun_b_plain, tun_b_before)
@@ -767,80 +1629,89 @@ uci commit firewall
         # Apply a deny ACL to A, prove it blocks the peer reply, then restore allow.
         acl_deny_source = browser_chain_action(browser, "net_a", 0, 2)
         acl_deny_apply = browser_apply(browser, True)
-        denied_ping = guest(router, "ping -c 2 -W 1 10.144.0.2 >/tmp/acl-deny.log 2>&1; rc=$?; cat /tmp/acl-deny.log; echo ping_rc=$rc")
+        denied_ping = ping_probe(router, "10.144.0.2", "et_net_a", 2, False)
         denied_acl = guest(router, "grep '^default_action' /etc/easytier-manager/active/net_a.toml")
         record("A's inbound default-deny ACL blocks synthetic peer traffic", acl_deny_apply["completed"] and
-               not acl_deny_apply["failed"] and "100% packet loss" in denied_ping and
-               "ping_rc=1" in denied_ping and acl_deny_source["actions"] == ["2"] * 3 and
+               not acl_deny_apply["failed"] and denied_ping["ok"] and
+               acl_deny_source["actions"] == ["2"] * 3 and
                acl_deny_source["sourceActions"] == ["2"] * 3 and
                [line for line in denied_acl.splitlines() if line] == ["default_action = 2"] * 3,
-               {"apply":acl_deny_apply["status"],"ping":denied_ping[-250:],"form_chains":acl_deny_source["chainCount"],
+               {"apply":acl_deny_apply["status"],"ping":denied_ping,"form_chains":acl_deny_source["chainCount"],
                 "actions":acl_deny_source["actions"],"source_actions":acl_deny_source["sourceActions"]})
         acl_allow_source = browser_chain_action(browser, "net_a", 0, 1)
         acl_allow_apply = browser_apply(browser, True)
-        allowed_ping = guest(router, """for n in $(seq 1 30); do
-  if ping -q -c 1 -W 2 10.144.0.2 >/tmp/acl-allow.log 2>&1; then cat /tmp/acl-allow.log; echo peer-ready; exit 0; fi
-  sleep 1
-done
-cat /tmp/acl-allow.log
-echo peer-not-ready
-""", timeout=45)
+        allowed_ping = wait_route_ping(router, "10.144.0.2", "et_net_a", timeout=30)
         allowed_acl = guest(router, "grep '^default_action' /etc/easytier-manager/active/net_a.toml")
         record("A ACL allow restores the permitted peer path", acl_allow_apply["completed"] and
-               not acl_allow_apply["failed"] and re.search(r"(^|[^0-9])0% packet loss", allowed_ping) is not None and
-               "peer-ready" in allowed_ping and acl_allow_source["actions"] == ["1"] * 3 and
+               not acl_allow_apply["failed"] and allowed_ping["ok"] and
+               acl_allow_source["actions"] == ["1"] * 3 and
                acl_allow_source["sourceActions"] == ["1"] * 3 and
                [line for line in allowed_acl.splitlines() if line] == ["default_action = 1"] * 3,
-               {"apply":acl_allow_apply["status"],"ping":allowed_ping[-250:],"form_chains":acl_allow_source["chainCount"],
+               {"apply":acl_allow_apply["status"],"ping":allowed_ping,"form_chains":acl_allow_source["chainCount"],
                 "actions":acl_allow_source["actions"],"source_actions":acl_allow_source["sourceActions"],
                 "active_actions":[line.strip() for line in allowed_acl.splitlines() if line]})
         a_pid = json.loads(guest(router, "ubus call service list '{\"name\":\"easytier-manager\"}'"))['easytier-manager']['instances']['net_a']['pid']
 
         cross_route = guest(peer, "ip route replace 10.145.0.99/32 dev et_peer_a && ip route get 10.145.0.99")
         router_b_route = guest(router, "ip route get 10.145.0.99; cat /proc/sys/net/ipv4/ip_forward")
-        cross_route_plain = re.sub(r"\x1b\[[0-9;]*m", "", cross_route)
-        router_b_route_plain = re.sub(r"\x1b\[[0-9;]*m", "", router_b_route)
+        cross_route_plain = probes.strip_ansi(cross_route)
+        router_b_route_plain = probes.strip_ansi(router_b_route)
         tx_before = guest(router, "ip -s link show dev et_net_b | awk '/TX:/ {getline; print $2; exit}'").strip()
-        cross_network = guest(peer, "ping -c 2 -W 1 10.145.0.99 >/tmp/cross-network.log 2>&1; rc=$?; cat /tmp/cross-network.log; echo ping_rc=$rc")
+        cross_network = ping_probe(peer, "10.145.0.99", "et_peer_a", 2, False)
         time.sleep(1)
         tx_after = guest(router, "ip -s link show dev et_net_b | awk '/TX:/ {getline; print $2; exit}'").strip()
+        lan_route_result = common.run_in_peer_root("ordinary", ["ip", "route", "get", "10.144.0.2"], timeout=10)
+        lan_route_plain = probes.strip_ansi(lan_route_result.stdout + lan_route_result.stderr)
+        lan_route_ok = probes.route_uses_device(lan_route_plain, "eth0")
         lan_result = common.run_in_peer_root("ordinary", ["ping", "-c", "2", "-W", "1", "10.144.0.2"], timeout=10)
-        wan_positive = guest(router, "ping -c 1 -W 1 198.51.100.20 >/tmp/wan-positive.log 2>&1; rc=$?; cat /tmp/wan-positive.log; echo ping_rc=$rc")
+        lan_ping_output = lan_result.stdout + lan_result.stderr
+        lan_ping_ok, lan_ping_detail = probes.ping_outcome(lan_ping_output, lan_result.returncode, 2, False)
+        wan_positive = ping_probe(router, "198.51.100.20", "eth1", 1, True)
         guest(router, """nft add table inet etm_lab
 nft 'add chain inet etm_lab output { type filter hook output priority -20; policy accept; }'
 ip route replace 203.0.113.250/32 via 198.51.100.20 dev eth1
 nft 'add rule inet etm_lab output oifname "eth1" ip daddr 203.0.113.250 icmp type echo-request counter drop'
 """)
-        wan_blocked = guest(router, "ping -c 2 -W 1 203.0.113.250 >/tmp/wan-blocked.log 2>&1; rc=$?; cat /tmp/wan-blocked.log; echo ping_rc=$rc; nft list chain inet etm_lab output")
+        wan_blocked = ping_probe(router, "203.0.113.250", "eth1", 2, False)
+        nft_chain = guest(router, "nft list chain inet etm_lab output")
         time.sleep(1)
         lan_capture_path = WORK / "logs/router-lan-icmp.capture"
         wan_capture_path = WORK / "logs/router-wan-icmp.capture"
         lan_capture = lan_capture_path.read_text(errors="replace") if lan_capture_path.exists() else ""
         wan_capture = wan_capture_path.read_text(errors="replace") if wan_capture_path.exists() else ""
         record("forwarding from A into B is denied by separate native firewall zones", "dev et_peer_a" in cross_route_plain and
-               "dev et_net_b" in router_b_route_plain and "10.145.0.99" in router_b_route_plain and "ping_rc=1" in cross_network and
-               "100% packet loss" in cross_network and tx_before == tx_after,
-               {"peer_route":cross_route_plain,"router_route":router_b_route_plain,"result":cross_network[-500:],
+               "dev et_net_b" in router_b_route_plain and "10.145.0.99" in router_b_route_plain and
+               cross_network["ok"] and tx_before == tx_after,
+               {"peer_route":cross_route_plain,"router_route":router_b_route_plain,"result":cross_network,
                 "b_tun_tx_packets_before":tx_before,"b_tun_tx_packets_after":tx_after})
-        record("ordinary LAN client cannot forward into EasyTier A", lan_result.returncode != 0 and
+        record("ordinary LAN client cannot forward into EasyTier A", lan_route_ok and lan_ping_ok and
                "10.144.0.2" in lan_capture and "192.168.5.92" in lan_capture,
-               {"ping_rc":lan_result.returncode,"ping":(lan_result.stdout + lan_result.stderr)[-250:],"capture":lan_capture[-1600:]})
-        wan_counter = re.search(r"counter packets ([0-9]+)", wan_blocked)
+               {"route":lan_route_plain,"ping_rc":lan_result.returncode,"ping":probes.strip_ansi(lan_ping_output)[-250:],
+                "ping_outcome":lan_ping_detail,"capture":lan_capture[-1600:]})
+        wan_counter = re.search(r"counter packets ([0-9]+)", nft_chain)
+        # A locally generated packet dropped by the OUTPUT nft rule can surface as
+        # an immediate ping sendto EPERM instead of a timeout summary; the nft
+        # counter and absent destination packet independently confirm the block.
+        wan_blocked_confirmed = (wan_blocked["route_ok"] is True and wan_blocked["ping_ok"] is False and
+                                 ("missing_parseable_summary" in str(wan_blocked.get("detail", {}).get("reason")) or
+                                  "100% packet loss" in wan_blocked.get("output", "") or
+                                  "Operation not permitted" in wan_blocked.get("output", "")))
         record("local WAN capture sees only synthetic control and confirms blocked RFC 5737 traffic",
-               "198.51.100.20" in wan_positive and "ping_rc=1" in wan_blocked and
+               wan_positive["ok"] and wan_blocked_confirmed and
                wan_counter is not None and int(wan_counter.group(1)) >= 1 and
                "198.51.100.10" in wan_capture and "198.51.100.20" in wan_capture and "203.0.113.250" not in wan_capture,
-               {"control":wan_positive[-250:],"blocked":wan_blocked[-500:],"capture":wan_capture[-1600:]})
+               {"control":wan_positive,"blocked":wan_blocked,"nft_chain":nft_chain[-500:],"capture":wan_capture[-1600:]})
 
         # Keep A probes running for the full B transaction so the checks overlap the restart window.
         guest(peer, """rm -f /tmp/a-during-b.log /tmp/a-during-b.stop
 cat >/tmp/a-during-b.sh <<'EOF'
 while [ ! -e /tmp/a-during-b.stop ]; do
   started=$(date +%s)
-  if ping -q -c 1 -W 2 10.144.0.1 >/tmp/a-during-b-last.log 2>&1; then rc=0; else rc=$?; fi
-  printf '%s %s ' "$started" "$rc" >>/tmp/a-during-b.log
-  grep -o '[0-9][0-9]*% packet loss' /tmp/a-during-b-last.log >>/tmp/a-during-b.log || true
-  printf '\\n' >>/tmp/a-during-b.log
+  route="$(ip route get 10.144.0.1 2>/dev/null)"
+  case " $route " in *" dev et_peer_a "*) route_ok=1;; *) route_ok=0;; esac
+  if ping -I et_peer_a -q -c 1 -W 2 10.144.0.1 >/tmp/a-during-b-last.log 2>&1; then rc=0; else rc=$?; fi
+  loss=$(grep -o '[0-9][0-9]*% packet loss' /tmp/a-during-b-last.log | tail -n 1)
+  printf '%s %s %s %s\\n' "$started" "$rc" "$route_ok" "$loss" >>/tmp/a-during-b.log
   sleep 1
 done
 EOF
@@ -850,20 +1721,46 @@ echo $! >/tmp/a-during-b.pid
 """)
         time.sleep(2)
         ping_window_start = int(guest(peer, "date +%s").strip().splitlines()[-1])
+        _gen_b_before_edit, _rev_b_before_edit = rpc_tokens(router, "net_b")
         edit_b = json_result(browser.code("""async page => {
+  const captured = [];
+  const waiters = [];
+  const onResponse = response => {
+    const request = response.request();
+    const body = request.postData() || '';
+    if (body.includes('apply') && body.includes('net_b')) {
+      waiters.push(response.text().then(text => captured.push({
+        url:request.url(), method:request.method(), status:response.status(), body, responseText:text
+      })).catch(() => {}));
+    }
+  };
+  page.on('response', onResponse);
   await page.locator('[data-edit="net_b"]').click();
-  await page.locator('#etm-toml-source').waitFor({timeout:30000});
+  await page.locator('#etm-editor-save').waitFor({timeout:30000});
   await page.locator('#etm-tab-general').click();
+  const policy = page.locator('#etm-edit-secret-mode');
+  const replacement = page.locator('#etm-edit-new-secret');
+  for (const mode of ['keep', 'replace', 'clear', 'keep']) {
+    await policy.selectOption(mode);
+    await replacement.waitFor({state:'attached'});
+    if (await replacement.isVisible() !== (mode === 'replace'))
+      throw new Error('Unexpected replacement secret field visibility in ' + mode + ' mode');
+  }
   await page.locator('#etm-edit-hostname').fill('accept-b-updated');
   await page.locator('#etm-edit-hostname').dispatchEvent('change');
   await page.locator('#etm-tab-toml').click();
   const sourceAfterEdit = await page.locator('#etm-toml-source').inputValue();
+  await page.locator('#etm-status').evaluate(el => { el.textContent = ''; el.classList.remove('alert-message-error'); });
   await page.locator('#etm-editor-save').click();
   await page.waitForFunction(() => !document.querySelector('#etm-editor-save') ||
     document.querySelector('#etm-status')?.classList.contains('alert-message-error'), null, {timeout:60000});
+  await page.waitForTimeout(150);
+  await Promise.all(waiters);
+  page.off('response', onResponse);
   return JSON.stringify({status:(await page.locator('#etm-status').innerText().catch(() => '')),
     failed:await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
-    patched:sourceAfterEdit.includes('hostname = "accept-b-updated"')});
+    patched:sourceAfterEdit.includes('hostname = "accept-b-updated"'),
+    requestCaptured:captured});
 }""", "edit-b.js", timeout=80))
         ping_window_end = int(guest(peer, "date +%s").strip().splitlines()[-1])
         ping_finish = guest(peer, "touch /tmp/a-during-b.stop; for n in $(seq 1 10); do kill -0 \"$(cat /tmp/a-during-b.pid)\" 2>/dev/null || break; sleep 1; done; cat /tmp/a-during-b.log", timeout=20)
@@ -872,16 +1769,60 @@ echo $! >/tmp/a-during-b.pid
         after_b_pid = after_b.get('net_b', {}).get('pid')
         manager_log_b = guest(router, "logread | grep -Ei 'rpcd|procd|easytier-manager' | tail -n 60")
         tun_b_after = guest(router, "ip tuntap show dev et_net_b 2>&1; ip -o -4 addr show dev et_net_b 2>&1")
-        samples_during_apply = [line for line in ping_finish.splitlines()
-                                if len(line.split()) >= 3 and ping_window_start <= int(line.split()[0]) <= ping_window_end]
-        all_a_probes_succeeded = bool(samples_during_apply) and all("0% packet loss" in line for line in samples_during_apply)
+        parsed_probes = []
+        for line in ping_finish.splitlines():
+            record_probe = probes.parse_shell_probe_record(line)
+            if record_probe is not None and ping_window_start <= record_probe["start"] <= ping_window_end:
+                parsed_probes.append(record_probe)
+        all_a_probes_succeeded = (
+            bool(parsed_probes) and
+            all(item.get("route_ok") is True and item["rc"] == 0 and item["loss_percent"] == 0.0
+                for item in parsed_probes))
+        edit_capture = edit_b.get("requestCaptured", [])
+        edit_request_info = decode_rpc_request_body(edit_capture[0]["body"]) if edit_capture else {}
+        edit_request_args = next((item for item in edit_request_info.get("dicts", [])
+                                  if item.get("id") == "net_b" and "source" in item), {})
+        edit_source = edit_request_args.get("source", "")
+        edit_request_summary = {
+            "url": edit_capture[0]["url"] if edit_capture else "",
+            "method": edit_capture[0]["method"] if edit_capture else "",
+            "status": edit_capture[0]["status"] if edit_capture else 0,
+            "methodPresent": "apply" in edit_request_info.get("strings", []),
+            "objectPresent": "luci.easytier-manager" in edit_request_info.get("strings", []),
+            "id": edit_request_args.get("id"),
+            "label": edit_request_args.get("label"),
+            "expected_generation": edit_request_args.get("expected_generation"),
+            "expected_revision": edit_request_args.get("expected_revision"),
+            "sourceLength": len(edit_source),
+            "sourceHasUpdatedHostname": 'hostname = "accept-b-updated"' in edit_source,
+        }
+        edit_response = {}
+        try:
+            edit_response = decode_rpc_http_response(edit_capture[0]["responseText"]) if edit_capture else {}
+        except Exception:
+            edit_response = {}
+        edit_request_ok = (
+            len(edit_capture) == 1 and edit_request_summary["status"] == 200 and
+            edit_request_summary["methodPresent"] and edit_request_summary["objectPresent"] and
+            edit_request_summary["id"] == "net_b" and
+            edit_request_summary["expected_generation"] == _gen_b_before_edit and
+            int(edit_request_summary["expected_revision"] or -1) == _rev_b_before_edit and
+            edit_request_summary["sourceHasUpdatedHostname"])
+        edit_response_ok = (
+            isinstance(edit_response, dict) and edit_response.get("ok") is True and
+            edit_response.get("id") == "net_b" and edit_response.get("enabled") is True and
+            edit_response.get("unchanged") is False and
+            int(edit_response.get("revision", -1)) == _rev_b_before_edit + 1 and
+            edit_response.get("pid") == after_b_pid and after_b_pid != b_pid)
         record("B Apply replaces only B while A PID and live traffic remain stable",
-               not edit_b["failed"] and edit_b.get("patched") is True and after_a_pid == a_pid and
-               after_b_pid != b_pid and all_a_probes_succeeded,
-               {"apply":edit_b["status"],"instances":after_b,"manager_log":manager_log_b,"tun_before":tun_b_before,"tun_after":tun_b_after,
+               not edit_b["failed"] and edit_b.get("patched") is True and
+               edit_request_ok and edit_response_ok and
+               after_a_pid == a_pid and after_b_pid != b_pid and all_a_probes_succeeded,
+               {"apply":edit_b["status"],"request":edit_request_summary,"response":edit_response,
+                "instances":after_b,"manager_log":manager_log_b,"tun_before":tun_b_before,"tun_after":tun_b_after,
                 "a_pid_stable":after_a_pid == a_pid,
                 "b_pid_changed":after_b_pid != b_pid,"ping_window":[ping_window_start,ping_window_end],
-                "successful_a_samples_during_apply":samples_during_apply,
+                "successful_a_samples_during_apply":parsed_probes,
                 "continuous_a_ping_log":ping_finish})
 
         _gen_b_r, _rev_b_r = rpc_tokens(router, "net_b")
@@ -911,7 +1852,10 @@ printf '\\ninvalid = [\\n' >> /etc/easytier-manager/last_good/net_b.toml
         ui_invalid_restore = browser_menu_confirm(browser, "net_b", "Restore last good")
         guest(router, "mv /etc/easytier-manager/recovery-before-ui-invalid-restore.toml /etc/easytier-manager/last_good/net_b.toml")
         record("browser keeps the localized restore error after refreshing status",
-               ui_invalid_restore["failed"] and "无法校验上一可用配置" in ui_invalid_restore["status"],
+               ui_invalid_restore["failed"] and
+               any(message in ui_invalid_restore["status"] for message in (
+                   "The last known good configuration could not be validated.",
+                   "上一可用配置无法校验。")),
                ui_invalid_restore)
 
         # The prior active version is the last-good recovery target.
@@ -954,7 +1898,9 @@ printf '\\ninvalid = [\\n' >> /etc/easytier-manager/last_good/net_b.toml
             states = json.loads(guest(router, "ubus call service list '{\"name\":\"easytier-manager\"}'"))['easytier-manager']['instances']
             state = states.get("net_c", {})
             record("C " + ("enable" if expected else "disable") + " is isolated to C",
-                   bool(state.get("running")) is expected, {"ui":browser.code("async page => await page.locator('#etm-status').innerText()"), "running":state.get("running")})
+                   bool(state.get("running")) is expected,
+                   {"ui":json_result(browser.code("async page => JSON.stringify({text: await page.locator('#etm-status').innerText()})", "c-status.js", timeout=20)).get("text"),
+                    "running":state.get("running")})
             tun_c = guest(router, "ip tuntap show dev et_net_c 2>&1; ip -o -4 addr show dev et_net_c 2>&1; ip -o link show dev et_net_c 2>&1")
             tun_c_plain = re.sub(r"\x1b\[[0-9;]*m", "", tun_c)
             if expected:
@@ -966,43 +1912,48 @@ printf '\\ninvalid = [\\n' >> /etc/easytier-manager/last_good/net_b.toml
 
         # Duplicate listener ports are rejected before they can become active.
         dup = browser_create(browser, {"id":"net_d","label":"Synthetic D","name":"accept-d","secret":secret_c,
-            "address":"10.147.0.1/24","device":"et_net_d","rpc_port":15904,"listen_port":11020,"peer":""})
+            "address":"10.147.0.1/24","device":"et_net_d","rpc_port":15904,"listen_port":11031,"peer":""})
         path_listener = json_result(browser.code("""async page => {
   await page.locator('[data-edit="net_d"]').click();
-  await page.locator('#etm-toml-source').waitFor({timeout:30000});
   await page.locator('#etm-tab-toml').click();
+  await page.locator('#etm-toml-source').waitFor({timeout:30000});
   const editor = page.locator('#etm-toml-source');
   const source = await editor.inputValue();
-  await editor.fill(source.replace('tcp://0.0.0.0:11020', 'ws://0.0.0.0:11020/')
-    .replace('udp://0.0.0.0:11020', 'wss://0.0.0.0:11020/path'));
+  await editor.fill(source.replace('tcp://0.0.0.0:11031', 'ws://0.0.0.0:11020/')
+    .replace('udp://0.0.0.0:11031', 'wss://0.0.0.0:11020/path'));
   await page.locator('#etm-status').evaluate(el => { el.textContent = 'pending'; });
   await page.locator('#etm-editor-save').click();
   const status = page.locator('#etm-status');
-  let message = '';
   let failed = false;
   for (let attempt = 0; attempt < 60; attempt++) {
-    message = await status.innerText();
     failed = await status.evaluate(el => el.classList.contains('alert-message-error'));
-    if (failed || !document.querySelector('#etm-editor-save')) break;
+    if (failed || (await page.locator('#etm-editor-save').count()) === 0) break;
     await page.waitForTimeout(250);
   }
-  return JSON.stringify({saved:!failed,
-    websocketPath:(await editor.inputValue().catch(() => '')).includes('ws://0.0.0.0:11020/') || source.replace('tcp://0.0.0.0:11020', 'ws://0.0.0.0:11020/').includes('ws://0.0.0.0:11020/')});
+  return JSON.stringify({saved:!failed, failed,
+    status:await status.innerText().catch(() => ''),
+    errorClass:await status.evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
+    websocketPath:(await editor.inputValue().catch(() => '')).includes('ws://0.0.0.0:11020/') || source.replace('tcp://0.0.0.0:11031', 'ws://0.0.0.0:11020/').includes('ws://0.0.0.0:11020/')});
 }""", "listener-path-edit.js", timeout=25))
-        failed_apply = {"completed": path_listener["saved"], "failed": not path_listener["saved"],
-                        "status": "" if path_listener["saved"] else "save rejected duplicate ws/wss path listener port"}
         _gen_d, _rev_d = rpc_tokens(router, "net_d")
         _src_d = guest(router, "cat /etc/easytier-manager/active/net_d.toml")
-        _dup_src = _src_d.replace("tcp://0.0.0.0:11020", "ws://0.0.0.0:11020/").replace("udp://0.0.0.0:11020", "wss://0.0.0.0:11020/path")
+        _dup_src = _src_d.replace("tcp://0.0.0.0:11031", "ws://0.0.0.0:11020/").replace("udp://0.0.0.0:11031", "wss://0.0.0.0:11020/path")
         duplicate_rpc = json.loads(guest(router, "ubus call luci.easytier-manager validate " + shlex.quote(json.dumps({"id":"net_d","source":_dup_src,"rpc_port":15904,"expected_generation":_gen_d,"expected_revision":_rev_d})), timeout=30))
         active_after_dup = guest(router, "cat /etc/easytier-manager/active/net_d.toml")
         path_listener["active_unchanged"] = (active_after_dup == _src_d)
         record("server rejects duplicate EasyTier listener port on apply and validate without changing active",
-               path_listener["websocketPath"] and path_listener.get("active_unchanged") is True and
+               not dup["failed"] and dup["selected"] and
+               path_listener["websocketPath"] and path_listener["errorClass"] is True and
+               bool(path_listener["status"].strip()) and path_listener["failed"] is True and
+               path_listener["saved"] is False and path_listener.get("active_unchanged") is True and
                duplicate_rpc.get("code") == "listener_port_conflict" and bool(duplicate_rpc.get("error")) and
                isinstance(duplicate_rpc.get("details"), dict),
-               {"path_listener":path_listener,"browser":failed_apply,"rpc":duplicate_rpc})
-        browser.code("async page => { await page.locator('[data-menu=\"net_d\"]').click(); await page.locator('.etm-dropdown-menu button').last().click(); await page.locator('#etm-confirm-ok').click(); await page.waitForFunction(() => !document.querySelector('[data-edit=\"net_d\"]'), null, {timeout:60000}); }", timeout=80)
+               {"create":dup,"path_listener":path_listener,"rpc":duplicate_rpc})
+        deleted_dup = browser_delete_network(browser, "net_d", reload_first=True)
+        record("browser deletes rejected duplicate-listener network D from the reloaded overview",
+               deleted_dup["completed"] and not deleted_dup["failed"] and
+               deleted_dup["overlayOpen"] is False and deleted_dup["persistentModalCount"] == 1 and
+               deleted_dup["focusId"] == "etm-refresh", deleted_dup)
 
         guest(router, "ip tuntap add dev et_foreign mode tun user root && ip link set dev et_foreign alias acceptance-foreign && ip addr add 10.149.0.1/24 dev et_foreign && ip link set dev et_foreign up")
         foreign_before = guest(router, "ip tuntap show dev et_foreign; ip -o -4 addr show dev et_foreign; ip -o link show dev et_foreign")
@@ -1013,12 +1964,10 @@ printf '\\ninvalid = [\\n' >> /etc/easytier-manager/last_good/net_b.toml
         f_enable = json.loads(guest(router, "ubus call luci.easytier-manager set_enabled " + shlex.quote(json.dumps({"id":"net_f","enabled":True,"expected_generation":_gen_f,"expected_revision":_rev_f})), timeout=60))
         record("manager refuses to start an instance on an unowned persistent TUN", f_enable.get("ok") is False,
                {"create":f_created["status"],"enable":f_enable})
-        browser.code("""async page => {
-  await page.locator('[data-menu="net_f"]').click();
-  await page.locator('.etm-dropdown-menu button').last().click();
-  await page.locator('#etm-confirm-ok').click();
-  await page.waitForFunction(() => !document.querySelector('[data-edit="net_f"]'), null, {timeout:60000});
-}""", "delete-foreign.js", timeout=80)
+        deleted_foreign = browser_delete_network(browser, "net_f")
+        record("browser deletes rejected foreign-TUN network F",
+               deleted_foreign["completed"] and not deleted_foreign["failed"],
+               deleted_foreign)
         foreign_after = guest(router, "ip tuntap show dev et_foreign; ip -o -4 addr show dev et_foreign; ip -o link show dev et_foreign; test ! -e /etc/easytier-manager/devices/et_foreign && echo no-manager-marker")
         foreign_before_plain = re.sub(r"\x1b\[[0-9;]*m", "", foreign_before)
         foreign_after_plain = re.sub(r"\x1b\[[0-9;]*m", "", foreign_after)
@@ -1035,12 +1984,11 @@ printf '\\ninvalid = [\\n' >> /etc/easytier-manager/last_good/net_b.toml
         _gen_e, _rev_e = rpc_tokens(router, "net_e")
         e_enable = json.loads(guest(router, "ubus call luci.easytier-manager set_enabled " + shlex.quote(json.dumps({"id":"net_e","enabled":True,"expected_generation":_gen_e,"expected_revision":_rev_e})), timeout=60))
         record("tokened Enable starts E before deletion", e_enable.get("ok") is True, e_enable)
-        browser.code("""async page => {
-  await page.locator('[data-menu="net_e"]').click();
-  await page.locator('.etm-dropdown-menu button').last().click();
-  await page.locator('#etm-confirm-ok').click();
-  await page.waitForFunction(() => !document.querySelector('[data-edit="net_e"]'), null, {timeout:60000});
-}""", timeout=80)
+        # The RPC enable advanced the backend revision; reload the overview so the
+        # browser delete uses the fresh revision rather than exercising stale UI state.
+        deleted_e = browser_delete_network(browser, "net_e", reload_first=True)
+        record("browser deletes enabled network E through confirm dialog",
+               deleted_e["completed"] and not deleted_e["failed"], deleted_e)
         e_rows = json.loads(guest(router, "ubus call luci.easytier-manager list '{}'"))["instances"]
         e_device = guest(router, "test ! -e /sys/class/net/et_net_e && test ! -e /etc/easytier-manager/devices/et_net_e && echo device-and-marker-absent")
         record("deleting E removes its managed Core, config and persistent TUN",
@@ -1057,8 +2005,11 @@ printf '\\ninvalid = [\\n' >> /etc/easytier-manager/last_good/net_b.toml
                 "prometheus_text_length":len(prometheus_text) if isinstance(prometheus_text, str) else 0})
         diag = json_result(browser.code("""async page => {
   await page.locator('[data-diag="net_a"]').click();
-  await page.waitForFunction(() => document.querySelector('.modal .etm-diag-sections')?.innerText?.length > 10, null, {timeout:60000});
-  return JSON.stringify({status:await page.locator('.modal').innerText()});
+  await page.waitForFunction(() => document.querySelectorAll('.modal .etm-diag-sections .etm-diag-section').length >= 10, null, {timeout:60000});
+  const status = await page.locator('.modal').innerText();
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {timeout:15000});
+  return JSON.stringify({status, closed:true});
 }""", "diagnose-a.js", timeout=80))
         diag_status = diag["status"]
         diag_data = json.loads(direct_diag)
@@ -1084,9 +2035,12 @@ printf '\\ninvalid = [\\n' >> /etc/easytier-manager/last_good/net_b.toml
                    isinstance(error.get("error"), str) and isinstance(error.get("details"), dict)
                    for error in diagnostic_errors),
                diagnostic_errors)
+        localized_diag = (
+            all(label in diag_status for label in ("Local instance & kernel interface", "Readiness", "Traffic & metrics")) or
+            all(label in diag_status for label in ("本地实例与内核接口", "就绪状态", "流量与指标"))
+        )
         record("browser diagnostics are rendered with global LuCI translations",
-               "本地实例与内核接口" in diag_status and "就绪状态" in diag_status and "流量与指标" in diag_status,
-               diag_status[:3000])
+               localized_diag, diag_status[:3000])
         rpc_public = guest(router, "ubus call luci.easytier-manager list '{}' && ubus call luci.easytier-manager diagnose '{\"id\":\"net_a\"}'")
         serialized = json.dumps(diag_data, ensure_ascii=False) + rpc_public
         record("diagnostics are PID-bound and redact source, Core config and test secrets",
@@ -1121,13 +2075,13 @@ trap - EXIT
         privacy = json_result(browser.code("""async page => {
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:async value => { window.etmCopiedStatus = value; }}}));
   await page.locator('[data-diag="net_a"]').click();
-  await page.waitForFunction(() => document.querySelector('.modal .etm-diag-sections')?.innerText?.length > 10, null, {timeout:60000});
+  await page.waitForFunction(() => document.querySelectorAll('.modal .etm-diag-sections .etm-diag-section').length >= 10, null, {timeout:60000});
   await page.locator('#etm-copy-diag').click();
   await page.waitForFunction(() => typeof window.etmCopiedStatus === 'string', null, {timeout:5000});
   const diagCopy = JSON.parse(await page.evaluate(() => window.etmCopiedStatus));
-  window.etmCopiedStatus = undefined;
+  await page.evaluate(() => { window.etmCopiedStatus = undefined; });
   await page.keyboard.press('Escape').catch(() => {});
-  await page.waitForFunction(() => !document.querySelector('.modal'), null, {timeout:15000}).catch(() => {});
+  await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {timeout:15000}).catch(() => {});
   await page.locator('#etm-privacy-toggle').click();
   await page.waitForFunction(() => document.querySelector('#etm-privacy-toggle')?.getAttribute('aria-pressed') === 'true', null, {timeout:15000});
   await page.locator('#etm-copy-status').click();
@@ -1297,7 +2251,8 @@ rm -f /etc/easytier-manager/orphan-cleanup-active-net_c.toml /etc/easytier-manag
                               len(item["start"]["pids"]) == item["instances_expected"] and
                               len(item["end"]["pids"]) == item["instances_expected"] and
                               item["end"]["rss_kb"] > 0 and item["end"]["threads"] > 0 and
-                              (item["load"] == "idle" or item["ping_loss"] == "0% packet loss")
+                              (item["load"] == "idle" or
+                               (item.get("ping_ok") is True and item.get("ping_route_ok") is True))
                               for item in measurements)
         record("candidate Core memory and CPU are measured idle and under light load at 1/2/4 instances",
                resources_valid, measurements)
@@ -1348,15 +2303,18 @@ rm -f /etc/easytier-manager/orphan-cleanup-active-net_c.toml /etc/easytier-manag
             if expected_reboot_ids.issubset(reboot_ids) and all(running_rows[id].get("local_ready") is True for id in expected_reboot_ids):
                 break
             time.sleep(1)
-        ping_after_upgrade = guest(router, "ping -c 3 -W 2 10.144.0.2", timeout=30)
-        ping_b_after_upgrade = guest(router, "ping -c 3 -W 2 10.145.0.2", timeout=30)
-        record("real same-version sysupgrade cold-boots all enabled manager instances and preserves A traffic",
+        ping_after_upgrade = ping_probe(router, "10.144.0.2", "et_net_a", 3, True, timeout=30)
+        ping_b_after_upgrade = ping_probe(router, "10.145.0.2", "et_net_b", 3, True, timeout=30)
+        post_upgrade_smoke = runtime_smoke_snapshot(router, False)
+        record("real same-version sysupgrade cold-boots enabled instances and preserves RPC registration and A/B traffic",
                expected_reboot_ids.issubset(reboot_ids) and
                all(running_rows[id].get("local_ready") is True for id in expected_reboot_ids) and
-               "0% packet loss" in ping_after_upgrade and "0% packet loss" in ping_b_after_upgrade,
+               smoke_passed(post_upgrade_smoke) and
+               ping_after_upgrade["ok"] and ping_b_after_upgrade["ok"],
                {"running_ids":sorted(reboot_ids),"local_ready":{id:running_rows[id].get("local_ready") for id in expected_reboot_ids if id in running_rows},
-                "a_ping_loss_zero":"0% packet loss" in ping_after_upgrade,
-                "b_ping_loss_zero":"0% packet loss" in ping_b_after_upgrade})
+                "rpc_smoke":post_upgrade_smoke,
+                "a_ping":ping_after_upgrade,
+                "b_ping":ping_b_after_upgrade})
 
         result = {"suite":"easytier-manager-final-image","checks":checks,
                   "summary":{"passed":sum(row["result"]=="PASS" for row in checks),"failed":sum(row["result"]!="PASS" for row in checks),"complete":True}}

@@ -15,7 +15,8 @@ const tmp_parent = '/var/run/easytier-manager';
 const tmp_dir = tmp_parent + '/tmp';
 const max_source = 65536;
 
-let core_version_cache = undefined;
+let core_version_cache = null;
+let core_version_cache_loaded = false;
 
 function failure(code, error, details) {
 	let result = { ok: false, code: code, error: error, details: {} };
@@ -208,8 +209,8 @@ function public_stats(value) {
 
 function public_vpn_portal(value) {
 	if (type(value) != 'object') return null;
-	let result = {};
-	if (type(value.vpn_type) == 'string' && length(value.vpn_type) <= 32)
+	let result = { vpn_type: null, connected_clients: null };
+	if (type(value.vpn_type) == 'string' && length(value.vpn_type) <= 32 && value.vpn_type != 'null')
 		result.vpn_type = value.vpn_type;
 	if (type(value.connected_clients) == 'int')
 		result.connected_clients = value.connected_clients;
@@ -276,9 +277,21 @@ function inspect_config(id) {
 	return read_json_command('/usr/bin/easytier-manager-tomlcheck --inspect-active ' + id + ' 2>/dev/null');
 }
 
+function core_version_uncached() {
+	let process = fs.popen('/usr/bin/easytier-core --version 2>/dev/null', 'r');
+	if (!process) return null;
+	let output = trim(process.read('all') || '');
+	if (process.close() != 0 || !match(output, /^[a-zA-Z0-9_.+ -]{1,128}$/)) return null;
+	return output;
+}
+
 function core_version() {
-	if (core_version_cache === undefined)
-		core_version_cache = core_version_uncached();
+	if (!core_version_cache_loaded) {
+		let version = core_version_uncached();
+		if (version == null) return null;
+		core_version_cache = version;
+		core_version_cache_loaded = true;
+	}
 	return core_version_cache;
 }
 
@@ -376,6 +389,93 @@ function sweep_stale_tmp_files() {
 		}
 	}
 	catch (e) {}
+}
+
+
+
+
+
+
+function port_available(uci, id, port) {
+	for (let other in instances(uci)) {
+		if (other['.name'] != id && int('' + (other.rpc_port || '0')) == port)
+			return false;
+	}
+	return true;
+}
+
+function ipv4_to_uint(value) {
+	let parts = split('' + value, '.');
+	if (length(parts) != 4) return null;
+	let result = 0;
+	for (let part in parts) {
+		if (!match(part, /^[0-9]{1,3}$/)) return null;
+		let octet = int(part);
+		if (octet < 0 || octet > 255) return null;
+		result = result * 256 + octet;
+	}
+	return result;
+}
+
+function ipv4_range(value) {
+	let bits = split('' + value, '/');
+	let addr = ipv4_to_uint(bits[0]);
+	if (addr == null) return null;
+	let prefix = length(bits) > 1 ? int(bits[1]) : 32;
+	if (prefix < 0 || prefix > 32) return null;
+	let size = 1;
+	for (let i = prefix; i < 32; i++) size *= 2;
+	let block = addr % size;
+	let start = addr - block;
+	return { start: start, end: start + size - 1 };
+}
+
+function ipv4_cidrs_overlap(a, b) {
+	let ra = ipv4_range(a);
+	let rb = ipv4_range(b);
+	if (!ra || !rb) return false;
+	return ra.start <= rb.end && rb.start <= ra.end;
+}
+
+function configuration_conflict(id, candidate, rpc_port) {
+	let uci = manager_uci();
+	let port = rpc_port;
+	if (port == null) {
+		let own = section(uci, id);
+		port = own ? int('' + (own.rpc_port || '0')) : 0;
+	}
+	if (port && !port_available(uci, id, port))
+		return failure('rpc_port_conflict', 'The RPC port is already assigned to another network.');
+	for (let marker in fs.glob(device_dir + '/*')) {
+		let device = path_name(marker);
+		if (device == candidate.dev_name && trim(fs.readfile(marker, 64) || '') != id) {
+			let owner_active = path_for(active_dir, trim(fs.readfile(marker, 64) || ''));
+			if (owner_active && exists(owner_active)) {
+				let owner_meta = inspect_config(trim(fs.readfile(marker, 64) || ''));
+				if (owner_meta && owner_meta.ok === true && owner_meta.dev_name == candidate.dev_name)
+					return failure('tun_device_conflict', 'The TUN device name is already used by another network.');
+			}
+		}
+	}
+	for (let other in instances(uci)) {
+		let other_id = other['.name'];
+		if (other_id == id || !exists(path_for(active_dir, other_id)))
+			continue;
+		let metadata = inspect_config(other_id);
+		if (!metadata || metadata.ok !== true)
+			return failure('config_unavailable', 'Another network configuration is unavailable.');
+		let proposed_ports = candidate.listener_ports || [];
+		let current_ports = metadata.listener_ports || [];
+		if (metadata.dev_name == candidate.dev_name)
+			return failure('tun_device_conflict', 'The TUN device name is already used by another network.');
+		if (ipv4_cidrs_overlap(metadata.ipv4, candidate.ipv4))
+			return failure('tun_ipv4_conflict', 'The TUN IPv4 address is already used by another network.');
+		for (let candidate_port in proposed_ports)
+			for (let current_port in current_ports)
+				if (candidate_port == current_port)
+					return failure('listener_port_conflict', 'An EasyTier listener port is already used by another network.');
+	}
+	return null;
 }
 
 function validate_source(id, source, rpc_port, locked) {
@@ -523,6 +623,21 @@ function process_identity(id, uci, state, known_instance) {
 	}
 }
 
+function interface_has_address(device, expected) {
+	if (!match(device, /^[a-zA-Z0-9_.-]{1,15}$/) || !expected) return false;
+	let output = fs.popen('/sbin/ip -o -4 addr show dev ' + device + ' 2>/dev/null', 'r');
+	if (!output) return false;
+	let lines = split(output.read('all') || '', '\n');
+	for (let line in lines) {
+		let fields = split(trim(line), /\s+/);
+		for (let i = 0; i < length(fields) - 1; i++) {
+			if (fields[i] == 'inet' && split(fields[i + 1], '/')[0] == split(expected, '/')[0])
+				return true;
+		}
+	}
+	return false;
+}
+
 function runtime_ready(id, metadata, uci, failure_state) {
 	let details;
 	try { details = inspect_config(id); }
@@ -532,7 +647,7 @@ function runtime_ready(id, metadata, uci, failure_state) {
 		return null;
 	}
 	let reason_code = 'core_process_not_confirmed';
-	for (let attempt = 0; attempt < 160; attempt++) {
+	for (let attempt = 0; attempt < 40; attempt++) {
 		touch_heartbeat();
 		try {
 			let identity_state = {};
@@ -552,7 +667,7 @@ function runtime_ready(id, metadata, uci, failure_state) {
 		}
 		catch (e) {}
 		try {
-			let delay = fs.popen('/bin/sleep 0.25', 'r');
+			let delay = fs.popen('/bin/sleep 1', 'r');
 			if (delay) { delay.read('all'); delay.close(); }
 			uci.load(cfg);
 		}
@@ -570,20 +685,6 @@ function service_action(id, action) {
 	return process.close() == 0;
 }
 
-function interface_has_address(device, expected) {
-	if (!match(device, /^[a-zA-Z0-9_.-]{1,15}$/) || !expected) return false;
-	let output = fs.popen('/sbin/ip -o -4 addr show dev ' + device + ' 2>/dev/null', 'r');
-	if (!output) return false;
-	let lines = split(output.read('all') || '', '\n');
-	for (let line in lines) {
-		let fields = split(trim(line), /\s+/);
-		for (let i = 0; i < length(fields) - 1; i++) {
-			if (fields[i] == 'inet' && split(fields[i + 1], '/')[0] == split(expected, '/')[0])
-				return true;
-		}
-	}
-	return false;
-}
 
 function interface_counters(device) {
 	let result = {};
@@ -596,13 +697,6 @@ function interface_counters(device) {
 	return result;
 }
 
-function core_version_uncached() {
-	let process = fs.popen('/usr/bin/easytier-core --version 2>/dev/null', 'r');
-	if (!process) return null;
-	let output = trim(process.read('all') || '');
-	if (process.close() != 0 || !match(output, /^[a-zA-Z0-9_.+ -]{1,128}$/)) return null;
-	return output;
-}
 
 
 
@@ -688,13 +782,13 @@ function restore_transaction_metadata(id, record, uci) {
 }
 
 function wait_stopped(id) {
-	for (let attempt = 0; attempt < 40; attempt++) {
+	for (let attempt = 0; attempt < 10; attempt++) {
 		touch_heartbeat();
 		let state = service_state();
 		let instance = state.instances && state.instances[id] ? state.instances[id] : {};
 		let pid = int('' + (instance.pid ?? 0));
 		if ((instance.running !== true && !pid) || (pid > 1 && !exists('/proc/' + pid))) return true;
-		let delay = fs.popen('/bin/sleep 0.25', 'r');
+		let delay = fs.popen('/bin/sleep 1', 'r');
 		if (delay) { delay.read('all'); delay.close(); }
 	}
 	return false;
@@ -863,87 +957,10 @@ function begin_locked(callback) {
 	return result;
 }
 
-function port_available(uci, id, port) {
-	for (let other in instances(uci)) {
-		if (other['.name'] != id && int('' + (other.rpc_port || '0')) == port)
-			return false;
-	}
-	return true;
-}
 
-function ipv4_to_uint(value) {
-	let parts = split('' + value, '.');
-	if (length(parts) != 4) return null;
-	let result = 0;
-	for (let part in parts) {
-		if (!match(part, /^[0-9]{1,3}$/)) return null;
-		let octet = int(part);
-		if (octet < 0 || octet > 255) return null;
-		result = result * 256 + octet;
-	}
-	return result;
-}
 
-function ipv4_range(value) {
-	let bits = split('' + value, '/');
-	let addr = ipv4_to_uint(bits[0]);
-	if (addr == null) return null;
-	let prefix = length(bits) > 1 ? int(bits[1]) : 32;
-	if (prefix < 0 || prefix > 32) return null;
-	let size = 1;
-	for (let i = prefix; i < 32; i++) size *= 2;
-	let block = addr % size;
-	let start = addr - block;
-	return { start: start, end: start + size - 1 };
-}
 
-function ipv4_cidrs_overlap(a, b) {
-	let ra = ipv4_range(a);
-	let rb = ipv4_range(b);
-	if (!ra || !rb) return false;
-	return ra.start <= rb.end && rb.start <= ra.end;
-}
 
-function configuration_conflict(id, candidate, rpc_port) {
-	let uci = manager_uci();
-	let port = rpc_port;
-	if (port == null) {
-		let own = section(uci, id);
-		port = own ? int('' + (own.rpc_port || '0')) : 0;
-	}
-	if (port && !port_available(uci, id, port))
-		return failure('rpc_port_conflict', 'The RPC port is already assigned to another network.');
-	for (let marker in fs.glob(device_dir + '/*')) {
-		let device = path_name(marker);
-		if (device == candidate.dev_name && trim(fs.readfile(marker, 64) || '') != id) {
-			let owner_active = path_for(active_dir, trim(fs.readfile(marker, 64) || ''));
-			if (owner_active && exists(owner_active)) {
-				let owner_meta = inspect_config(trim(fs.readfile(marker, 64) || ''));
-				if (owner_meta && owner_meta.ok === true && owner_meta.dev_name == candidate.dev_name)
-					return failure('tun_device_conflict', 'The TUN device name is already used by another network.');
-			}
-		}
-	}
-	for (let other in instances(uci)) {
-		let other_id = other['.name'];
-		if (other_id == id || !exists(path_for(active_dir, other_id)))
-			continue;
-		let metadata = inspect_config(other_id);
-		if (!metadata || metadata.ok !== true)
-			return failure('config_unavailable', 'Another network configuration is unavailable.');
-		let proposed_ports = candidate.listener_ports || [];
-		let current_ports = metadata.listener_ports || [];
-		if (metadata.dev_name == candidate.dev_name)
-			return failure('tun_device_conflict', 'The TUN device name is already used by another network.');
-		if (ipv4_cidrs_overlap(metadata.ipv4, candidate.ipv4))
-			return failure('tun_ipv4_conflict', 'The TUN IPv4 address is already used by another network.');
-		for (let candidate_port in proposed_ports)
-			for (let current_port in current_ports)
-				if (candidate_port == current_port)
-					return failure('listener_port_conflict', 'An EasyTier listener port is already used by another network.');
-	}
-	return null;
-}
 
 function finalize_transaction(id, uci) {
 	if (!mark_transaction_committed(id)) {
@@ -1486,8 +1503,7 @@ const methods = {
 			vpn_portal = safe_diagnostic('vpn_portal', function() {
 				let raw = read_json_command(prefix + 'vpn-portal 2>/dev/null');
 				if (raw == null) return null;
-				let cleaned = public_vpn_portal(raw);
-				return cleaned && (cleaned.vpn_type != null || cleaned.connected_clients != null) ? cleaned : null;
+				return public_vpn_portal(raw);
 			}, { vpn_type: null, connected_clients: null }, diagnostic_errors, function(v) { return v == null; });
 			mapped_listeners = safe_diagnostic('mapped_listeners', function() {
 				let raw = read_json_data(prefix + 'mapped-listener list 2>/dev/null');

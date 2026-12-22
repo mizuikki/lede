@@ -6,6 +6,23 @@ START=98
 manager_service=easytier-manager
 tomlcheck=/usr/bin/easytier-manager-tomlcheck
 ip=/sbin/ip
+failure_file=/var/run/easytier-manager/start-failure
+
+record_start_failure() {
+	local code="$1" directory temporary
+	directory="${failure_file%/*}"
+	mkdir -p "$directory" || return 1
+	chmod 0700 "$directory" || return 1
+	temporary="$failure_file.new"
+	rm -f "$temporary"
+	printf '%s\n' "$code" >"$temporary" || return 1
+	chmod 0600 "$temporary" || { rm -f "$temporary"; return 1; }
+	mv -f "$temporary" "$failure_file" || { rm -f "$temporary"; return 1; }
+}
+
+clear_start_failure() {
+	rm -f "$failure_file" "$failure_file.new"
+}
 
 valid_id() {
 	case "$1" in
@@ -66,6 +83,11 @@ ensure_persistent_tun() {
 	printf '%s\n' "$existing" | grep -Eq '(^|[[:space:]])tun[[:space:]]+persist([[:space:]]|$)' || return 1
 }
 
+load_boot_network() {
+	local id="$1"
+	load_network "$id" || { record_start_failure network_start_failed; return 1; }
+}
+
 load_network() {
 	local id="$1" enabled port config
 	valid_id "$id" || return 1
@@ -87,13 +109,26 @@ load_network() {
 }
 
 start_service() {
-	mkdir -p /etc/easytier-manager/devices || return 1
-	chmod 0700 /etc/easytier-manager/devices || return 1
-	mkdir -p /var/run/easytier-manager/tmp || return 1
-	chmod 0700 /var/run/easytier-manager /var/run/easytier-manager/tmp || return 1
-	/usr/bin/ucode /usr/share/easytier-manager/recover.uc || return 1
+	clear_start_failure
+	mkdir -p /etc/easytier-manager/devices || { record_start_failure state_unavailable; return 1; }
+	chmod 0700 /etc/easytier-manager/devices || { record_start_failure state_unavailable; return 1; }
+	mkdir -p /var/run/easytier-manager/tmp || { record_start_failure state_unavailable; return 1; }
+	chmod 0700 /var/run/easytier-manager /var/run/easytier-manager/tmp || { record_start_failure state_unavailable; return 1; }
+	/usr/bin/ucode /usr/share/easytier-manager/recover.uc || { record_start_failure recovery_failed; return 1; }
 	config_load easytier_manager
-	config_foreach load_network network
+	config_foreach load_boot_network network
+}
+
+service_started() {
+	[ ! -e "$failure_file" ]
+}
+
+status_service() {
+	if [ -e "$failure_file" ]; then
+		printf 'degraded: %s\n' "$(cat "$failure_file" 2>/dev/null || echo state_unavailable)"
+		return 1
+	fi
+	_procd_status "$manager_service" "$1"
 }
 
 start_one() {

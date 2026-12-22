@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=easytier-manager
-PKG_VERSION:=1.0.0
+PKG_VERSION:=2.0.0
 PKG_RELEASE:=1
 PKG_LICENSE:=Proprietary MIT
 PKG_LICENSE_FILES:=src/LICENSE.tomlc17
@@ -47,6 +47,10 @@ $(INSTALL_DIR) $(1)/usr/bin $(1)/usr/share/easytier-manager $(1)/usr/share/rpcd/
 	chmod 0700 $(1)/etc/easytier-manager $(1)/etc/easytier-manager/active $(1)/etc/easytier-manager/last_good $(1)/etc/easytier-manager/pending $(1)/etc/easytier-manager/devices
 	$(INSTALL_DIR) $(1)/usr/share/licenses/easytier-manager
 	$(INSTALL_DATA) ./src/LICENSE.tomlc17 $(1)/usr/share/licenses/easytier-manager/LICENSE.tomlc17
+endef
+
+define Package/easytier-manager/conffiles
+/etc/config/easytier_manager
 endef
 
 define Package/easytier-manager/postinst

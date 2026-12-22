@@ -110,6 +110,10 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         manager = (ROOT / expected["easytier-manager"]).read_text()
         self.assertIn("+easytier-noweb", manager)
         self.assertIn("+rpcd-mod-ucode", manager)
+        self.assertIn("define Package/easytier-manager/conffiles", manager)
+        conffiles = manager[manager.index("define Package/easytier-manager/conffiles"):
+                            manager.index("define Package/easytier-manager/postinst")]
+        self.assertIn("\n/etc/config/easytier_manager\nendef", conffiles)
         luci = (ROOT / expected["luci-app-easytier-manager"]).read_text()
         self.assertIn("+easytier-manager", luci)
         self.assertIn("+luci-base", luci)
@@ -288,7 +292,13 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         self.assertIn("args: {}", stun)
         self.assertIn("easytier-cli -o json stun", stun)
         self.assertNotIn("identity.rpc_port", stun)
-        self.assertNotIn("drafts", defaults)
+        self.assertIn(
+            "if [ -d /etc/easytier-manager/drafts ] && [ ! -L /etc/easytier-manager/drafts ]; then\n"
+            "\tchmod 0700 /etc/easytier-manager/drafts\n"
+            "fi",
+            defaults,
+        )
+        self.assertNotIn("/etc/easytier-manager/drafts/", defaults)
         makefile = (ROOT / "package/easytier-manager/Makefile").read_text()
         self.assertNotIn("easytier-manager/drafts", makefile)
         self.assertIn("+easytier-noweb", makefile)
@@ -317,7 +327,7 @@ class LocalEasyTierPackageTests(unittest.TestCase):
 
     def test_lock_created_without_heartbeat_uses_directory_age_for_takeover(self):
         backend = (ROOT / "package/easytier-manager/files/usr/share/rpcd/ucode/luci.easytier-manager").read_text()
-        lock = backend[backend.index("function begin_locked"):backend.index("function port_available")]
+        lock = backend[backend.index("function begin_locked"):backend.index("function finalize_transaction")]
         self.assertIn("heartbeat ? heartbeat.mtime : metadata ? metadata.mtime : null", lock)
         self.assertIn("lock_age < 300", lock)
 
