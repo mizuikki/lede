@@ -1,11 +1,11 @@
 #!/bin/sh
 set -eu
 
-mkdir -p /etc/easytier-manager/active /etc/easytier-manager/drafts \
+mkdir -p /etc/easytier-manager/active \
 	/etc/easytier-manager/last_good /etc/easytier-manager/pending \
 	/etc/easytier-manager/devices
 /etc/init.d/easytier-manager enable
 chmod 0700 /etc/easytier-manager /etc/easytier-manager/active \
-	/etc/easytier-manager/drafts /etc/easytier-manager/last_good \
+	/etc/easytier-manager/last_good \
 	/etc/easytier-manager/pending /etc/easytier-manager/devices
 exit 0

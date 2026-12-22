@@ -9,6 +9,11 @@ const cfg = 'easytier_manager';
 const uci = cursor();
 let fatal = false;
 
+function record_enabled(record) {
+	if (!record) return false;
+	return record.enabled === true || record.enabled === 1 || record.enabled === '1' || record.enabled === 'true';
+}
+
 function valid_id(id) {
 	return match(id, /^[a-z][a-z0-9_]{0,23}$/);
 }
@@ -58,8 +63,7 @@ function replace_from_backup(path, backup, existed) {
 	else if (file_exists(path) && !fs.unlink(path)) {
 		return false;
 	}
-	sync_filesystem();
-	return true;
+	return sync_filesystem();
 }
 
 if (!file_exists(pendingRoot))
@@ -70,8 +74,7 @@ function disable_instance(id) {
 	if (!uci.get(cfg, id)) return true;
 	uci.set(cfg, id, 'enabled', '0');
 	if (!uci.commit(cfg)) return false;
-	sync_filesystem();
-	return true;
+	return sync_filesystem();
 }
 
 for (let entry in fs.glob(pendingRoot + '/*')) {
@@ -87,6 +90,7 @@ for (let entry in fs.glob(pendingRoot + '/*')) {
 	try { record = json(fs.readfile(entry + '/transaction.json')); }
 	catch (e) { record = null; }
 	if (!record || record.id != id) {
+		fatal = true;
 		if (!disable_instance(id)) fatal = true;
 		printf('EasyTier manager found an invalid recovery record for %s\n', id);
 		continue;
@@ -101,14 +105,13 @@ for (let entry in fs.glob(pendingRoot + '/*')) {
 	let files = record.files;
 	if (type(files) != 'array') files = [ 'active', 'last_good' ];
 	for (let name in files) {
-		if (name != 'active' && name != 'last_good' && name != 'draft') {
+		if (name != 'active' && name != 'last_good') {
 			ok = false;
 			continue;
 		}
 		let marker = entry + '/had_' + name;
 		let existed = file_exists(marker);
-		let directory = name == 'draft' ? 'drafts' : name;
-		let target = root + '/' + directory + '/' + id + '.toml';
+		let target = root + '/' + name + '/' + id + '.toml';
 		let backup = entry + '/' + name + '.toml';
 		if (!replace_from_backup(target, backup, existed))
 			ok = false;
@@ -117,20 +120,18 @@ for (let entry in fs.glob(pendingRoot + '/*')) {
 	if (record.had_section) {
 		uci.set(cfg, id, 'network');
 		uci.set(cfg, id, 'display_name', record.display_name ?? id);
-		uci.set(cfg, id, 'enabled', record.enabled ? '1' : '0');
+		uci.set(cfg, id, 'enabled', record_enabled(record) ? '1' : '0');
 		uci.set(cfg, id, 'rpc_port', '' + record.rpc_port);
-		uci.set(cfg, id, 'draft_revision', '' + (record.draft_revision ?? 0));
-		uci.set(cfg, id, 'active_revision', '' + (record.active_revision ?? 0));
+		if (record.generation) uci.set(cfg, id, 'generation', '' + record.generation);
+		if (record.revision) uci.set(cfg, id, 'revision', '' + record.revision);
 	}
 	else {
 		uci.delete(cfg, id);
 	}
 	if (!uci.commit(cfg))
 		ok = false;
-	else {
-		let sync = fs.popen('/bin/sync', 'r');
-		if (sync) sync.read('all');
-	}
+	else if (!sync_filesystem())
+		ok = false;
 
 	if (ok) {
 		if (!remove_transaction(entry)) fatal = true;

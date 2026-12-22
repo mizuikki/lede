@@ -14,15 +14,13 @@
       "ubus": {
         "luci.easytier-manager": [
           "get_source",
-          "save_draft",
-          "create",
           "validate",
+          "create",
           "apply",
           "set_enabled",
           "set_label",
           "restore",
-          "delete",
-          "import_legacy"
+          "delete"
         ]
       }
     }

@@ -8,9 +8,9 @@ enabled by package installation.
 ## EasyTier 2.7.0
 
 Create and operate the household network from LuCI → VPN → EasyTier multi-network manager. The
-manager stores its display name, enable state, and RPC port in
+manager stores its display name, enable state, RPC port, generation, and revision in
 `/etc/config/easytier_manager`; it stores each Core TOML separately under
-`/etc/easytier-manager/`. Do not add a legacy `config easytier` section: the
+`/etc/easytier-manager/`. The TUN device name comes from the active TOML `flags.dev_name`, not UCI. Do not add a legacy `config easytier` section: the
 single-instance upstream LuCI service has been removed from the target image.
 
 `network.uci.example` and `firewall.uci.example` remain references for
@@ -25,7 +25,7 @@ topology.
 contents into the manager's source editor. Replace all placeholders on the
 router, keep `socket_mark = 255`, `proxy_forward_by_system = true`, and
 `enable_exit_node = false` when those options fit the chosen route policy, and
-validate the resulting draft in LuCI. The TOML ACL is an initial stateful
+validate the resulting configuration in LuCI, then save it as a disabled network before enabling. The TOML ACL is an initial stateful
 policy; fw4 remains the host firewall boundary.
 
 ## Isolated Sing-box HTTP proxy

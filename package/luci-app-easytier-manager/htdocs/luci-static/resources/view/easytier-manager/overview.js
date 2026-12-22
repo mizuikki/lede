@@ -1,6 +1,20 @@
 'use strict';
-'require rpc';
 'require view';
+'require rpc';
+'require ui';
+'require poll';
+
+const ICONS = {
+	check: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>',
+	warn: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>',
+	error: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>',
+	stop: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>'
+};
+function iconNode(name) {
+	const holder = E('span', { 'aria-hidden': 'true', class: 'etm-icon' });
+	holder.innerHTML = ICONS[name] || '';
+	return holder;
+}
 
 function call(name, params) {
 	return rpc.declare({ object: 'luci.easytier-manager', method: name, params: params || [] });
@@ -9,79 +23,77 @@ function call(name, params) {
 return view.extend({
 	async render() {
 		const TOML = await import('/luci-static/resources/easytier-manager/toml-patch.js');
-		const rpc = {
+		const rpcApi = {
 			list: call('list'),
-		stun: call('stun'),
-			get: call('get_source', [ 'id' ]),
+			stun: call('stun'),
+			getSource: call('get_source', [ 'id' ]),
 			create: call('create', [ 'id', 'label', 'rpc_port', 'source' ]),
-			save: call('save_draft', [ 'id', 'source', 'expected_revision' ]),
-			validate: call('validate', [ 'id' ]),
-			apply: call('apply', [ 'id', 'expected_revision', 'enable' ]),
-			enable: call('set_enabled', [ 'id', 'enabled' ]),
-			restore: call('restore', [ 'id' ]),
-			remove: call('delete', [ 'id' ]),
-			label: call('set_label', [ 'id', 'label' ]),
-			diagnose: call('diagnose', [ 'id' ]),
-			importLegacy: call('import_legacy')
+			validate: call('validate', [ 'id', 'source', 'rpc_port', 'expected_generation', 'expected_revision' ]),
+			apply: call('apply', [ 'id', 'source', 'label', 'expected_generation', 'expected_revision' ]),
+			setEnabled: call('set_enabled', [ 'id', 'enabled', 'expected_generation', 'expected_revision' ]),
+			setLabel: call('set_label', [ 'id', 'label', 'expected_generation', 'expected_revision' ]),
+			restore: call('restore', [ 'id', 'expected_generation', 'expected_revision' ]),
+			remove: call('delete', [ 'id', 'expected_generation', 'expected_revision' ]),
+			diagnose: call('diagnose', [ 'id' ])
 		};
-		let privacy = false;
-		let loaded = false;
-		let originalSource = null;
-		let editorBaseline = null;
-		let peerBaseline = '';
-		let sourceRevision = 0;
-		let settingsBaseline = {};
-		let networks = [];
-		let dirty = false;
-		let sourceDirty = false;
-		let formsDirty = false;
-		let currentDiagnosis = null;
-		let viewEpoch = 0;
-		let sourceRequestSeq = 0;
-		let refreshRequestSeq = 0;
-		let writeBusy = false;
-		let autoPort = true;
-		let autoListenPort = true;
-		const status = E('div', { id: 'etm-status', class: 'alert-message', role: 'status' });
-		const picker = E('select', { id: 'etm-picker' });
-		const secretInput = E('input', { type: 'password', autocomplete: 'new-password', maxlength: '1024' });
-		const source = E('textarea', { id: 'etm-source', rows: '24', spellcheck: 'false', hidden: true,
-			style: 'width:100%;font-family:monospace' });
-		const peerEditor = E('textarea', { rows: '5', spellcheck: 'false', style: 'width:100%;font-family:monospace' });
-		const aclControls = E('div');
-		const editorPanel = E('section', { class: 'cbi-section', hidden: true });
-		const settingsPanel = E('section', { class: 'cbi-section', hidden: true });
-		const peerPanel = E('section', { class: 'cbi-section', hidden: true });
-		const aclPanel = E('section', { class: 'cbi-section', hidden: true });
-		const startAfterApply = E('input', { id: 'etm-start-after-apply', type: 'checkbox' });
-		const rows = E('div');
+		const canWriteServer = L.hasViewPermission() === true;
+		const state = {
+			privacy: false,
+			readonly: !canWriteServer,
+			viewEpoch: 0,
+			requestSeq: 0,
+			networks: [],
+			coreVersion: null,
+			editor: null,
+			busy: false,
+			validating: false,
+			applying: false,
+			modalOpen: false,
+			listLoaded: false,
+			listError: null,
+			listLoading: false,
+			modalCancel: null,
+			modalKind: null,
+			modalTrigger: null,
+			listSeq: 0,
+			editorSeq: 0,
+			diagSeq: 0,
+			stunSeq: 0,
+			editorLoading: false,
+			focusTrigger: null,
+			focusFallback: null,
+			diag: null,
+			stunResult: null,
+			openMenuId: null
+		};
+		const rootEl = E('div', { class: 'etm-root', id: 'etm-root' });
+		rootEl.append(E('link', { rel: 'stylesheet', href: L.resource('easytier-manager/overview.css') }));
 
 		const errorMessages = {
-			active_config_invalid: _('The applied configuration could not be read or validated.'),
-			active_config_missing: _('No configuration has been applied. Save and apply a draft first.'),
+			active_config_invalid: _('The active configuration could not be validated.'),
+			active_config_missing: _('No active configuration exists. Create or apply a network configuration first.'),
 			active_config_write_failed: _('Could not write the active configuration.'),
 			config_delete_failed: _('Could not delete the configuration files. Network recovery was attempted.'),
 			config_unavailable: _('The configuration file is unavailable or exceeds the size limit.'),
-			transaction_commit_failed: _('The operation could not be finalized, and the previous state may need recovery.'),
-			create_failed: _('Could not create the network draft.'),
+			core_config_rejected: _('EasyTier Core rejected the configuration.'),
+			create_failed: _('Could not create the network.'),
 			diagnostic_query_failed: _('A diagnostic query failed.'),
 			display_name_save_failed: _('Could not save the display name.'),
-			draft_changed: _('The draft changed during validation. Reload it and validate again.'),
-			draft_revision_conflict: _('The draft revision is stale or the configuration is unavailable.'),
-			draft_revision_save_failed: _('Could not save the draft revision.'),
-			draft_save_failed: _('Could not save the draft.'),
+			generation_failed: _('The network generation could not be generated.'),
+			generation_mismatch: _('This network was deleted and recreated by another administrator.'),
+			invalid_config: _('The configuration violates manager policy.'),
 			invalid_display_name: _('The display name is invalid.'),
 			invalid_enabled_state: _('The network or enabled state is invalid.'),
+			invalid_generation: _('The expected generation is invalid.'),
 			invalid_instance_id: _('The network ID is invalid.'),
-			invalid_config: _('The configuration violates manager policy.'),
 			invalid_network_metadata: _('The network ID or display name is invalid.'),
 			invalid_operation: _('The requested operation is invalid.'),
+			invalid_revision: _('The expected revision is invalid.'),
 			invalid_rpc_port: _('The local RPC port must be between 1024 and 65535.'),
-			invalid_source: _('The draft is invalid or exceeds the 64 KiB limit.'),
+			invalid_source: _('The configuration source is invalid or exceeds the 64 KiB limit.'),
 			invalid_toml: _('The TOML document is not valid.'),
 			last_good_missing: _('The last known good configuration does not exist.'),
 			last_good_write_failed: _('Could not update the last known good configuration.'),
-			legacy_config_unavailable: _('The legacy configuration file is unavailable or exceeds the size limit.'),
 			listener_port_conflict: _('An EasyTier listener port is already used by another network.'),
 			lock_release_failed: _('The management lock could not be released. Check the network diagnostics before retrying.'),
 			manager_busy: _('Another EasyTier management operation is in progress.'),
@@ -93,37 +105,23 @@ return view.extend({
 			recovery_failed: _('An interrupted configuration transaction could not be recovered. Its recovery record was kept; restart the manager service.'),
 			restore_failed: _('The previous configuration could not be restored.'),
 			restore_validation_failed: _('The last known good configuration could not be validated.'),
+			revision_conflict: _('This network was modified by another administrator.'),
 			rpc_port_conflict: _('The RPC port is already used by another network.'),
 			runtime_not_ready: _('The network did not become ready.'),
 			runtime_start_failed: _('The network could not be started.'),
 			runtime_stop_failed: _('The network could not be stopped.'),
 			state_write_failed: _('Could not save the network state.'),
 			stun_failed: _('The global STUN probe timed out or the current network is unreachable.'),
+			tmp_staging_failed: _('The temporary validation file could not be prepared.'),
 			transaction_cleanup_failed: _('The configuration changed, but its recovery record could not be removed.'),
+			transaction_commit_failed: _('The operation could not be finalized.'),
 			transaction_write_failed: _('Could not persist the recovery record.'),
 			tun_cleanup_failed: _('Could not clean up the manager-owned TUN.'),
 			tun_device_conflict: _('The TUN device name is already used by another network.'),
 			tun_ipv4_conflict: _('The TUN IPv4 address is already used by another network.'),
-			validation_failed: _('The draft configuration could not be validated.'),
-			validator_unavailable: _('The configuration validator could not complete the request.'),
-			core_config_rejected: _('EasyTier Core rejected the configuration.')
+			validation_failed: _('The configuration could not be validated.'),
+			validator_unavailable: _('The configuration validator could not complete the request.')
 		};
-
-		function errorText(result) {
-			const message = Object.prototype.hasOwnProperty.call(errorMessages, result?.code) ?
-				errorMessages[result.code] : _('The operation failed. No further information is available.');
-			const details = result?.details || {};
-			let extra = '';
-			if (Number.isInteger(details.current_revision))
-				extra += ` ${_('Current draft revision')}: ${details.current_revision}.`;
-			if (details.rollback_completed === true)
-				extra += ` ${_('The previous state was restored.')}`;
-			else if (details.rollback_completed === false)
-				extra += ` ${_('Automatic recovery is incomplete.')}`;
-			if (details.readiness_code)
-				extra += ` ${readinessText(details.readiness_code)}`;
-			return `${_('Error')}: ${message}${extra}`;
-		}
 
 		function readinessText(code) {
 			const messages = {
@@ -145,10 +143,24 @@ return view.extend({
 			return Object.prototype.hasOwnProperty.call(messages, code) ? messages[code] : _('The network readiness could not be confirmed.');
 		}
 
-		function reportError(error) {
-			if (error?.rpcFailure) return say(error.rpcFailure, true);
-			if (error?.uiMessage) return say(error.uiMessage, true);
-			say(_('The request could not be completed.'), true);
+		function errorText(result) {
+			if (result && result._uiMessage) return result._uiMessage;
+			const code = result && result.code ? result.code : '';
+			const message = Object.prototype.hasOwnProperty.call(errorMessages, code) ?
+				errorMessages[code] : _('The operation failed. No further information is available.');
+			const details = (result && result.details) || {};
+			let extra = '';
+			if (Number.isInteger(details.current_revision))
+				extra += ' ' + _('Current revision') + ': ' + details.current_revision + '.';
+			if (details.rollback_completed === true)
+				extra += ' ' + _('The previous state was restored.');
+			else if (details.rollback_completed === false)
+				extra += ' ' + _('Automatic recovery is incomplete.');
+			if (details.readiness_code)
+				extra += ' ' + readinessText(details.readiness_code);
+			if (details.line && code === 'invalid_toml')
+				extra += ' ' + _('TOML syntax error on line %d.').replace('%d', '' + details.line);
+			return _('Error') + ': ' + message + extra;
 		}
 
 		function assertResult(result) {
@@ -156,665 +168,2437 @@ return view.extend({
 			return result;
 		}
 
+		function canWrite() {
+			return !state.privacy && !state.readonly;
+		}
+
+		function writeGuard() {
+			if (state.privacy || state.readonly) return false;
+			return true;
+		}
+
+		const statusEl = E('div', { id: 'etm-status', class: 'etm-live-status', role: 'status', 'aria-live': 'polite' });
+
+		function notify(title, text, kind) {
+			statusEl.textContent = text;
+			statusEl.classList.toggle('alert-message-error', kind === 'error');
+			try {
+				ui.addNotification(title, E('p', {}, text), kind || 'info');
+			} catch (e) {}
+		}
+
+		function notifySuccess(text) { notify(_('Success'), text, 'success'); }
+		function notifyErrorResult(result) {
+			if (result && result._uiMessage) { notify(_('Error'), result._uiMessage, 'error'); return; }
+			notify(_('Error'), errorText(result), 'error');
+		}
+		function notifyTransportError() {
+			notify(_('Error'), _('The request could not be completed.'), 'error');
+		}
+		function reportCaught(error) {
+			if (error && error.rpcFailure) notifyErrorResult(error.rpcFailure);
+			else if (error && error._uiMessage) notify(_('Error'), error._uiMessage, 'error');
+			else notifyTransportError();
+		}
+
+		function projectOverviewRow(row) {
+			if (state.privacy) {
+				return {
+					hidden: true,
+					enabled: !!row.enabled,
+					running: !!row.running,
+					local_ready: !!row.local_ready,
+					readiness_code: row.readiness_code || null,
+					has_last_good: !!row.has_last_good
+				};
+			}
+			return {
+				hidden: false,
+				id: row.id,
+				label: row.label,
+				enabled: !!row.enabled,
+				running: !!row.running,
+				local_ready: !!row.local_ready,
+				readiness_code: row.readiness_code || null,
+				has_last_good: !!row.has_last_good,
+				revision: row.revision,
+				generation: row.generation,
+				rpc_port: row.rpc_port,
+				dev_name: row.dev_name,
+				ipv4: row.ipv4,
+				listener_ports: row.listener_ports || [],
+				traffic: row.traffic || {},
+				core_version: row.core_version
+			};
+		}
+
+		function projectDiagnosis(diag) {
+			if (!diag) return null;
+			if (state.privacy) {
+				return {
+					privacy_mode: true,
+					readiness: { code: diag.readiness ? diag.readiness.code : null },
+					enabled: !!diag.enabled,
+					running: !!diag.running,
+					local_ready: !!diag.local_ready,
+					listener_owned: !!diag.listener_owned,
+					core_version: diag.core_version || null,
+					diagnostic_errors: (diag.diagnostic_errors || []).map(e => ({
+						code: e.code, details: { query: e.details ? e.details.query : '' }
+					}))
+				};
+			}
+			return {
+				privacy_mode: false,
+				readiness: { code: diag.readiness ? diag.readiness.code : null },
+				enabled: !!diag.enabled,
+				running: !!diag.running,
+				local_ready: !!diag.local_ready,
+				pid: diag.pid,
+				starttime: diag.starttime,
+				rpc_port: diag.rpc_port,
+				core_version: diag.core_version,
+				revision: diag.revision,
+				generation: diag.generation,
+				listener_owned: !!diag.listener_owned,
+				dev_name: diag.dev_name,
+				ipv4: diag.ipv4,
+				traffic: diag.traffic,
+				node: diag.node,
+				peers: diag.peers,
+				routes: diag.routes,
+				connectors: diag.connectors,
+				mapped_listeners: diag.mapped_listeners,
+				peer_center: diag.peer_center,
+				vpn_portal: diag.vpn_portal,
+				proxy: diag.proxy,
+				acl_stats: diag.acl_stats,
+				stats: diag.stats,
+				diagnostic_errors: diag.diagnostic_errors || []
+			};
+		}
+
+		function projectStatus() {
+			if (state.privacy) {
+				return {
+					privacy_mode: true,
+					instances: state.networks.map(row => ({
+						enabled: !!row.enabled,
+						running: !!row.running,
+						local_ready: !!row.local_ready,
+						readiness_code: row.readiness_code || null
+					})),
+					diagnostic_error_queries: state.diag ? (state.diag.diagnostic_errors || []).map(e => e.details ? e.details.query : e.code) : []
+				};
+			}
+			return {
+				privacy_mode: false,
+				instances: state.networks.map(row => projectOverviewRow(row)),
+				diagnostic_error_queries: state.diag ? (state.diag.diagnostic_errors || []).map(e => e.details ? e.details.query : e.code) : []
+			};
+		}
+
+		function projectStun(result) {
+			if (!result) return null;
+			if (state.privacy) {
+				return {
+					udp_nat_type: result.udp_nat_type || null,
+					tcp_nat_type: result.tcp_nat_type || null,
+					min_port: result.min_port != null ? result.min_port : null,
+					max_port: result.max_port != null ? result.max_port : null
+				};
+			}
+			return {
+				udp_nat_type: result.udp_nat_type || null,
+				tcp_nat_type: result.tcp_nat_type || null,
+				public_ip: result.public_ip || null,
+				min_port: result.min_port != null ? result.min_port : null,
+				max_port: result.max_port != null ? result.max_port : null
+			};
+		}
+
 		function tomlString(value) {
 			return '"' + ('' + value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 				.replace(/\r/g, '\\r').replace(/\n/g, '\\n') + '"';
 		}
 
-		function makeTemplate(values) {
-			const peers = values.peer.trim().split(/\n+/).map(s => s.trim()).filter(Boolean)
-				.map(uri => `[[peer]]\nuri = ${tomlString(uri)}\n`).join('\n');
-			return `# EasyTier network config; change ACL defaults intentionally before enabling.\n` +
-				`instance_name = ${tomlString(values.id)}\nhostname = "openwrt"\n` +
-				`ipv4 = ${tomlString(values.ipv4)}\ndhcp = false\n` +
-				`listeners = [${tomlString('tcp://0.0.0.0:' + values.listenPort)}, ${tomlString('udp://0.0.0.0:' + values.listenPort)}]\n\n` +
-				`[network_identity]\nnetwork_name = ${tomlString(values.name)}\nnetwork_secret = ${tomlString(values.secret)}\n\n` +
-				peers + `\n[flags]\nprivate_mode = true\nenable_ipv6 = false\nenable_encryption = true\n` +
-				`dev_name = ${tomlString(values.device)}\naccept_dns = false\ndisable_upnp = true\n\n` +
-				`[[acl.acl_v1.chains]]\nname = "inbound-default-deny"\nchain_type = 1\nenabled = true\ndefault_action = 2\n\n` +
-				`[[acl.acl_v1.chains]]\nname = "outbound-default-deny"\nchain_type = 2\nenabled = true\ndefault_action = 2\n\n` +
-				`[[acl.acl_v1.chains]]\nname = "forward-default-deny"\nchain_type = 3\nenabled = true\ndefault_action = 2\n`;
+		function utf8Bytes(text) {
+			try { return new TextEncoder().encode(text).length; }
+			catch (e) { return new Blob([text]).size; }
 		}
 
-		function activeId() { return picker.value; }
-		function selected() { return networks.find(x => x.id === activeId()); }
-		function say(value, error) {
-			if (value?.ok === false) {
-				status.className = 'alert-message alert-message-error';
-				status.textContent = errorText(value);
-				return;
+		function slugifyId(name) {
+			const slug = ('' + name).toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^[^a-z]+/, '').replace(/_+$/, '').slice(0, 24);
+			return slug && /^[a-z]/.test(slug) ? slug : 'net';
+		}
+
+		function nextFreeRpcPort() {
+			const used = new Set(state.networks.map(n => Number(n.rpc_port)));
+			for (let p = 15901; p < 16000; p++) if (!used.has(p)) return p;
+			return 15901;
+		}
+
+		function nextFreeListenPort() {
+			const used = new Set();
+			state.networks.forEach(n => (n.listener_ports || []).forEach(p => used.add(p)));
+			for (let p = 11010; p < 11100; p += 10) if (!used.has(p)) return p;
+			return 11010;
+		}
+
+		function nextFreeSubnet() {
+			const used = new Set(state.networks.map(n => {
+				const m = ('' + (n.ipv4 || '')).match(/^10\.250\.(\d+)\./);
+				return m ? Number(m[1]) : -1;
+			}).filter(v => v >= 0));
+			for (let i = 0; i < 250; i++) if (!used.has(i)) return '10.250.' + i + '.1/24';
+			return '10.250.0.1/24';
+		}
+
+		function validIPv4Prefix(value) {
+			const m = ('' + value).trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/);
+			if (!m) return false;
+			for (let i = 1; i <= 4; i++) { const n = Number(m[i]); if (n < 0 || n > 255) return false; }
+			const p = Number(m[5]);
+			return p >= 1 && p <= 32;
+		}
+
+		function ipv4ToUint(value) {
+			const parts = ('' + value).split('.');
+			if (parts.length !== 4 || !parts.every(x => /^\d{1,3}$/.test(x))) return null;
+			const nums = parts.map(Number);
+			if (nums.some(n => n < 0 || n > 255)) return null;
+			return ((nums[0] * 256 + nums[1]) * 256 + nums[2]) * 256 + nums[3];
+		}
+
+		function ipv4Range(value) {
+			const bits = ('' + value).split('/');
+			const addr = ipv4ToUint(bits[0]);
+			if (addr == null) return null;
+			const prefix = bits.length > 1 ? Number(bits[1]) : 32;
+			if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return null;
+			let size = 1;
+			for (let i = prefix; i < 32; i++) size *= 2;
+			const start = addr - (addr % size);
+			return { start: start, end: start + size - 1 };
+		}
+
+		function ipv4CidrsOverlap(a, b) {
+			const ra = ipv4Range(a), rb = ipv4Range(b);
+			if (!ra || !rb) return false;
+			return ra.start <= rb.end && rb.start <= ra.end;
+		}
+
+		function isUnavailableRow(row) {
+			return !row || !row.generation || !(row.revision >= 1);
+		}
+
+		function validUri(value) {
+			const v = ('' + value).trim();
+			if (!v || /[\s\x00-\x1f\x7f]/.test(v)) return false;
+			if (/^\d+$/.test(v)) { const n = Number(v); return n >= 1 && n <= 65535; }
+			if (/^wg:\d+$/.test(v)) { const n = Number(v.slice(3)); return n >= 1 && n <= 65535; }
+			const m = v.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/(.+)$/);
+			if (!m) return false;
+			const authority = m[1].split(/[/?#]/)[0];
+			if (!authority) return false;
+			if (authority[0] === '[') {
+				const close = authority.indexOf(']');
+				if (close < 0) return false;
+				if (close === authority.length - 1) return true;
+				if (authority[close + 1] !== ':') return false;
+				const port = authority.slice(close + 2);
+				return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
 			}
-			status.className = error ? 'alert-message alert-message-error' : 'alert-message';
-			status.textContent = error ? (typeof value === 'string' ? value : _('The operation failed. No further information is available.')) :
-				typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-		}
-		function publicRows() {
-			return networks.map(row => privacy ? {
-				id: _('Hidden'), label: _('Hidden'), enabled: row.enabled, running: row.running,
-				local_ready: row.local_ready, has_draft: row.has_draft
-			} : {
-				id: row.id, label: row.label, enabled: row.enabled, running: row.running,
-				local_ready: row.local_ready, dev_name: row.dev_name, ipv4: row.ipv4,
-				rpc_port: row.rpc_port, has_draft: row.has_draft, traffic: row.traffic,
-				core_version: row.core_version
-			});
-		}
-		function publicDiagnosis() {
-			if (!currentDiagnosis || !privacy) return currentDiagnosis;
-			return {
-				ok: currentDiagnosis.ok, enabled: currentDiagnosis.enabled, running: currentDiagnosis.running,
-				local_ready: currentDiagnosis.local_ready, listener_owned: currentDiagnosis.listener_owned,
-				readiness: currentDiagnosis.readiness
-			};
-		}
-		function localizedDiagnosis(value) {
-			const labels = {
-				active_revision: _('Active revision'), acl_stats: _('ACL statistics'), code: _('Code'),
-				connectors: _('Connectors'), core_version: _('Core version'), details: _('Details'),
-				diagnostic_errors: _('Diagnostic errors'), dev_name: _('TUN device'), draft_revision: _('Draft revision'),
-				enabled: _('Enabled'), error: _('Error'), ipv4: _('TUN IPv4 address'), listener_owned: _('RPC listener owned by Core'),
-				mapped_listeners: _('Mapped listeners'), node: _('Local node'), ok: _('Status'), peer_center: _('Peer center'),
-				peers: _('Peers'), pid: _('Process ID'), proxy: _('Proxy sessions'), query: _('Query'), readiness: _('Readiness'),
-				routes: _('Routes'), rpc_port: _('Local RPC port'), running: _('Running'), starttime: _('Process start time'),
-				result: _('Result'), stats: _('Traffic metrics'), traffic: _('Interface counters'), udp_nat_type: _('UDP NAT type'),
-				tcp_nat_type: _('TCP NAT type'), vpn_portal: _('VPN portal'), local_ready: _('TUN address ready'),
-				public_ip: _('Public IP'), min_port: _('Minimum port'), max_port: _('Maximum port')
-			};
-			if (Array.isArray(value)) return value.map(localizedDiagnosis);
-			if (value && typeof value === 'object') {
-				if (value.code === 'diagnostic_query_failed') {
-					const query = value.details?.query || '';
-					const queries = {
-						acl_stats: _('ACL statistics'), connectors: _('Connectors'), mapped_listeners: _('Mapped listeners'),
-						node: _('Local node'), peer_center: _('Peer center'), peers: _('Peers'), proxy: _('Proxy sessions'),
-						routes: _('Routes'), stats: _('Traffic metrics'), vpn_portal: _('VPN portal')
-					};
-					return { [labels.query]: queries[query] || _('Unknown query'), [labels.error]: errorMessages.diagnostic_query_failed };
-				}
-				if (value.code && value.details)
-					return { [_('Status')]: readinessText(value.code) };
-				const result = {};
-				for (const [key, item] of Object.entries(value)) {
-					const label = labels[key] || key;
-					result[label] = localizedDiagnosis(item);
-				}
-				return result;
+			const colon = authority.lastIndexOf(':');
+			if (colon >= 0) {
+				const port = authority.slice(colon + 1);
+				return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
 			}
-			if (typeof value === 'boolean') return value ? _('Yes') : _('No');
-			if (value == null) return _('Unavailable');
-			return value;
-		}
-		function summary(row) {
-			if (!row) return _('No EasyTier networks have been created.');
-			return `${row.label} (${row.id}) · ${row.enabled ? _('Enabled') : _('Stopped')} · ` +
-				`${row.running ? _('Running') : _('Stopped')} · ${row.local_ready ? _('Locally ready') : _('Not ready')} · ` +
-				`${row.has_draft ? _('Unapplied draft') : _('No unapplied draft')}`;
-		}
-		async function refresh(keep, quiet) {
-			const requestId = ++refreshRequestSeq;
-			const epoch = viewEpoch;
-			let result;
-			try { result = await rpc.list(); }
-			catch (error) {
-				if (requestId === refreshRequestSeq && epoch === viewEpoch) throw error;
-				return false;
-			}
-			if (requestId !== refreshRequestSeq || epoch !== viewEpoch) return false;
-			networks = result.instances || [];
-			picker.replaceChildren();
-			for (const row of networks)
-				picker.append(E('option', { value: row.id }, privacy ? `${_('Network')} · ${row.running ? _('Running') : _('Stopped')}` : summary(row)));
-			if (autoPort) {
-				const occupied = new Set(networks.map(row => Number(row.rpc_port)));
-				let suggestion = 15901;
-				while (occupied.has(suggestion) && suggestion < 16000) suggestion++;
-				createPort.value = '' + suggestion;
-			}
-			if (autoListenPort) {
-				const occupied = new Set(networks.flatMap(row => row.listener_ports || []));
-				let suggestion = 11010;
-				while (occupied.has(suggestion) && suggestion < 11100) suggestion += 10;
-				createListenPort.value = '' + suggestion;
-			}
-			if (keep && networks.some(row => row.id === keep)) picker.value = keep;
-			if (!lastPickerId && picker.value) lastPickerId = picker.value;
-			if (keep && networks.some(row => row.id === keep)) lastPickerId = keep;
-			if (loaded && selected()) labelInput.value = selected().label;
-			rows.replaceChildren(...networks.map(row => E('div', { class: 'cbi-value' }, [
-				E('strong', {}, privacy ? _('Network') : `${row.label} (${row.id})`),
-				E('span', {}, ` · ${row.enabled ? _('Enabled') : _('Stopped')} · ${row.local_ready ? _('Locally ready') : _('Not ready')}`),
-				E('span', {}, row.has_draft ? ` · ${_('Unapplied draft')}` : ''),
-				E('span', {}, !privacy && row.traffic ? ` · ${_('Received')} ${row.traffic.rx_bytes || '0'} B / ${_('Sent')} ${row.traffic.tx_bytes || '0'} B` : ''),
-				E('span', {}, !privacy && row.core_version ? ` · ${row.core_version}` : '')
-			])));
-			if (!quiet) say(_('Status refreshed.'));
-		}
-		async function refreshAfterOperation(id, failed) {
-			try { await refresh(id, failed); }
-			catch (error) { if (!failed) reportError(error); }
-		}
-		function populateSettings() {
-			try {
-				const doc = TOML.parse(source.value, { integersAsBigInt: 'asNeeded' });
-				const identity = doc.network_identity || {};
-				const flags = doc.flags || {};
-				const listeners = Array.isArray(doc.listeners) ? doc.listeners.map(value => '' + value).join('\n') : '';
-				const current = selected();
-				labelInput.value = current?.label || '';
-				nameInput.value = identity.network_name || '';
-				hostnameInput.value = doc.hostname || '';
-				addressInput.value = doc.ipv4 || '';
-				deviceInput.value = flags.dev_name || '';
-				listenersInput.value = listeners;
-				secretInput.value = '';
-				secretMode.value = 'keep';
-				settingsBaseline = {
-					name: identity.network_name || '', hostname: doc.hostname || '',
-					address: doc.ipv4 || '', device: flags.dev_name || '', listeners: listeners
-				};
-			} catch (error) {
-				settingsBaseline = {};
-				reportError(error);
-			}
-		}
-		function populateStructured() {
-			try {
-				const doc = TOML.parse(source.value, { integersAsBigInt: 'asNeeded' });
-				const peers = Array.isArray(doc.peer) ? doc.peer : [];
-				peerEditor.value = peers.map(peer => peer.uri || '').join('\n');
-				peerBaseline = peerEditor.value;
-				aclControls.replaceChildren();
-				const chains = doc.acl?.acl_v1?.chains;
-				if (!Array.isArray(chains) || chains.length === 0) {
-					aclControls.textContent = _('No editable ACL chains');
-					return;
-				}
-				chains.forEach((chain, index) => {
-					const enabled = E('input', { type: 'checkbox', checked: chain.enabled === true });
-					const action = E('select', {}, [
-						E('option', { value: '1' }, _('Allow (1)')),
-						E('option', { value: '2' }, _('Deny (2)'))
-					]);
-					if (Number(chain.default_action) !== 1 && Number(chain.default_action) !== 2)
-						action.append(E('option', { value: '' + chain.default_action },
-							_('Preserve current value (%s)').replace('%s', '' + chain.default_action)));
-					action.value = '' + chain.default_action;
-					action.dataset.originalValue = '' + chain.default_action;
-					aclControls.append(E('div', { class: 'cbi-value', 'data-chain': '' + index }, [
-						E('strong', {}, `${_('Chain')}: ${chain.name || index}`),
-						E('label', {}, [_('Enabled'), enabled]),
-						E('label', {}, [_('Default action'), action])
-					]));
-				});
-			} catch (error) {
-				aclControls.textContent = _('The source could not be parsed as TOML. Check its syntax and values.');
-			}
-		}
-		function secretFrom(value) {
-			try { return TOML.parse(value, { integersAsBigInt: 'asNeeded' }).network_identity?.network_secret ?? null; }
-			catch (e) { return null; }
-		}
-		async function loadSource(id) {
-			const requestId = ++sourceRequestSeq;
-			const epoch = viewEpoch;
-			let result;
-			try { result = await rpc.get(id); }
-			catch (error) {
-				if (requestId === sourceRequestSeq && epoch === viewEpoch && !privacy && activeId() === id) throw error;
-				return false;
-			}
-			if (requestId !== sourceRequestSeq || epoch !== viewEpoch || privacy || activeId() !== id)
-				return false;
-			if (!result.ok) assertResult(result);
-			originalSource = result.source;
-			source.value = result.source;
-			source.hidden = false;
-			lastPickerId = id;
-			editorBaseline = source.value;
-			sourceRevision = result.revision;
-			loaded = true;
-			dirty = false;
-			sourceDirty = false;
-			formsDirty = false;
-			editorPanel.hidden = false;
-			settingsPanel.hidden = false;
-			peerPanel.hidden = false;
-			aclPanel.hidden = false;
-			populateSettings();
-			populateStructured();
-			say(_('Source is loaded in this browser. It contains credentials.'));
 			return true;
 		}
-		function displayedSource() {
-			return source.value === editorBaseline ? originalSource : source.value;
-		}
-		function finishEditing() {
-			sourceRequestSeq++;
-			currentDiagnosis = null;
-			loaded = false;
-			dirty = false;
-			sourceDirty = false;
-			formsDirty = false;
-			originalSource = null;
-			editorBaseline = null;
-			peerBaseline = '';
-			sourceRevision = 0;
-			source.value = '';
-			source.hidden = true;
-			peerEditor.value = '';
-			labelInput.value = '';
-			nameInput.value = '';
-			hostnameInput.value = '';
-			addressInput.value = '';
-			deviceInput.value = '';
-			listenersInput.value = '';
-			secretMode.value = 'keep';
-			aclControls.replaceChildren();
-			settingsPanel.hidden = true;
-			secretInput.value = '';
-			settingsBaseline = {};
-			editorPanel.hidden = true;
-			peerPanel.hidden = true;
-			aclPanel.hidden = true;
-		}
 
-		const title = E('h2', {}, _('EasyTier multi-network manager'));
-		const privacyButton = E('button', { id: 'etm-privacy', class: 'btn' }, _('Privacy mode'));
-		const refreshButton = E('button', { class: 'btn' }, _('Refresh status'));
-		const copyButton = E('button', { id: 'etm-copy', class: 'btn' }, _('Copy status'));
-		const stunButton = E('button', { id: 'etm-stun', class: 'btn' }, _('Global STUN probe'));
-		const pickerRow = E('div', { class: 'cbi-value' }, [E('label', {}, _('Network')), picker]);
-		const labelInput = E('input', { id: 'etm-label', maxlength: '60' });
-		const saveLabelButton = E('button', { class: 'btn' }, _('Save display name'));
-		const nameInput = E('input', { id: 'etm-name', maxlength: '128' });
-		const hostnameInput = E('input', { id: 'etm-hostname', maxlength: '128' });
-		const addressInput = E('input', { id: 'etm-address', maxlength: '63' });
-		const deviceInput = E('input', { id: 'etm-device', maxlength: '15' });
-		const listenersInput = E('textarea', { id: 'etm-listeners', rows: '4', spellcheck: 'false' });
-		const secretMode = E('select', { id: 'etm-secret-mode' }, [
-			E('option', { value: 'keep' }, _('Keep current secret')),
-			E('option', { value: 'replace' }, _('Replace secret')),
-			E('option', { value: 'clear' }, _('Remove secret'))
-		]);
-		const createId = E('input', { id: 'etm-create-id', value: 'net_a', maxlength: '24' });
-		const createLabel = E('input', { id: 'etm-create-label', value: 'Personal network', maxlength: '60' });
-		const createName = E('input', { id: 'etm-create-name', value: 'personal-network', maxlength: '128' });
-		const createSecret = E('input', { id: 'etm-create-secret', type: 'password', autocomplete: 'new-password', value: '' });
-		const createAddress = E('input', { id: 'etm-create-address', value: '10.250.0.1/24' });
-		const createDevice = E('input', { id: 'etm-create-device', value: 'et_net_a', maxlength: '15' });
-		const createPort = E('input', { id: 'etm-create-port', value: '15901', inputmode: 'numeric' });
-		createPort.oninput = () => { autoPort = false; };
-		const createListenPort = E('input', { id: 'etm-create-listen-port', value: '11010', inputmode: 'numeric' });
-		createListenPort.oninput = () => { autoListenPort = false; };
-		const createPeer = E('textarea', { id: 'etm-create-peer', rows: '3', spellcheck: 'false' });
-		const createButton = E('button', { id: 'etm-create', class: 'btn cbi-button-add' }, _('Save disabled draft'));
-		settingsPanel.append(
-			E('h3', {}, _('Common settings')),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('Display name')), labelInput, saveLabelButton]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('Network name')), nameInput]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('Local node name')), hostnameInput]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('TUN IPv4 / prefix')), addressInput]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('TUN device')), deviceInput]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('Listener URI (one per line)')), listenersInput]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('Network secret')), secretMode]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('New secret')), secretInput])
-		);
-		const generated = E('section', { class: 'cbi-section' }, [
-			E('h3', {}, _('Create network')),
-			E('p', {}, _('The template denies ACL traffic by default. Add only intended allow rules, then set LAN, WAN and cross-network policy separately.')),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('Local ID')), createId]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('Display name')), createLabel]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('Network name')), createName]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('Network secret')), createSecret]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('TUN IPv4 / prefix')), createAddress]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('TUN device')), createDevice]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('Local RPC port')), createPort]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('EasyTier listener port')), createListenPort]),
-			E('div', { class: 'cbi-value' }, [E('label', {}, _('Peer URI (one per line; optional)')), createPeer]), createButton
-		]);
-		const actions = E('div', { class: 'cbi-value' });
-		const loadButton = E('button', { id: 'etm-load-source', class: 'btn' }, _('Explicitly load source'));
-		const saveButton = E('button', { id: 'etm-save', class: 'btn' }, _('Save draft'));
-		const validateButton = E('button', { id: 'etm-validate', class: 'btn' }, _('Validate on router'));
-		const applyButton = E('button', { id: 'etm-apply', class: 'btn cbi-button-action' }, _('Apply draft'));
-		const enableButton = E('button', { id: 'etm-enable', class: 'btn' }, _('Enable network'));
-		const disableButton = E('button', { id: 'etm-disable', class: 'btn' }, _('Disable network'));
-		const restoreButton = E('button', { id: 'etm-restore', class: 'btn' }, _('Restore last known good config'));
-		const deleteButton = E('button', { id: 'etm-delete', class: 'btn cbi-button-reset' }, _('Delete network'));
-		const diagnoseButton = E('button', { id: 'etm-diagnose', class: 'btn' }, _('Sample diagnostics'));
-		const importButton = E('button', { id: 'etm-import', class: 'btn' }, _('Read fixed legacy config path'));
-		const importPasteButton = E('button', { id: 'etm-import-paste', class: 'btn' }, _('Import legacy Core TOML'));
-		const syncFormButton = E('button', { id: 'etm-sync-form', class: 'btn' }, _('Apply Peer and ACL form edits to TOML'));
-		const copySourceNotice = E('p', {}, _('If no legacy file exists, paste TOML extracted from your backup into the source editor.'));
-		const checklist = E('p', { class: 'alert-message' }, _('Network boundary: configure an unmanaged interface, a dedicated firewall zone and a fallback route in native LuCI first. This manager does not change network, firewall or Passwall.'));
-		const privacyNote = E('p');
-		const sourcesTitle = E('h3', {}, _('Advanced TOML (contains secrets; cleared when leaving this page)'));
-		const peerTitle = E('h3', {}, _('Peer form'));
-		const aclTitle = E('h3', {}, _('ACL chain form'));
-
-		actions.append(loadButton, saveButton, validateButton, applyButton,
-			E('label', {}, [_('Enable this network after applying'), startAfterApply]), enableButton, disableButton,
-			restoreButton, deleteButton, diagnoseButton, importButton, importPasteButton);
-		editorPanel.append(sourcesTitle, copySourceNotice, source);
-		peerPanel.append(peerTitle, peerEditor);
-		aclPanel.append(aclTitle, aclControls, syncFormButton);
-
-		privacyButton.onclick = async () => {
-			if (!privacy && dirty && !confirm(_('Entering privacy mode clears unsaved source from this browser. Continue?'))) return;
-			privacy = !privacy;
-			viewEpoch++;
-			if (privacy) {
-				finishEditing();
-				clearCreateForm();
-			}
-			privacyNote.textContent = privacy ? _('Privacy mode: network names and addresses are hidden from status.') : '';
-			await refresh(activeId());
-		};
-		refreshButton.onclick = () => refresh(activeId()).catch(error => reportError(error));
-		copyButton.onclick = async () => {
-			const text = JSON.stringify({ networks: publicRows(), diagnosis: publicDiagnosis() }, null, 2);
-			try {
-				if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
-				else {
-					const fallback = E('textarea', { readonly: true });
-					fallback.value = text; document.body.append(fallback); fallback.select();
-					const copied = document.execCommand('copy'); fallback.remove();
-					if (!copied) throw { uiMessage: _('Could not copy status automatically.') };
-				}
-				say(_('Status copied.'));
-			} catch (error) { reportError(error); }
-		};
-		stunButton.onclick = async () => {
-			try {
-				let result = await rpc.stun();
-				if (privacy && result?.ok) result = { ok: true, result: {
-					udp_nat_type: result.result?.udp_nat_type ?? null,
-					tcp_nat_type: result.result?.tcp_nat_type ?? null
-				} };
-				say(result?.ok === true ? localizedDiagnosis(result) : result, result?.ok !== true);
-			}
-			catch (error) { reportError(error); }
-		};
-		let lastPickerId = '';
-		const markFormChanged = () => { if (loaded) { formsDirty = true; dirty = true; } };
-		picker.onchange = () => {
-			if (dirty && !confirm(_('Discard unsaved browser edits?'))) {
-				picker.value = lastPickerId;
+		async function copyText(text) {
+			if (navigator.clipboard && navigator.clipboard.writeText) {
+				await navigator.clipboard.writeText(text);
 				return;
 			}
-			lastPickerId = picker.value;
-			viewEpoch++;
-			finishEditing();
-		};
-		source.oninput = () => { sourceDirty = true; dirty = true; };
-		peerEditor.oninput = markFormChanged;
-		nameInput.oninput = markFormChanged;
-		hostnameInput.oninput = markFormChanged;
-		addressInput.oninput = markFormChanged;
-		deviceInput.oninput = markFormChanged;
-		listenersInput.oninput = markFormChanged;
-		secretMode.onchange = markFormChanged;
-		secretInput.oninput = markFormChanged;
-		aclControls.onchange = markFormChanged;
-		saveLabelButton.onclick = async () => {
-			const id = activeId();
-			const epoch = viewEpoch;
-			try { const result = await rpc.label(id, labelInput.value.trim()); assertResult(result); await refresh(id); say(_('Display name saved.')); }
-			catch (error) { if (epoch === viewEpoch && activeId() === id) reportError(error); }
-		};
-		createButton.onclick = async () => {
-			const id = createId.value.trim();
-			const port = Number(createPort.value);
-			const listenPort = Number(createListenPort.value);
-			const networkSecret = createSecret.value || [...crypto.getRandomValues(new Uint8Array(32))]
-				.map(value => value.toString(16).padStart(2, '0')).join('');
-			createSecret.value = networkSecret;
-			const draft = makeTemplate({ id: id, name: createName.value.trim(), secret: networkSecret,
-				ipv4: createAddress.value.trim(), device: createDevice.value.trim(), port: port,
-				listenPort: listenPort,
-				peer: createPeer.value });
-			try {
-				createSecret.value = '';
-				const epoch = viewEpoch;
-				const result = await rpc.create(id, createLabel.value.trim(), port, draft);
-				assertResult(result);
-				if (epoch !== viewEpoch) {
-					await refresh(activeId());
-					return;
-				}
-				await refresh(id);
-				if (!privacy) await loadSource(id);
-				say(_('The network was saved as a disabled draft. Core was not started.'));
-			} catch (error) { reportError(error); }
-		};
-		loadButton.onclick = () => loadSource(activeId()).catch(error => reportError(error));
-		saveButton.onclick = async () => {
-			if (!loaded) return say(_('Explicitly load the source first.'), true);
-			try {
-				patchStructuredSource();
-				const result = await rpc.save(activeId(), displayedSource(), sourceRevision);
-				assertResult(result);
-				sourceRevision = result.revision;
-				originalSource = displayedSource();
-				source.value = originalSource; editorBaseline = source.value; dirty = false;
-				sourceDirty = false; formsDirty = false;
-				await refresh(activeId());
-				say(_('Draft saved.'));
-			} catch (error) { reportError(error); }
-		};
-		validateButton.onclick = async () => {
-			if (!loaded) return say(_('Explicitly load the source first.'), true);
-			try {
-				patchStructuredSource();
-				if (dirty) {
-					const saved = await rpc.save(activeId(), displayedSource(), sourceRevision);
-					assertResult(saved);
-					sourceRevision = saved.revision; originalSource = displayedSource(); source.value = originalSource;
-					editorBaseline = source.value; dirty = false; sourceDirty = false; formsDirty = false;
-				}
-				const result = await rpc.validate(activeId());
-				say(result?.ok === true ? _('Configuration is valid.') : result, result?.ok !== true);
-			} catch (error) { reportError(error); }
-		};
-		applyButton.onclick = async () => {
-			if (!loaded) return say(_('Explicitly load the source first.'), true);
-			try {
-				patchStructuredSource();
-				if (dirty) {
-					const saved = await rpc.save(activeId(), displayedSource(), sourceRevision);
-					assertResult(saved);
-					sourceRevision = saved.revision; originalSource = displayedSource(); source.value = originalSource;
-					editorBaseline = source.value; dirty = false; sourceDirty = false; formsDirty = false;
-				}
-				const result = await rpc.apply(activeId(), sourceRevision, startAfterApply.checked);
-				assertResult(result);
-				await refresh(activeId());
-				say(_('Configuration applied.'));
-			} catch (error) { reportError(error); }
-		};
-		enableButton.onclick = async () => {
-			if (!confirm(_('Enable this network?'))) return;
-			const id = activeId();
-			const epoch = viewEpoch;
-			try { const result = await rpc.enable(id, true); say(result?.ok ? _('Network enabled.') : result, !result?.ok); await refreshAfterOperation(id, !result?.ok); }
-			catch (error) { if (epoch === viewEpoch && activeId() === id) reportError(error); }
-		};
-		disableButton.onclick = async () => {
-			if (!confirm(_('Disable this network?'))) return;
-			const id = activeId();
-			const epoch = viewEpoch;
-			try { const result = await rpc.enable(id, false); say(result?.ok ? _('Network disabled.') : result, !result?.ok); await refreshAfterOperation(id, !result?.ok); }
-			catch (error) { if (epoch === viewEpoch && activeId() === id) reportError(error); }
-		};
-		restoreButton.onclick = async () => {
-			if (!confirm(_('Restore the last known good config? The current draft is preserved, and the active config becomes the next recovery copy.'))) return;
-			const id = activeId();
-			const epoch = viewEpoch;
-			try { const result = await rpc.restore(id); say(result?.ok ? _('The last known good configuration was restored.') : result, !result?.ok); await refreshAfterOperation(id, !result?.ok); }
-			catch (error) { if (epoch === viewEpoch && activeId() === id) reportError(error); }
-		};
-		deleteButton.onclick = async () => {
-			if (!confirm(_('Delete this network active config, draft, recovery copy and metadata? Separate backups may still contain its secret.'))) return;
-			try { const result = await rpc.remove(activeId()); if (!result?.ok) return say(result, true); viewEpoch++; finishEditing(); await refresh(); say(_('Network deleted.')); }
-			catch (error) { reportError(error); }
-		};
-		diagnoseButton.onclick = async () => {
-			const id = activeId();
-			const epoch = viewEpoch;
-			try {
-				const result = await rpc.diagnose(id);
-				if (epoch !== viewEpoch || activeId() !== id) return;
-				currentDiagnosis = result;
-				say(currentDiagnosis?.ok ? localizedDiagnosis(publicDiagnosis()) : currentDiagnosis, !currentDiagnosis?.ok);
-			}
-			catch (error) { if (epoch === viewEpoch && activeId() === id) reportError(error); }
-		};
-		importButton.onclick = async () => {
-			const epoch = viewEpoch;
-			const selectedId = activeId();
-			try {
-				if (dirty && !confirm(_('Discard unsaved browser edits and load the legacy config?'))) return;
-				const result = await rpc.importLegacy();
-				if (epoch !== viewEpoch || privacy || activeId() !== selectedId) return;
-				assertResult(result);
-				if (selected()) {
-					if (!loaded) await loadSource(activeId());
-					if (epoch !== viewEpoch || privacy || activeId() !== selectedId || !loaded) return;
-					viewEpoch++;
-					currentDiagnosis = null;
-					originalSource = result.source; source.value = result.source; source.hidden = false;
-					editorBaseline = source.value; dirty = true;
-					populateSettings(); populateStructured();
-					say(_('The legacy configuration is loaded in this browser. Save it as a draft and review the network boundaries.'));
-					return;
-				}
-				if (!confirm(_('Import the old config as a disabled draft? Core will not start.'))) return;
-				const parsed = TOML.parse(result.source, { integersAsBigInt: 'asNeeded' });
-				createName.value = parsed.network_identity?.network_name || createName.value;
-				createAddress.value = parsed.ipv4 || createAddress.value;
-				createDevice.value = parsed.flags?.dev_name || createDevice.value;
-				const created = await rpc.create(createId.value.trim(), createLabel.value.trim(), Number(createPort.value), result.source);
-				assertResult(created);
-				if (epoch !== viewEpoch || privacy) {
-					await refresh(activeId());
-					return;
-				}
-				await refresh(created.id);
-				if (epoch === viewEpoch && !privacy) await loadSource(created.id);
-				say(_('The legacy configuration was imported as a disabled draft. Review the network boundaries and validate it before applying.'));
-			} catch (error) { if (epoch === viewEpoch && !privacy && activeId() === selectedId) reportError(error); }
-		};
-		importPasteButton.onclick = () => {
-			if (!activeId()) return say(_('Create or select a disabled draft before importing legacy TOML.'), true);
-			if (!loaded) return loadSource(activeId()).catch(error => reportError(error));
-			source.focus(); source.select(); say(_('If no legacy file exists, paste TOML extracted from your backup into the source editor.'));
-		};
-		function patchStructuredSource() {
-			if (!loaded) throw { uiMessage: _('Explicitly load the source first.') };
-			if (sourceDirty && formsDirty) throw { uiMessage: _('Edit either the source or structured fields, then reload before mixing both modes.') };
-			if (sourceDirty || !formsDirty) return;
-			const before = displayedSource();
-			const next = TOML.parse(before, { integersAsBigInt: 'asNeeded' });
-			if (nameInput.value.trim() !== settingsBaseline.name) { next.network_identity = next.network_identity || {}; next.network_identity.network_name = nameInput.value.trim(); }
-			if (hostnameInput.value.trim() !== settingsBaseline.hostname) next.hostname = hostnameInput.value.trim();
-			if (addressInput.value.trim() !== settingsBaseline.address) next.ipv4 = addressInput.value.trim();
-			if (deviceInput.value.trim() !== settingsBaseline.device) { next.flags = next.flags || {}; next.flags.dev_name = deviceInput.value.trim(); }
-			const listenerLines = listenersInput.value.split(/\n+/).map(value => value.trim()).filter(Boolean);
-			if (listenerLines.join('\n') !== settingsBaseline.listeners) next.listeners = listenerLines;
-			if (secretMode.value === 'replace') {
-				if (!secretInput.value) throw { uiMessage: _('The replacement network secret is empty.') };
-				next.network_identity = next.network_identity || {};
-				next.network_identity.network_secret = secretInput.value;
-			}
-			else if (secretMode.value === 'clear' && next.network_identity)
-				delete next.network_identity.network_secret;
-			const peerLines = peerEditor.value.split(/\n+/).map(value => value.trim()).filter(Boolean);
-			if (peerEditor.value !== peerBaseline) {
-				const original = Array.isArray(next.peer) ? next.peer : [];
-				const byUri = new Map();
-				for (const peer of original) {
-					const values = byUri.get(peer.uri) || [];
-					values.push(peer);
-					byUri.set(peer.uri, values);
-				}
-				next.peer = peerLines.map(uri => {
-					const retained = byUri.get(uri)?.shift();
-					return retained ? { ...retained, uri } : { uri };
-				});
-			}
-			const chains = next.acl?.acl_v1?.chains;
-			if (Array.isArray(chains)) {
-				aclControls.querySelectorAll('[data-chain]').forEach(row => {
-					const index = Number(row.dataset.chain);
-					const chain = chains[index];
-					if (!chain) return;
-					chain.enabled = row.querySelector('input[type=checkbox]').checked;
-					const action = row.querySelector('select');
-					if (action.value !== action.dataset.originalValue)
-						chain.default_action = Number(action.value);
-				});
-			}
-			const patched = TOML.patch(before, next);
-			const verified = TOML.parse(patched, { integersAsBigInt: 'asNeeded' });
-			if (JSON.stringify((verified.peer || []).map(peer => peer.uri)) !== JSON.stringify(peerLines))
-				throw { uiMessage: _('The Peer result differs from the form. The source was not changed.') };
-			const secretChanged = String(secretFrom(before) ?? '') !== String(secretFrom(patched) ?? '');
-			if (secretMode.value === 'keep' && secretChanged) throw { uiMessage: _('The structured edit unexpectedly changed the network secret.') };
-			if (secretMode.value === 'replace' && String(secretFrom(patched) ?? '') !== secretInput.value) throw { uiMessage: _('The replacement secret did not round-trip.') };
-			if (secretMode.value === 'clear' && secretFrom(patched) != null) throw { uiMessage: _('The secret key was not removed.') };
-			originalSource = patched; source.value = patched; source.hidden = false; editorBaseline = source.value;
-			populateSettings(); populateStructured();
-			sourceDirty = false; formsDirty = false; dirty = true;
-			say(_('Network secret changed: %s; source size: %d bytes')
-				.replace('%s', secretChanged ? _('Yes') : _('No'))
-				.replace('%d', '' + patched.length));
-		}
-		syncFormButton.onclick = () => {
-			try { patchStructuredSource(); }
-			catch (error) { reportError(error); }
-		};
-		window.addEventListener('beforeunload', event => {
-			if (dirty) { event.preventDefault(); event.returnValue = ''; }
-		});
-		window.addEventListener('pagehide', () => {
-			viewEpoch++;
-			finishEditing();
-			clearCreateForm();
-		});
-
-		function clearCreateForm() {
-			createId.value = '';
-			createLabel.value = '';
-			createName.value = '';
-			createSecret.value = '';
-			createAddress.value = '';
-			createDevice.value = '';
-			createPeer.value = '';
+			const fallback = E('textarea', { readonly: true, style: 'position:fixed;left:-9999px;top:0;' });
+			fallback.value = text;
+			document.body.appendChild(fallback);
+			fallback.select();
+			let copied = false;
+			try { copied = document.execCommand('copy'); } catch (e) {}
+			fallback.remove();
+			if (!copied) throw { _uiMessage: _('Could not copy to clipboard. Check browser clipboard permissions.') };
 		}
 
-		const writeButtons = [ saveLabelButton, createButton, saveButton, validateButton, applyButton,
-			enableButton, disableButton, restoreButton, deleteButton, importButton ];
-		for (const button of writeButtons) {
-			const handler = button.onclick;
-			button.onclick = async event => {
-				if (writeBusy) return;
-				writeBusy = true;
-				const controls = [...writeButtons, picker];
-				const disabled = controls.map(control => control.disabled);
-				controls.forEach(control => { control.disabled = true; });
-				try { await handler.call(button, event); }
-				finally {
-					writeBusy = false;
-					controls.forEach((control, index) => { control.disabled = disabled[index]; });
+		function saveFocus(el, fallbackEl) {
+			state.focusTrigger = el || null;
+			state.focusFallback = fallbackEl || null;
+		}
+
+		function restoreFocus() {
+			const trigger = state.focusTrigger;
+			const fallback = state.focusFallback;
+			state.focusTrigger = null;
+			state.focusFallback = null;
+			requestAnimationFrame(() => {
+				if (trigger && document.contains(trigger)) { trigger.focus(); return; }
+				if (fallback && typeof fallback === 'function') {
+					const node = fallback();
+					if (node) { node.focus(); return; }
 				}
+				if (fallback && document.contains(fallback)) fallback.focus();
+			});
+		}
+
+		function focusablesIn(container) {
+			if (!container) return [];
+			const sel = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+			return Array.from(container.querySelectorAll(sel)).filter(el => el.offsetParent !== null || el === document.activeElement);
+		}
+
+		let modalKeydownRegistered = false;
+
+		function ensureModalKeyHandler() {
+			if (modalKeydownRegistered) return;
+			modalKeydownRegistered = true;
+			document.addEventListener('keydown', modalKeydownHandler, true);
+		}
+
+		function activeTrapRoot() {
+			if (state.editor && state.editor.fullscreen) return editorEl.querySelector('.etm-toml-fullscreen');
+			if (state.modalOpen) return document.querySelector('#modal_overlay .modal, .modal');
+			return null;
+		}
+
+		function modalKeydownHandler(ev) {
+			if (ev.key === 'Escape') {
+				if (state.editor && state.editor.fullscreen) {
+					ev.preventDefault(); ev.stopPropagation();
+					toggleTomlFullscreen(state.editor, false, document.activeElement);
+					return;
+				}
+				if (state.modalOpen) {
+					ev.preventDefault(); ev.stopPropagation();
+					cancelActiveModal();
+					return;
+				}
+				if (state.openMenuId) { state.openMenuId = null; if (!state.editor) renderOverview(); return; }
+				return;
+			}
+			if (ev.key !== 'Tab') return;
+			// TOML textarea unmodified Tab inserts spaces (handled on textarea); do not cycle here.
+			if (!ev.shiftKey && document.activeElement && document.activeElement.id === 'etm-toml-source' && document.activeElement.selectionStart === document.activeElement.selectionEnd) return;
+			// Otherwise: trap cycling. Outside focus is pulled back into dialog.
+			const root = activeTrapRoot();
+			if (!root) return;
+			if (ev.defaultPrevented) return;
+			const items = focusablesIn(root);
+			if (!items.length) return;
+			const first = items[0], last = items[items.length - 1];
+			const active = document.activeElement;
+			const outside = !root.contains(active) || active === root;
+			if (outside) {
+				ev.preventDefault();
+				(ev.shiftKey ? last : first).focus();
+				return;
+			}
+			if (ev.shiftKey && active === first) { ev.preventDefault(); last.focus(); }
+			else if (!ev.shiftKey && active === last) { ev.preventDefault(); first.focus(); }
+		}
+
+		function cancelActiveModal() {
+			const cb = state.modalCancel;
+			state.modalCancel = null;
+			state.modalKind = null;
+			if (cb) { cb(); return; }
+			closeModal(true);
+		}
+
+		function trapFocusIn(container) {
+			// Kept for compatibility; single global handler in ensureModalKeyHandler replaces per-open stacking.
+			ensureModalKeyHandler();
+		}
+
+		function openModal(title, children, sizeClass, triggerEl, opts) {
+			saveFocus(triggerEl || document.activeElement, null);
+			state.modalTrigger = triggerEl || document.activeElement;
+			state.modalCancel = (opts && opts.onCancel) || null;
+			state.modalKind = (opts && opts.kind) || null;
+			state.modalOpen = true;
+			state.openMenuId = null;
+			ensureModalKeyHandler();
+			const dlg = ui.showModal(title, children, sizeClass || 'etm-modal-md');
+			dlg.setAttribute('role', 'dialog');
+			dlg.setAttribute('aria-modal', 'true');
+			if (!dlg.id) dlg.id = 'etm-modal-title';
+			const heading = dlg.querySelector('h4, h3, h2');
+			if (heading) { if (!heading.id) heading.id = 'etm-modal-title-heading'; dlg.setAttribute('aria-labelledby', heading.id); }
+			if (!dlg.hasAttribute('tabindex')) dlg.setAttribute('tabindex', '-1');
+			requestAnimationFrame(() => {
+				const target = dlg.querySelector('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])');
+				if (target) target.focus(); else dlg.focus();
+			});
+			updatePolling();
+			return dlg;
+		}
+
+		function clearModalDom() {
+			// LuCI hideModal() only hides the overlay; children (incl. secret inputs) persist.
+			// CRITICAL: ui.showModal() reuses modalDiv.firstElementChild (.modal); never remove it.
+			try {
+				const dlg = document.querySelector('#modal_overlay .modal, .modal');
+				if (dlg) dlg.replaceChildren();
+			} catch (e) {}
+		}
+
+		function closeModal(restore) {
+			state.modalOpen = false;
+			state.modalCancel = null;
+			state.modalKind = null;
+			clearModalDom();
+			try { ui.hideModal(); } catch (e) {}
+			if (restore !== false) restoreFocus();
+			updatePolling();
+		}
+
+		function closeActiveModalWithCancel() {
+			const cb = state.modalCancel;
+			state.modalCancel = null;
+			state.modalKind = null;
+			if (cb) { cb(); return; }
+			closeModal(true);
+		}
+
+		function clearNotifications() {
+			document.querySelectorAll('.alert-message').forEach(node => {
+				if (!node.closest('#etm-root')) node.remove();
+			});
+		}
+
+		const overviewEl = E('div', { class: 'etm-overview-wrap' });
+		const editorEl = E('div', { class: 'etm-editor-wrap', hidden: true });
+
+		function statusBadge(row) {
+			const proj = projectOverviewRow(row);
+			let text, cls, sub;
+			if (!proj.enabled) {
+				text = _('Stopped'); cls = 'etm-badge-stopped'; sub = _('Desired: disabled');
+			}
+			else if (proj.running && proj.local_ready) {
+				text = _('Running · Local ready'); cls = 'etm-badge-ready'; sub = _('Local process and TUN ready only');
+			}
+			else if (!proj.running) {
+				text = _('Enabled · Not running'); cls = 'etm-badge-warn'; sub = proj.readiness_code ? readinessText(proj.readiness_code) : _('Enabled · Not running');
+			}
+			else {
+				text = _('Enabled · Not ready'); cls = 'etm-badge-warn'; sub = proj.readiness_code ? readinessText(proj.readiness_code) : _('Enabled · Not ready');
+			}
+			if (isUnavailableRow(row)) {
+				text = _('Unavailable'); cls = 'etm-badge-error'; sub = _('Unavailable');
+			}
+			return E('div', { class: 'etm-status-cell' }, [
+				E('span', { class: 'etm-badge ' + cls }, [iconNode(cls === 'etm-badge-ready' ? 'check' : cls === 'etm-badge-error' ? 'error' : cls === 'etm-badge-stopped' ? 'stop' : 'warn'), E('span', {}, text)]),
+				E('span', { class: 'etm-muted' }, sub)
+			]);
+		}
+
+		function formatTraffic(row) {
+			if (state.privacy) return _('Hidden');
+			const t = row.traffic || {};
+			const rx = t.rx_bytes != null ? '' + t.rx_bytes : '0';
+			const tx = t.tx_bytes != null ? '' + t.tx_bytes : '0';
+			return rx + ' B / ' + tx + ' B';
+		}
+
+		function renderOverview() {
+			overviewEl.replaceChildren();
+			if (state.editor) {
+				overviewEl.hidden = true;
+				editorEl.hidden = false;
+				return;
+			}
+			overviewEl.hidden = false;
+			editorEl.hidden = true;
+			const writeAllowed = !state.readonly;
+			const header = E('div', { class: 'etm-page-header' }, [
+				E('div', { class: 'etm-title-group' }, [
+					E('h2', { class: 'etm-page-title' }, _('EasyTier multi-network manager')),
+					state.coreVersion ? E('span', { class: 'etm-version-pill' }, state.coreVersion) : null
+				]),
+				E('div', { class: 'etm-toolbar' }, [
+					writeAllowed ? E('button', { class: 'btn cbi-button cbi-button-add important', id: 'etm-new-join', disabled: state.privacy || undefined, 'aria-disabled': state.privacy ? 'true' : undefined, click: ev => { if (state.privacy) return; openCreateModal('join', ev.currentTarget); } }, _('New / Join network')) : null,
+					E('button', { class: 'btn cbi-button', id: 'etm-refresh', click: () => refreshList(false) }, _('Refresh')),
+					E('button', { class: 'btn cbi-button', id: 'etm-stun-btn', click: ev => openStunModal(ev.currentTarget) }, _('Global STUN probe')),
+					E('button', { class: 'btn cbi-button', id: 'etm-copy-status', click: onCopyStatus }, _('Copy status')),
+					E('button', { class: 'btn cbi-button', id: 'etm-privacy-toggle', 'aria-pressed': state.privacy ? 'true' : 'false', click: ev => setPrivacy(!state.privacy, ev.currentTarget) },
+						state.privacy ? _('Privacy mode: On') : _('Privacy mode: Off'))
+				])
+			]);
+			overviewEl.appendChild(header);
+			if (state.readonly)
+				overviewEl.appendChild(E('div', { class: 'etm-banner etm-banner-readonly', role: 'status' }, _('Read-only access: changes and secret access are disabled in this view and by the manager service.')));
+			if (state.privacy)
+				overviewEl.appendChild(E('div', { class: 'etm-banner etm-banner-privacy', role: 'status' }, _('Privacy mode is on: names, IDs, addresses, devices, ports, traffic and diagnostic details are hidden. New and edit actions are disabled.')));
+
+			if (state.listError) {
+				overviewEl.appendChild(E('div', { class: 'etm-banner etm-banner-error', role: 'alert' }, [
+					E('strong', {}, _('Could not load network status.')),
+					E('p', {}, state.listError.message),
+					E('button', { class: 'btn cbi-button', click: () => refreshList(false) }, _('Retry'))
+				]));
+			}
+			else if (!state.listLoaded && state.listLoading) {
+				overviewEl.appendChild(E('div', { class: 'etm-empty-card' }, E('p', {}, _('Loading network status...'))));
+			}
+			else if (!state.networks.length) {
+				overviewEl.appendChild(E('div', { class: 'etm-empty-card' }, [
+					E('strong', {}, _('No EasyTier networks configured')),
+					E('p', {}, _('Each network runs in its own isolated EasyTier Core process. New networks are saved with validated configuration in active and last_good, disabled by default, with default-deny ACL chains.')),
+					writeAllowed ? E('div', { class: 'etm-footer-actions' }, [
+						E('button', { class: 'btn cbi-button cbi-button-add important', disabled: state.privacy || undefined, 'aria-disabled': state.privacy ? 'true' : undefined, 'aria-label': state.privacy ? _('Join hidden network') : undefined, click: ev => { if (state.privacy) return; openCreateModal('join', ev.currentTarget); } }, _('Join existing network')),
+						E('button', { class: 'btn cbi-button', disabled: state.privacy || undefined, 'aria-disabled': state.privacy ? 'true' : undefined, 'aria-label': state.privacy ? _('Create new hidden network') : undefined, click: ev => { if (state.privacy) return; openCreateModal('create', ev.currentTarget); } }, _('Create new identity'))
+					]) : null
+				]));
+			}
+			else {
+				const thead = E('thead', {}, E('tr', {}, [
+					E('th', { scope: 'col' }, _('Network')),
+					E('th', { scope: 'col' }, _('Status')),
+					E('th', { scope: 'col' }, _('TUN / IPv4')),
+					E('th', { scope: 'col' }, _('Traffic (RX / TX)')),
+					E('th', { scope: 'col', class: 'etm-col-actions' }, _('Actions'))
+				]));
+				const tbody = E('tbody');
+				state.networks.forEach((row, idx) => {
+					const proj = projectOverviewRow(row);
+					const ref = state.privacy ? ('p' + idx) : row.id;
+					const netCell = proj.hidden ? E('td', { 'data-title': _('Network') }, [
+						E('div', { class: 'etm-net-name' }, _('Hidden')),
+						E('div', { class: 'etm-net-meta' }, _('Hidden'))
+					]) : E('td', { 'data-title': _('Network') }, [
+						E('div', { class: 'etm-net-name' }, proj.label || proj.id),
+						E('div', { class: 'etm-net-meta' }, proj.id + ' · r' + (proj.revision != null ? proj.revision : '?') + ' · :' + (proj.rpc_port != null ? proj.rpc_port : '?'))
+					]);
+					const tunCell = proj.hidden ? E('td', { 'data-title': _('TUN / IPv4') }, _('Hidden')) :
+						E('td', { 'data-title': _('TUN / IPv4') }, [
+							E('div', { class: 'etm-mono' }, proj.dev_name || _('Unavailable')),
+							E('div', { class: 'etm-mono' }, proj.ipv4 || _('Unavailable'))
+						]);
+					const actionsCell = E('td', { 'data-title': _('Actions'), class: 'etm-col-actions' });
+					const btns = E('div', { class: 'etm-row-actions', 'data-row-ref': ref });
+					const unavailable = isUnavailableRow(row);
+					const writeDisabled = state.privacy || unavailable;
+					if (writeAllowed && !unavailable) {
+						btns.appendChild(E('button', { class: 'btn cbi-button', 'data-edit': ref, disabled: writeDisabled || undefined, 'aria-disabled': writeDisabled ? 'true' : undefined, 'aria-label': state.privacy ? _('Edit hidden network') : undefined, click: ev => { if (writeGuard()) openEditor(row.id, ev.currentTarget); } }, _('Edit')));
+						if (row.enabled)
+							btns.appendChild(E('button', { class: 'btn cbi-button', 'data-disable': ref, disabled: writeDisabled || undefined, 'aria-disabled': writeDisabled ? 'true' : undefined, 'aria-label': state.privacy ? _('Disable hidden network') : undefined, click: ev => { if (writeGuard()) confirmDisable(row, ev.currentTarget); } }, _('Disable')));
+						else
+							btns.appendChild(E('button', { class: 'btn cbi-button', 'data-enable': ref, disabled: writeDisabled || undefined, 'aria-disabled': writeDisabled ? 'true' : undefined, 'aria-label': state.privacy ? _('Enable hidden network') : undefined, click: ev => { if (writeGuard()) onSetEnabled(row, true, ev.currentTarget); } }, _('Enable')));
+					}
+					btns.appendChild(E('button', { class: 'btn cbi-button', 'data-diag': ref, click: ev => openDiagnostics(row.id, ev.currentTarget) }, _('Diagnose')));
+					if (writeAllowed && !unavailable) {
+						const menuWrap = E('span', { class: 'etm-menu-wrap', style: 'position:relative;display:inline-block;' });
+						const moreBtn = E('button', { class: 'btn cbi-button', 'data-menu': ref, 'aria-haspopup': 'menu', 'aria-expanded': state.openMenuId === row.id ? 'true' : 'false', disabled: state.privacy || undefined, 'aria-disabled': state.privacy ? 'true' : undefined, 'aria-label': state.privacy ? _('More actions for hidden network') : undefined, click: ev => { if (!state.privacy) toggleMenu(row.id, ev.currentTarget); } }, _('More'));
+						menuWrap.appendChild(moreBtn);
+						if (state.openMenuId === row.id && !state.privacy) {
+							const menu = E('div', { class: 'etm-dropdown-menu', role: 'menu' }, [
+								E('button', { class: 'btn cbi-button', role: 'menuitem', disabled: !row.has_last_good, click: ev => { state.openMenuId = null; confirmRestore(row, moreBtn); } }, _('Restore last good')),
+								E('button', { class: 'btn cbi-button cbi-button-negative', role: 'menuitem', click: ev => { state.openMenuId = null; confirmDelete(row, moreBtn); } }, _('Delete'))
+							]);
+							menuWrap.appendChild(menu);
+						}
+						btns.appendChild(menuWrap);
+					}
+					actionsCell.appendChild(btns);
+					const tr = E('tr', {}, [
+						netCell,
+						E('td', { 'data-title': _('Status') }, statusBadge(row)),
+						tunCell,
+						E('td', { 'data-title': _('Traffic (RX / TX)') }, E('span', { class: 'etm-mono' }, formatTraffic(row))),
+						actionsCell
+					]);
+					tbody.appendChild(tr);
+				});
+				const table = E('table', { class: 'table etm-overview-table etm-responsive-table', id: 'etm-overview-table' }, [thead, tbody]);
+				overviewEl.appendChild(E('div', { class: 'etm-diag-table-scroll etm-table-wrap' }, table));
+			}
+			const boundary = E('details', { class: 'etm-boundary' }, [
+				E('summary', {}, _('Network boundary: this manager does not modify OpenWrt network interfaces, firewall zones or Passwall configuration.')),
+				E('p', { class: 'etm-muted' }, _('Enabling a network creates and maintains only that instance\'s manager-owned persistent TUN device. Configure unmanaged interfaces, firewall zones, and routing manually under native LuCI Network → Interfaces and Network → Firewall.'))
+			]);
+			overviewEl.appendChild(boundary);
+		}
+
+		function toggleMenu(id, triggerEl) {
+			state.openMenuId = state.openMenuId === id ? null : id;
+			renderOverview();
+			requestAnimationFrame(() => {
+				const btn = rootEl.querySelector('[data-menu="' + id + '"]');
+				if (btn) btn.focus();
+				if (state.openMenuId === id) {
+					const first = rootEl.querySelector('.etm-dropdown-menu button:not([disabled])');
+					if (first) first.focus();
+				}
+			});
+		}
+
+		document.addEventListener('click', ev => {
+			if (state.openMenuId && !ev.target.closest('.etm-menu-wrap')) {
+				const was = state.openMenuId;
+				state.openMenuId = null;
+				if (!state.editor) renderOverview();
+			}
+		});
+
+		function bumpEpoch() { state.viewEpoch++; state.requestSeq++; }
+
+		async function refreshList(quiet, opts) {
+			if (state.editor || state.modalOpen || state.editorLoading) return false;
+			const epoch = state.viewEpoch;
+			const seq = ++state.listSeq;
+			const manual = !quiet;
+			state.listLoading = true;
+			let result;
+			try { result = await rpcApi.list(); }
+			catch (e) {
+				state.listLoading = false;
+				if (seq !== state.listSeq || epoch !== state.viewEpoch) return false;
+				if (manual || !state.listLoaded) {
+					state.listError = { message: errorText(e && e.rpcFailure ? e.rpcFailure : null) };
+					renderOverview();
+					notify(_('Error'), state.listLoaded ? _('Could not refresh network status. Previous data is still displayed.') : _('Could not load network status.'), 'error');
+				}
+				return false;
+			}
+			state.listLoading = false;
+			if (seq !== state.listSeq || epoch !== state.viewEpoch || state.editor || state.modalOpen) return false;
+			if (!result || result.ok === false) {
+				if (manual || !state.listLoaded) {
+					state.listError = { message: errorText(result) };
+					renderOverview();
+				}
+				return false;
+			}
+			state.listLoaded = true;
+			state.listError = null;
+			state.networks = (result && result.instances) || [];
+			const first = state.networks.find(n => n.core_version);
+			if (first) state.coreVersion = first.core_version;
+			renderOverview();
+			if (!quiet && !(opts && opts.silent)) notifySuccess(_('Network status refreshed.'));
+			return true;
+		}
+
+		function pollTick() {
+			if (state.editor || state.modalOpen || state.editorLoading || document.hidden || state.busy) return;
+			refreshList(true);
+		}
+		let pollRegistered = false;
+		function updatePolling() {
+			const shouldPoll = !state.editor && !state.modalOpen;
+			if (shouldPoll && !pollRegistered) { poll.add(pollTick, 10); pollRegistered = true; }
+			else if (!shouldPoll && pollRegistered) { poll.remove(pollTick); pollRegistered = false; }
+		}
+
+		async function onCopyStatus() {
+			try {
+				await copyText(JSON.stringify(projectStatus(), null, 2));
+				notifySuccess(_('Privacy-safe status summary copied to clipboard.'));
+			} catch (e) { reportCaught(e); }
+			if (!state.editor) renderOverview();
+		}
+
+		function setPrivacy(next, triggerEl) {
+			if (next === state.privacy) return;
+			bumpEpoch();
+			state.privacy = next;
+			state.openMenuId = null;
+			if (next) {
+				if (state.editor) clearEditorSession();
+				state.diag = null;
+				state.stunResult = null;
+				if (state.modalOpen) closeActiveModalWithCancel();
+				clearModalDom();
+				clearNotifications();
+				renderOverview();
+				notifySuccess(_('Privacy mode enabled. Open dialogs, editor memory, and previous notifications have been cleared.'));
+			}
+			else {
+				renderOverview();
+				notifySuccess(_('Privacy mode disabled. Overview refreshed.'));
+				refreshList(true);
+			}
+			updatePolling();
+			requestAnimationFrame(() => {
+				const btn = rootEl.querySelector('#etm-privacy-toggle');
+				if (btn) btn.focus();
+			});
+		}
+
+		function slugRow(id) { return state.networks.find(n => n.id === id); }
+
+		async function onSetEnabled(row, enabled, triggerEl) {
+			if (!writeGuard()) return;
+			if (state.busy) return;
+			state.busy = true;
+			const epoch = state.viewEpoch;
+			try {
+				const result = assertResult(await rpcApi.setEnabled(row.id, enabled, row.generation, row.revision));
+				if (epoch !== state.viewEpoch) return;
+				notifySuccess(enabled ? _('Network enabled.') : _('Network disabled.'));
+				await refreshList(true);
+			} catch (e) {
+				if (epoch === state.viewEpoch) reportCaught(e);
+			}
+			finally { state.busy = false; }
+		}
+
+		function confirmModal(opts) {
+			if (!opts.privacySafe && state.privacy) return;
+			const body = E('div', { class: 'etm-confirm-body' }, [
+				E('p', {}, opts.bodyText),
+				E('div', { class: 'etm-footer-actions' }, [
+					E('button', { class: 'btn cbi-button', id: 'etm-confirm-cancel', click: ev => { closeActiveModalWithCancel(); } }, _('Cancel')),
+					' ',
+					E('button', { class: 'btn cbi-button ' + (opts.danger ? 'cbi-button-negative' : 'cbi-button-action important'), id: 'etm-confirm-ok', click: async ev => {
+						if (writeGuard() === false && opts.requireWrite) { closeModal(true); return; }
+						ev.currentTarget.disabled = true;
+						closeModal(false);
+						await opts.onConfirm();
+					} }, opts.confirmLabel)
+				])
+			]);
+			openModal(opts.title, body, 'etm-modal-md', opts.triggerEl, {
+				kind: 'confirm',
+				onCancel: () => { closeModal(true); if (opts.onCancel) opts.onCancel(); }
+			});
+		}
+
+		function confirmDisable(row, triggerEl) {
+			if (!writeGuard()) return;
+			const label = state.privacy ? _('Hidden') : (row.label || row.id);
+			confirmModal({
+				title: _('Disable network'),
+				bodyText: _('Disabling "%s" stops this instance, flushes its TUN IPv4 address, and sets the interface DOWN. Active configuration, last_good, persistent TUN device ownership, and metadata are preserved. OpenWrt network interfaces, firewall zones, and Passwall are not modified.').replace('%s', label),
+				confirmLabel: _('Disable network'),
+				danger: true,
+				requireWrite: true,
+				triggerEl: triggerEl,
+				onConfirm: async () => {
+					const epoch = state.viewEpoch;
+					if (state.busy) return;
+					state.busy = true;
+					try {
+						assertResult(await rpcApi.setEnabled(row.id, false, row.generation, row.revision));
+						if (epoch !== state.viewEpoch) return;
+						notifySuccess(_('Network disabled.'));
+						await refreshList(true);
+					} catch (e) { if (epoch === state.viewEpoch) reportCaught(e); }
+					finally { state.busy = false; }
+				}
+			});
+		}
+
+		function confirmRestore(row, triggerEl) {
+			if (!writeGuard()) return;
+			const label = state.privacy ? _('Hidden') : (row.label || row.id);
+			const fallback = () => rootEl.querySelector('[data-menu="' + row.id + '"]');
+			if (triggerEl) { /* menu button fallback handled via restoreFocus fallback below */ }
+			confirmModal({
+				title: _('Restore last good configuration'),
+				bodyText: _('Restoring "%s" swaps active and last_good (restoring again reverses the swap) and increments revision by 1. If the network is enabled, this instance will stop, write, restart, and wait for local readiness. No data is deleted, and OpenWrt network/firewall/Passwall are not modified.').replace('%s', label),
+				confirmLabel: _('Restore last good'),
+				requireWrite: true,
+				triggerEl: triggerEl,
+				onConfirm: async () => {
+					const epoch = ++state.viewEpoch;
+					state.diag = null;
+					if (state.busy) return;
+					state.busy = true;
+					try {
+						assertResult(await rpcApi.restore(row.id, row.generation, row.revision));
+						if (epoch !== state.viewEpoch) return;
+						notifySuccess(_('Restored last_good.'));
+						await refreshList(true);
+					} catch (e) { if (epoch === state.viewEpoch) reportCaught(e); }
+					finally { state.busy = false; }
+				},
+				onCancel: () => requestAnimationFrame(() => { const b = fallback(); if (b) b.focus(); })
+			});
+		}
+
+		function confirmDelete(row, triggerEl) {
+			if (!writeGuard()) return;
+			const label = state.privacy ? _('Hidden') : (row.label || row.id);
+			const idText = state.privacy ? _('Hidden') : row.id;
+			const fallback = () => rootEl.querySelector('[data-menu="' + row.id + '"]');
+			confirmModal({
+				title: _('Delete network permanently'),
+				bodyText: _('This action cannot be undone. Deleting "%s" (%s) stops the instance, removes its manager-owned persistent TUN device, and deletes active, last_good, and UCI metadata. Existing sysupgrade backups may still contain old network secrets. OpenWrt network interfaces and firewall zones are not modified automatically.').replace('%s', label).replace('%s', idText),
+				confirmLabel: _('Delete permanently'),
+				danger: true,
+				requireWrite: true,
+				triggerEl: triggerEl,
+				onConfirm: async () => {
+					const epoch = ++state.viewEpoch;
+					state.diag = null;
+					if (state.editor && state.editor.id === row.id) clearEditorSession();
+					if (state.busy) return;
+					state.busy = true;
+					try {
+						assertResult(await rpcApi.remove(row.id, row.generation, row.revision));
+						if (epoch !== state.viewEpoch) return;
+						notifySuccess(_('Network permanently deleted. Separate sysupgrade backups may still retain old secrets.'));
+						await refreshList(true);
+					} catch (e) { if (epoch === state.viewEpoch) reportCaught(e); }
+					finally { state.busy = false; }
+				},
+				onCancel: () => requestAnimationFrame(() => { const b = fallback(); if (b) b.focus(); })
+			});
+		}
+
+		function makeTemplate(values) {
+			const peers = values.peer.trim().split(/\n+/).map(s => s.trim()).filter(Boolean)
+				.map(uri => '[[peer]]\nuri = ' + tomlString(uri) + '\n').join('\n');
+			return '# EasyTier network config; change ACL defaults intentionally before enabling.\n' +
+				'instance_name = ' + tomlString(values.id) + '\nhostname = "openwrt"\n' +
+				'ipv4 = ' + tomlString(values.ipv4) + '\ndhcp = false\n' +
+				'listeners = [' + tomlString('tcp://0.0.0.0:' + values.listenPort) + ', ' + tomlString('udp://0.0.0.0:' + values.listenPort) + ']\n\n' +
+				'[network_identity]\nnetwork_name = ' + tomlString(values.name) + '\nnetwork_secret = ' + tomlString(values.secret) + '\n\n' +
+				peers + '\n[flags]\nprivate_mode = true\nenable_ipv6 = false\nenable_encryption = true\n' +
+				'dev_name = ' + tomlString(values.device) + '\naccept_dns = false\ndisable_upnp = true\n\n' +
+				'[[acl.acl_v1.chains]]\nname = "inbound-default-deny"\nchain_type = 1\nenabled = true\ndefault_action = 2\n\n' +
+				'[[acl.acl_v1.chains]]\nname = "outbound-default-deny"\nchain_type = 2\nenabled = true\ndefault_action = 2\n\n' +
+				'[[acl.acl_v1.chains]]\nname = "forward-default-deny"\nchain_type = 3\nenabled = true\ndefault_action = 2\n';
+		}
+
+		function fieldRow(labelText, control, opts) {
+			opts = opts || {};
+			const id = control.id || '';
+			const labelEl = E('label', { for: id || undefined, class: 'etm-form-label' }, [labelText, opts.required ? E('span', { class: 'etm-required-star', 'aria-hidden': 'true' }, ' *') : null]);
+			if (opts.required) control.setAttribute('aria-required', 'true');
+			if (opts.help) control.setAttribute('aria-describedby', (id ? id + '-help' : undefined));
+			const wrap = E('div', { class: 'etm-field-wrap' }, [control]);
+			if (opts.help) {
+				const helpId = id ? id + '-help' : '';
+				wrap.appendChild(E('div', { class: 'etm-field-help', id: helpId || undefined }, opts.help));
+			}
+			if (opts.errorId) {
+				wrap.appendChild(E('div', { class: 'etm-field-error', id: opts.errorId, role: 'alert', hidden: true }));
+				if (id) control.setAttribute('aria-describedby', ((control.getAttribute('aria-describedby') || '') + ' ' + opts.errorId).trim());
+			}
+			return E('div', { class: 'etm-form-grid-row' }, [labelEl, wrap]);
+		}
+
+		function setFieldError(input, errorEl, message) {
+			if (message) {
+				input.setAttribute('aria-invalid', 'true');
+				if (errorEl) { errorEl.textContent = message; errorEl.hidden = false; }
+				input.classList.add('cbi-input-invalid');
+			}
+			else {
+				input.removeAttribute('aria-invalid');
+				if (errorEl) { errorEl.textContent = ''; errorEl.hidden = true; }
+				input.classList.remove('cbi-input-invalid');
+			}
+		}
+
+		function openCreateModal(mode, triggerEl) {
+			if (!writeGuard()) return;
+			const c = {
+				mode: mode || 'join',
+				label: '', id: '', idTouched: false,
+				name: '', secret: '', secretVisible: false,
+				ipv4: nextFreeSubnet(), peersText: '',
+				device: '', rpcPort: '' + nextFreeRpcPort(), listenPort: '' + nextFreeListenPort(),
+				busy: false
 			};
+			c.device = c.id ? ('et_' + c.id) : 'et_net';
+			const els = {};
+			function build() {
+				els.label = E('input', { id: 'etm-create-label', class: 'cbi-input-text', type: 'text', maxlength: '60', autocomplete: 'off' });
+				els.id = E('input', { id: 'etm-create-id', class: 'cbi-input-text', type: 'text', maxlength: '24', autocomplete: 'off' });
+				els.name = E('input', { id: 'etm-create-name', class: 'cbi-input-text', type: 'text', maxlength: '128', autocomplete: 'off' });
+				els.secret = E('input', { id: 'etm-create-secret', class: 'cbi-input-text', type: 'password', autocomplete: 'new-password', maxlength: '1024' });
+				els.ipv4 = E('input', { id: 'etm-create-ipv4', class: 'cbi-input-text', type: 'text', autocomplete: 'off' });
+				els.peers = E('textarea', { id: 'etm-create-peer', class: 'cbi-input-textarea', rows: '3', spellcheck: 'false' });
+				els.device = E('input', { id: 'etm-create-device', class: 'cbi-input-text', type: 'text', maxlength: '15', autocomplete: 'off' });
+				els.rpc = E('input', { id: 'etm-create-port', class: 'cbi-input-text', type: 'text', inputmode: 'numeric', autocomplete: 'off' });
+				els.listen = E('input', { id: 'etm-create-listen-port', class: 'cbi-input-text', type: 'text', inputmode: 'numeric', autocomplete: 'off' });
+				els.label.value = c.label; els.id.value = c.id; els.name.value = c.name; els.secret.value = c.secret;
+				els.ipv4.value = c.ipv4; els.peers.value = c.peersText; els.device.value = c.device;
+				els.rpc.value = c.rpcPort; els.listen.value = c.listenPort;
+				const showSecret = E('button', { class: 'btn cbi-button', type: 'button', click: ev => {
+					c.secretVisible = !c.secretVisible;
+					els.secret.type = c.secretVisible ? 'text' : 'password';
+					ev.currentTarget.textContent = c.secretVisible ? _('Hide') : _('Show');
+				} }, _('Show'));
+				const genSecret = E('button', { class: 'btn cbi-button', type: 'button', click: () => {
+					try {
+						const bytes = crypto.getRandomValues(new Uint8Array(32));
+						c.secret = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+						els.secret.value = c.secret;
+					} catch (e) { notify(_('Error'), _('Could not generate a random secret in this browser.'), 'error'); }
+				} }, _('Generate random secret'));
+				els.label.addEventListener('input', () => {
+					c.label = els.label.value;
+					if (!c.idTouched) { c.id = slugifyId(c.label); els.id.value = c.id; if (c.id) els.device.value = 'et_' + c.id.slice(0, 12); c.device = els.device.value; }
+				});
+				els.id.addEventListener('input', () => { c.idTouched = true; c.id = els.id.value; });
+				els.name.addEventListener('input', () => { c.name = els.name.value; });
+				els.secret.addEventListener('input', () => { c.secret = els.secret.value; });
+				els.ipv4.addEventListener('input', () => { c.ipv4 = els.ipv4.value; });
+				els.peers.addEventListener('input', () => { c.peersText = els.peers.value; });
+				els.device.addEventListener('input', () => { c.device = els.device.value; });
+				els.rpc.addEventListener('input', () => { c.rpcPort = els.rpc.value; });
+				els.listen.addEventListener('input', () => { c.listenPort = els.listen.value; });
+
+				const modeJoin = E('button', { class: 'btn etm-mode-card' + (c.mode === 'join' ? ' selected' : ''), type: 'button', 'aria-pressed': c.mode === 'join' ? 'true' : 'false', click: () => { c.mode = 'join'; rebuild(); } }, [
+					E('span', { class: 'etm-mode-title' }, _('Join existing network')),
+					E('span', { class: 'etm-muted' }, _('Connect using an existing network name, network secret, and peer URI.'))
+				]);
+				const modeCreate = E('button', { class: 'btn etm-mode-card' + (c.mode === 'create' ? ' selected' : ''), type: 'button', 'aria-pressed': c.mode === 'create' ? 'true' : 'false', click: () => { c.mode = 'create'; rebuild(); } }, [
+					E('span', { class: 'etm-mode-title' }, _('Create new network identity')),
+					E('span', { class: 'etm-mode-title' }, _('Create a new isolated network identity and explicitly generate a 256-bit random secret.'))
+				]);
+				const errLabel = E('div', { class: 'etm-field-error', id: 'etm-create-label-error', role: 'alert', hidden: true });
+				const errId = E('div', { class: 'etm-field-error', id: 'etm-create-id-error', role: 'alert', hidden: true });
+				const errName = E('div', { class: 'etm-field-error', id: 'etm-create-name-error', role: 'alert', hidden: true });
+				const errSecret = E('div', { class: 'etm-field-error', id: 'etm-create-secret-error', role: 'alert', hidden: true });
+				const errIpv4 = E('div', { class: 'etm-field-error', id: 'etm-create-ipv4-error', role: 'alert', hidden: true });
+				const errPeer = E('div', { class: 'etm-field-error', id: 'etm-create-peer-error', role: 'alert', hidden: true });
+				const errRpc = E('div', { class: 'etm-field-error', id: 'etm-create-port-error', role: 'alert', hidden: true });
+				const errListen = E('div', { class: 'etm-field-error', id: 'etm-create-listen-error', role: 'alert', hidden: true });
+				const errDevice = E('div', { class: 'etm-field-error', id: 'etm-create-device-error', role: 'alert', hidden: true });
+				const rpcErrorBox = E('div', { class: 'etm-banner etm-banner-error', role: 'alert', hidden: true });
+				els.errors = { label: errLabel, id: errId, name: errName, secret: errSecret, ipv4: errIpv4, peer: errPeer, rpc: errRpc, listen: errListen, device: errDevice, rpcBox: rpcErrorBox };
+				const validateBtn = E('button', { class: 'btn cbi-button', id: 'etm-create-validate', type: 'button', click: () => submitCreate(false) }, _('Validate configuration'));
+				const saveBtn = E('button', { class: 'btn cbi-button cbi-button-add important', id: 'etm-create', type: 'button', click: () => submitCreate(true) }, _('Save (disabled)'));
+				els.validateBtn = validateBtn; els.saveBtn = saveBtn;
+				const adv = E('details', { class: 'etm-advanced' }, [
+					E('summary', {}, _('Advanced options (TUN device, local RPC port and listener port)')),
+					fieldRow(_('TUN device'), els.device, { required: true, help: _('Written to [flags].dev_name in TOML. Must be unique across networks.'), errorId: 'etm-create-device-error' }),
+					E('div', { id: 'etm-create-device-error-slot' }, errDevice),
+					fieldRow(_('Local RPC port'), els.rpc, { required: true, help: _('Local loopback RPC port (1024-65535). Cannot be changed after creation.'), errorId: 'etm-create-port-error' }),
+					E('div', { id: 'etm-create-port-error-slot' }, errRpc),
+					fieldRow(_('Listener port'), els.listen, { required: true, help: _('Generates tcp://0.0.0.0:<port> and udp://0.0.0.0:<port> listeners.'), errorId: 'etm-create-listen-error' }),
+					E('div', { id: 'etm-create-listen-error-slot' }, errListen)
+				]);
+				// fieldRow already creates its own error div when errorId given; the slots above would duplicate ids.
+				// Remove duplicates: keep fieldRow error divs, drop slots by clearing.
+				adv.querySelectorAll('[id$="-error-slot"]').forEach(n => n.remove());
+				const body = E('div', { class: 'etm-modal-body-inner' }, [
+					E('div', { class: 'etm-mode-grid' }, [modeJoin, modeCreate]),
+					fieldRow(_('Display name'), els.label, { required: true, errorId: 'etm-create-label-error' }),
+					fieldRow(_('Local ID'), els.id, { required: true, help: _('Lowercase letter first; only lowercase letters, digits and underscores; up to 24 characters.'), errorId: 'etm-create-id-error' }),
+					fieldRow(_('EasyTier network name'), els.name, { required: true, errorId: 'etm-create-name-error' }),
+					fieldRow(_('Network secret'), E('div', { class: 'etm-input-group' }, c.mode === 'create' ? [els.secret, showSecret, genSecret] : [els.secret, showSecret]), { required: true, errorId: 'etm-create-secret-error' }),
+					fieldRow(_('TUN IPv4 / prefix'), els.ipv4, { required: true, errorId: 'etm-create-ipv4-error' }),
+					fieldRow(_('Peer URI (one per line)'), els.peers, { errorId: 'etm-create-peer-error' }),
+					adv,
+					E('p', { class: 'etm-muted' }, _('New networks are saved with validated configuration in active and last_good, disabled by default, with default-deny ACL chains. EasyTier Core is not started.')),
+					rpcErrorBox,
+					E('div', { class: 'etm-modal-footer' }, [
+						E('button', { class: 'btn cbi-button', type: 'button', click: () => { cancelActiveModal(); } }, _('Cancel')),
+						' ',
+						validateBtn, ' ', saveBtn
+					])
+				]);
+				// Re-bind error elements created by fieldRow (they have the error ids)
+				body.querySelectorAll('.etm-field-error').forEach(node => {
+					if (node.id === 'etm-create-label-error') els.errors.label = node;
+					if (node.id === 'etm-create-id-error') els.errors.id = node;
+					if (node.id === 'etm-create-name-error') els.errors.name = node;
+					if (node.id === 'etm-create-secret-error') els.errors.secret = node;
+					if (node.id === 'etm-create-ipv4-error') els.errors.ipv4 = node;
+					if (node.id === 'etm-create-peer-error') els.errors.peer = node;
+					if (node.id === 'etm-create-port-error') els.errors.rpc = node;
+					if (node.id === 'etm-create-listen-error') els.errors.listen = node;
+					if (node.id === 'etm-create-device-error') els.errors.device = node;
+				});
+				return body;
+			}
+			function rebuild() {
+				c.label = els.label ? els.label.value : c.label;
+				c.id = els.id ? els.id.value : c.id;
+				c.name = els.name ? els.name.value : c.name;
+				c.secret = els.secret ? els.secret.value : c.secret;
+				c.ipv4 = els.ipv4 ? els.ipv4.value : c.ipv4;
+				c.peersText = els.peers ? els.peers.value : c.peersText;
+				c.device = els.device ? els.device.value : c.device;
+				c.rpcPort = els.rpc ? els.rpc.value : c.rpcPort;
+				c.listenPort = els.listen ? els.listen.value : c.listenPort;
+				const keepFocus = document.activeElement && document.activeElement.id ? document.activeElement.id : null;
+				const dlg = openModal(_('Create or join EasyTier network'), build(), 'etm-modal-lg', triggerEl, { kind: 'create', onCancel: () => { c.secret = ''; closeModal(true); } });
+				if (keepFocus) { const n = dlg.querySelector('#' + keepFocus); if (n) n.focus(); }
+			}
+			function collect() {
+				c.label = els.label.value.trim(); c.id = els.id.value.trim(); c.name = els.name.value.trim();
+				c.secret = els.secret.value; c.ipv4 = els.ipv4.value.trim(); c.peersText = els.peers.value;
+				c.device = els.device.value.trim(); c.rpcPort = els.rpc.value.trim(); c.listenPort = els.listen.value.trim();
+			}
+			function validateLocal() {
+				collect();
+				let ok = true;
+				const peerLines = c.peersText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+				const checks = [];
+				function mark(input, errEl, msg, cond) {
+					setFieldError(input, errEl, cond ? null : msg);
+					if (!cond) ok = false;
+				}
+				mark(els.label, els.errors.label, _('Display name is required (up to 60 characters, no control characters).'),
+					c.label.length > 0 && c.label.length <= 60 && !/[\x00-\x1f\x7f]/.test(c.label));
+				mark(els.id, els.errors.id, _('Local ID must match ^[a-z][a-z0-9_]{0,23}$.'),
+					/^[a-z][a-z0-9_]{0,23}$/.test(c.id));
+				mark(els.name, els.errors.name, _('EasyTier network name is required.'), c.name.length > 0 && c.name.length <= 128);
+				mark(els.secret, els.errors.secret, _('Network secret is required and cannot be blank.'),
+					c.secret && c.secret.trim().length > 0);
+				mark(els.ipv4, els.errors.ipv4, _('Enter a valid IPv4/prefix (e.g. 10.250.4.1/24).'), validIPv4Prefix(c.ipv4));
+				mark(els.peers, els.errors.peer, _('Invalid peer URI. Use scheme://host:port (e.g. tcp://198.51.100.10:11010).'),
+					peerLines.every(validUri));
+				mark(els.device, els.errors.device, _('TUN device is required (1-15 characters).'),
+					/^[a-zA-Z0-9_.-]{1,15}$/.test(c.device) && c.device[0] !== '.');
+				const rpcN = Number(c.rpcPort); const listenN = Number(c.listenPort);
+				mark(els.rpc, els.errors.rpc, _('Local RPC port must be an integer between 1024 and 65535.'),
+					/^\d+$/.test(c.rpcPort) && rpcN >= 1024 && rpcN <= 65535);
+				mark(els.listen, els.errors.listen, _('Listener port must be an integer between 1024 and 65535.'),
+					/^\d+$/.test(c.listenPort) && listenN >= 1024 && listenN <= 65535);
+				// Cross-network client checks (display all at once)
+				const conflicts = [];
+				const existing = slugRow(c.id);
+				if (existing) conflicts.push({ code: 'network_exists', input: els.id, err: els.errors.id });
+				if (state.networks.some(n => Number(n.rpc_port) === rpcN && n.id !== c.id)) conflicts.push({ code: 'rpc_port_conflict', input: els.rpc, err: els.errors.rpc });
+				if (c.device && state.networks.some(n => n.dev_name === c.device && n.id !== c.id)) conflicts.push({ code: 'tun_device_conflict', input: els.device, err: els.errors.device });
+				if (c.ipv4 && validIPv4Prefix(c.ipv4)) {
+					const sameNet = state.networks.some(n => {
+						if (!n.ipv4 || n.id === c.id) return false;
+						return ipv4CidrsOverlap(c.ipv4, n.ipv4);
+					});
+					if (sameNet) conflicts.push({ code: 'tun_ipv4_conflict', input: els.ipv4, err: els.errors.ipv4 });
+				}
+				if (state.networks.some(n => n.id !== c.id && (n.listener_ports || []).includes(listenN)))
+					conflicts.push({ code: 'listener_port_conflict', input: els.listen, err: els.errors.listen });
+				conflicts.forEach(cf => {
+					setFieldError(cf.input, cf.err, errorMessages[cf.code] || cf.code);
+					ok = false;
+				});
+				if (els.errors.rpcBox) { els.errors.rpcBox.hidden = true; els.errors.rpcBox.textContent = ''; }
+				return ok;
+			}
+			async function submitCreate(isSave) {
+				if (!writeGuard() || c.busy) return;
+				if (!validateLocal()) {
+					notify(_('Error'), _('Please fix the highlighted fields.'), 'error');
+					return;
+				}
+				c.busy = true;
+				if (els.validateBtn) els.validateBtn.disabled = true;
+				if (els.saveBtn) els.saveBtn.disabled = true;
+				const epoch = state.viewEpoch;
+				// Never auto-generate on submit: secret comes only from explicit Generate action or user typing.
+				const secret = c.secret;
+				const listenN = Number(c.listenPort);
+				const source = makeTemplate({ id: c.id, name: c.name, secret: secret, ipv4: c.ipv4, device: c.device, listenPort: listenN, peer: c.peersText });
+				try {
+					if (utf8Bytes(source) > 65536) throw { _uiMessage: _('TOML document exceeds the 65,536-byte UTF-8 limit.') };
+					const v = await rpcApi.validate(c.id, source, Number(c.rpcPort), null, null);
+					if (epoch !== state.viewEpoch || state.privacy) return;
+					if (!v || v.ok !== true) {
+						assertResult(v);
+					}
+					if (els.errors.rpcBox) {
+						els.errors.rpcBox.hidden = false;
+						els.errors.rpcBox.classList.remove('etm-banner-error');
+						els.errors.rpcBox.classList.add('etm-banner-success');
+						els.errors.rpcBox.removeAttribute('role');
+						els.errors.rpcBox.setAttribute('role', 'status');
+						els.errors.rpcBox.textContent = _('Configuration passed ephemeral tmpfs validation. No persistent configuration was modified.');
+					}
+					if (!isSave) {
+						notifySuccess(_('Configuration passed ephemeral tmpfs validation. No persistent configuration was modified.'));
+						return;
+					}
+					const created = assertResult(await rpcApi.create(c.id, c.label, Number(c.rpcPort), source));
+					if (epoch !== state.viewEpoch || state.privacy) return;
+					c.secret = '';
+					closeModal(true);
+					notifySuccess(_('Network validated and saved to active and last_good (disabled by default, revision r1). EasyTier Core was not started.'));
+					await refreshList(true);
+				} catch (e) {
+					if (epoch === state.viewEpoch && !state.privacy) {
+						if (e && e.rpcFailure && els.errors.rpcBox) {
+							els.errors.rpcBox.classList.remove('etm-banner-success');
+							els.errors.rpcBox.classList.add('etm-banner-error');
+							els.errors.rpcBox.setAttribute('role', 'alert');
+							els.errors.rpcBox.hidden = false;
+							els.errors.rpcBox.textContent = errorText(e.rpcFailure);
+							const code = e.rpcFailure.code;
+							if (code === 'network_exists') setFieldError(els.id, els.errors.id, errorMessages[code]);
+							if (code === 'rpc_port_conflict') setFieldError(els.rpc, els.errors.rpc, errorMessages[code]);
+							if (code === 'tun_device_conflict') setFieldError(els.device, els.errors.device, errorMessages[code]);
+							if (code === 'tun_ipv4_conflict') setFieldError(els.ipv4, els.errors.ipv4, errorMessages[code]);
+							if (code === 'listener_port_conflict') setFieldError(els.listen, els.errors.listen, errorMessages[code]);
+						}
+						reportCaught(e);
+					}
+				}
+				finally {
+					c.busy = false;
+					if (els.validateBtn) els.validateBtn.disabled = false;
+					if (els.saveBtn) els.saveBtn.disabled = false;
+				}
+			}
+			openModal(_('Create or join EasyTier network'), build(), 'etm-modal-lg', triggerEl, { kind: 'create', onCancel: () => { c.secret = ''; closeModal(true); } });
 		}
 
-		const page = E('div', { class: 'cbi-map' }, [
-			E('div', { class: 'cbi-section' }, [title, privacyButton, refreshButton, copyButton, stunButton, privacyNote, rows]),
-			pickerRow, settingsPanel, actions, checklist, generated, editorPanel, peerPanel, aclPanel, status
-		]);
-		await refresh();
-		return page;
-	}
+		// ---- Editor ----
+		function clearEditorSession() {
+			if (typeof applyFullscreenIsolation === 'function') { try { applyFullscreenIsolation(false); } catch (e) {} }
+			state.editor = null;
+			try { ui.hideIndicator('etm-unsaved'); } catch (e) {}
+			editorEl.replaceChildren();
+			editorEl.hidden = true;
+			renderOverview();
+			updatePolling();
+		}
+
+		function parseEditorDoc(session) {
+			return TOML.parse(session.source, { integersAsBigInt: 'asNeeded' });
+		}
+
+		function patchEditorDoc(session, mutator, verify) {
+			const before = session.source;
+			const doc = parseEditorDoc(session);
+			mutator(doc);
+			const next = TOML.patch(before, doc);
+			const parsed = TOML.parse(next, { integersAsBigInt: 'asNeeded' });
+			if (verify) verify(parsed, doc, next);
+			session.source = next;
+			if (session.fieldErrors) delete session.fieldErrors.peers;
+			session.validation = null;
+			return next;
+		}
+
+		function isEditorDirty(session) {
+			if (!session) return false;
+			return session.source !== session.baseSource || session.label !== session.baseLabel || session.secretPolicy !== 'keep';
+		}
+
+		async function openEditor(id, triggerEl) {
+			if (!writeGuard()) return;
+			const epoch = ++state.viewEpoch;
+			const seq = ++state.editorSeq;
+			state.editorLoading = true;
+			let result;
+			try { result = await rpcApi.getSource(id); }
+			catch (e) {
+				if (seq === state.editorSeq) state.editorLoading = false;
+				if (epoch === state.viewEpoch && seq === state.editorSeq && !state.privacy) reportCaught(e);
+				return;
+			}
+			if (seq === state.editorSeq) state.editorLoading = false;
+			if (epoch !== state.viewEpoch || seq !== state.editorSeq || state.privacy || state.readonly) return;
+			try { assertResult(result); } catch (e) { reportCaught(e); return; }
+			const row = slugRow(id) || {};
+			const session = {
+				id: id,
+				source: result.source,
+				baseSource: result.source,
+				label: result.label,
+				baseLabel: result.label,
+				enabled: result.enabled,
+				running: row.running === true,
+				local_ready: row.local_ready === true,
+				readiness_code: row.readiness_code || null,
+				rpcPort: result.rpc_port,
+				generation: result.generation,
+				revision: result.revision,
+				tab: 'general',
+				secretPolicy: 'keep',
+				newSecret: '',
+				validation: null,
+				error: null,
+				conflict: null,
+				parseErrorLine: null,
+				fieldErrors: {},
+				peerMode: 'list',
+				bulkText: '',
+				fullscreen: false,
+				triggerEl: triggerEl || null,
+				rowDev: row.dev_name || null,
+				rowIpv4: row.ipv4 || null
+			};
+			state.editor = session;
+			renderEditor();
+			updatePolling();
+		}
+
+		function requestLeaveEditor(onConfirmed, triggerEl) {
+			const session = state.editor;
+			if (state.applying || state.validating) return;
+			if (!session || !isEditorDirty(session)) { bumpEpoch(); clearEditorSession(); if (onConfirmed) onConfirmed(); return; }
+			confirmModal({
+				title: _('Discard unsaved changes'),
+				bodyText: _('Unsaved changes in browser memory will be lost immediately.'),
+				confirmLabel: _('Discard changes'),
+				danger: true,
+				triggerEl: triggerEl || session.triggerEl,
+				onConfirm: async () => { clearEditorSession(); bumpEpoch(); if (onConfirmed) onConfirmed(); }
+			});
+		}
+
+		function syncDirtyUi(session) {
+			const badge = editorEl.querySelector('#etm-dirty-badge');
+			const validated = editorEl.querySelector('#etm-validated-badge');
+			if (badge) badge.hidden = !isEditorDirty(session);
+			if (validated) {
+				let effOk = false;
+				if (session.validation) {
+					try { const eff = effectiveSourceForSave(session); effOk = !eff.error && eff.parseErrorLine == null && eff.source === session.validation.source; } catch (e) {}
+				}
+				validated.hidden = !(session.validation && effOk && session.validation.label === session.label);
+			}
+			try {
+				if (isEditorDirty(session)) ui.showIndicator('etm-unsaved', _('Unsaved changes'), null, 'warning');
+				else ui.hideIndicator('etm-unsaved');
+			} catch (e) {}
+		}
+
+		function tryParseOrStay(session) {
+			try {
+				parseEditorDoc(session);
+				session.parseErrorLine = null;
+				return true;
+			} catch (e) {
+				session.parseErrorLine = (e && Number.isInteger(e.line) && e.line > 0) ? e.line : null;
+				// Never display e.message (it embeds the failing source line, which may contain a secret).
+				renderEditor();
+				return false;
+			}
+		}
+
+		function switchTab(session, nextTab) {
+			if (session.tab === 'toml' && nextTab !== 'toml') {
+				if (!tryParseOrStay(session)) {
+					const ta = editorEl.querySelector('#etm-toml-source');
+					if (ta) { ta.focus(); ta.setAttribute('aria-invalid', 'true'); }
+					return false;
+				}
+			}
+			session.tab = nextTab;
+			renderEditor();
+			const activeTab = editorEl.querySelector('[data-tab="' + nextTab + '"]');
+			// focus stays in workspace; move to tabpanel heading region
+			return true;
+		}
+
+		function editorBadgeText(session) {
+			if (!session.enabled) return _('Stopped');
+			if (session.running === true && session.local_ready === true) return _('Running · Local ready');
+			if (session.running !== true) return _('Enabled · Not running');
+			return session.readiness_code ? readinessText(session.readiness_code) : _('Enabled · Not ready');
+		}
+
+		function editorBadgeClass(session) {
+			if (!session.enabled) return 'etm-badge etm-badge-stopped';
+			if (session.running === true && session.local_ready === true) return 'etm-badge etm-badge-ready';
+			return 'etm-badge etm-badge-warn';
+		}
+
+		function renderEditor() {
+			const session = state.editor;
+			let fsPreserve = null;
+			if (session && session.fullscreen) {
+				const oldTa = editorEl.querySelector('#etm-toml-source');
+				const oldActive = document.activeElement;
+				fsPreserve = {
+					start: oldTa ? oldTa.selectionStart : (oldActive && oldActive.id === 'etm-toml-source' ? oldTa.selectionStart : 0),
+					end: oldTa ? oldTa.selectionEnd : 0,
+					top: oldTa ? oldTa.scrollTop : 0,
+					activeId: oldActive && oldActive.id ? oldActive.id : null,
+					wasTa: !!(oldTa && oldActive === oldTa)
+				};
+				try { if (oldTa) { fsPreserve.start = oldTa.selectionStart; fsPreserve.end = oldTa.selectionEnd; fsPreserve.top = oldTa.scrollTop; } } catch (e) {}
+			}
+			editorEl.replaceChildren();
+			if (!session) { overviewEl.hidden = false; editorEl.hidden = true; return; }
+			overviewEl.hidden = true;
+			editorEl.hidden = false;
+			let doc = null;
+			let parseLine = session.parseErrorLine;
+			try { doc = parseEditorDoc(session); }
+			catch (e) { doc = null; parseLine = (e && Number.isInteger(e.line) && e.line > 0) ? e.line : parseLine; if (session.tab !== 'toml') { /* keep rendering TOML tab content */ } }
+
+			const dirty = isEditorDirty(session);
+			const header = E('div', { class: 'etm-workspace-header' }, [
+				E('button', { class: 'btn cbi-button', id: 'etm-back-overview', disabled: state.applying || state.validating || undefined, click: ev => requestLeaveEditor(null, ev.currentTarget) }, _('Back to overview')),
+				E('div', { class: 'etm-workspace-title' }, [
+					E('strong', {}, session.label || session.id),
+					E('span', { class: 'etm-muted' }, ' ' + session.id + ' · r' + session.revision),
+					E('span', { class: editorBadgeClass(session), id: 'etm-editor-state-badge' },
+						editorBadgeText(session))
+				]),
+				E('span', { class: 'etm-badge etm-badge-dirty', id: 'etm-dirty-badge', hidden: !dirty }, _('Unsaved changes')),
+				E('span', { class: 'etm-badge etm-badge-ready', id: 'etm-validated-badge', hidden: !(session.validation && session.validation.source === session.source && session.validation.label === session.label) }, _('Validated (unsaved)'))
+			]);
+			editorEl.appendChild(header);
+
+			if (session.conflict) {
+				editorEl.appendChild(E('div', { class: 'etm-conflict-panel', role: 'alert' }, [
+					E('p', {}, _('This network was changed by another administrator. Reload the latest configuration or copy your TOML before retrying.')),
+					E('div', { class: 'etm-footer-actions' }, [
+						E('button', { class: 'btn cbi-button', click: ev => confirmReloadLatest(session, ev.currentTarget) }, _('Reload latest')),
+						E('button', { class: 'btn cbi-button', click: ev => confirmCopyToml(session, ev.currentTarget) }, _('Copy my TOML'))
+					])
+				]));
+			}
+			if (session.error) {
+				editorEl.appendChild(E('div', { class: 'etm-banner etm-banner-error', role: 'alert' }, session.error));
+			}
+			if (session.tab === 'toml' && parseLine && !doc) {
+				editorEl.appendChild(E('div', { class: 'etm-banner etm-banner-error', role: 'alert' },
+					parseLine ? _('TOML syntax error on line %d.').replace('%d', '' + parseLine) : _('TOML syntax error. Fix syntax before switching tabs.')));
+			}
+
+			// Tab bar (native LuCI groups panes via data-tab; we render own bar for aria + keyboard)
+			const tabsDef = [
+				{ name: 'general', label: _('General') },
+				{ name: 'peers', label: _('Peers (%d)').replace('%d', '' + (doc && Array.isArray(doc.peer) ? doc.peer.length : 0)) },
+				{ name: 'acl', label: _('ACL policy') },
+				{ name: 'toml', label: _('Advanced TOML') }
+			];
+			const tabBar = E('ul', { class: 'cbi-tabmenu etm-tabbar', role: 'tablist', 'aria-label': _('Editor sections') });
+			tabsDef.forEach((td, i) => {
+				const active = session.tab === td.name;
+				const tabBtn = E('button', {
+					class: active ? 'cbi-tab' : 'cbi-tab-disabled',
+					role: 'tab',
+					'aria-selected': active ? 'true' : 'false',
+					'aria-controls': 'etm-panel-' + td.name,
+					id: 'etm-tab-' + td.name,
+					'data-tab': td.name,
+					tabindex: active ? '0' : '-1',
+					click: ev => { switchTab(session, td.name); requestAnimationFrame(() => { const n = editorEl.querySelector('#etm-tab-' + td.name); if (n) n.focus(); }); }
+				}, td.label);
+				tabBar.appendChild(E('li', { role: 'presentation', class: 'etm-tab-item' }, tabBtn));
+			});
+			tabBar.addEventListener('keydown', ev => {
+				const names = tabsDef.map(t => t.name);
+				let idx = names.indexOf(session.tab);
+				if (ev.key === 'ArrowRight') { ev.preventDefault(); switchTab(session, names[(idx + 1) % names.length]); focusTab(names.indexOf(session.tab)); }
+				else if (ev.key === 'ArrowLeft') { ev.preventDefault(); switchTab(session, names[(idx - 1 + names.length) % names.length]); focusTab(names.indexOf(session.tab)); }
+				else if (ev.key === 'Home') { ev.preventDefault(); switchTab(session, names[0]); focusTab(0); }
+				else if (ev.key === 'End') { ev.preventDefault(); switchTab(session, names[names.length - 1]); focusTab(names.length - 1); }
+			});
+			function focusTab(i) {
+				requestAnimationFrame(() => {
+					const el = editorEl.querySelector('#etm-tab-' + tabsDef[i].name);
+					if (el) el.focus();
+				});
+			}
+			editorEl.appendChild(tabBar);
+
+			const panel = E('div', { class: 'etm-tabpanel', role: 'tabpanel', id: 'etm-panel-' + session.tab, 'aria-labelledby': 'etm-tab-' + session.tab, 'data-tab': session.tab, 'data-tab-title': tabsDef.find(t => t.name === session.tab).label, 'data-tab-active': 'true' });
+			if (session.tab === 'general') panel.appendChild(renderGeneralTab(session, doc));
+			else if (session.tab === 'peers') panel.appendChild(renderPeersTab(session, doc));
+			else if (session.tab === 'acl') panel.appendChild(renderAclTab(session, doc));
+			else panel.appendChild(renderTomlTab(session, doc, parseLine));
+			editorEl.appendChild(panel);
+			// Single authoritative tablist above; native initTabGroup would insert a duplicate hidden menu.
+
+			const hint = session.enabled ?
+				_('This network is enabled. Save and apply will keep it enabled and restart only this instance if the TOML changed; label-only or unchanged saves do not restart.') :
+				_('This network is disabled. Saving stores a validated configuration in active and last_good without starting EasyTier Core.');
+			const footer = E('div', { class: 'etm-workspace-footer' }, [
+				E('p', { class: 'etm-muted etm-footer-hint' }, hint),
+				E('div', { class: 'etm-footer-actions' }, [
+					E('button', { class: 'btn cbi-button', id: 'etm-discard', disabled: state.applying || state.validating || undefined, click: ev => requestLeaveEditor(null, ev.currentTarget) }, _('Discard changes')),
+					E('button', { class: 'btn cbi-button', id: 'etm-editor-validate', disabled: state.validating || state.applying, click: () => onEditorValidate(session) }, state.validating ? _('Validating...') : _('Validate configuration')),
+					E('button', { class: 'btn cbi-button cbi-button-action important', id: 'etm-editor-save', disabled: state.validating || state.applying, click: () => onEditorSave(session) },
+						session.enabled ? _('Save and apply') : _('Save configuration'))
+				])
+			]);
+			editorEl.appendChild(footer);
+			if (session.fullscreen) {
+				applyFullscreenIsolation(true);
+				requestAnimationFrame(() => {
+					const ta2 = editorEl.querySelector('#etm-toml-source');
+					if (!ta2) return;
+					// Restore focus: same control if it was textarea/dialog, else textarea; preserve selection/scroll.
+					let target = ta2;
+					if (fsPreserve && fsPreserve.activeId && fsPreserve.activeId !== 'etm-toml-source') {
+						const byId = editorEl.querySelector('#' + fsPreserve.activeId);
+						if (byId && !byId.disabled) target = byId;
+					}
+					if (!target || target.disabled) target = ta2;
+					target.focus();
+					if (fsPreserve && target === ta2) {
+						try { ta2.setSelectionRange(fsPreserve.start, fsPreserve.end); } catch (e) {}
+						ta2.scrollTop = fsPreserve.top;
+						const g2 = editorEl.querySelector('#etm-toml-gutter'); if (g2) g2.scrollTop = fsPreserve.top;
+					}
+				});
+			}
+			syncDirtyUi(session);
+		}
+
+		function routeToFirstError(session, local) {
+			if (local && local.parseErrorLine != null) {
+				if (!local.parseErrorLine) local.parseErrorLine = 1;
+				if (session.tab !== 'toml') session.tab = 'toml';
+				blockOnParseError(session, { parseErrorLine: local.parseErrorLine });
+				return;
+			}
+			const errs = session.fieldErrors || {};
+			if (errs.peers) { session.tab = 'peers'; renderEditor(); const inp = editorEl.querySelector('.etm-peer-uri[aria-invalid="true"], #etm-peer-bulk'); if (inp) inp.focus(); else { const t = editorEl.querySelector('#etm-tab-peers'); if (t) t.focus(); } return; }
+			session.tab = 'general'; renderEditor();
+			const first = editorEl.querySelector('[aria-invalid="true"]'); if (first) first.focus();
+		}
+
+		function validateEditorLocally(session) {
+			// Returns {ok, parseErrorLine} and marks session.fieldErrors for inline display.
+			session.fieldErrors = {};
+			const label = session.label || '';
+			if (!label.trim() || label.length > 60 || /[\x00-\x1f\x7f]/.test(label))
+				session.fieldErrors.label = _('Display name is required (up to 60 characters, no control characters).');
+			if (session.secretPolicy === 'replace' && (!session.newSecret || !session.newSecret.trim()))
+				session.fieldErrors.newSecret = _('Network secret is required and cannot be blank.');
+			let doc = null;
+			try { doc = parseEditorDoc(session); }
+			catch (e) { return { ok: false, parseErrorLine: (e && Number.isInteger(e.line) && e.line > 0) ? e.line : 0 }; }
+			const identity = doc.network_identity || {};
+			if (!identity.network_name || !('' + identity.network_name).trim())
+				session.fieldErrors.netname = _('EasyTier network name is required.');
+			if (!validIPv4Prefix(doc.ipv4 != null ? '' + doc.ipv4 : ''))
+				session.fieldErrors.ipv4 = _('Enter a valid IPv4/prefix (e.g. 10.250.4.1/24).');
+			if (Array.isArray(doc.listeners) && !doc.listeners.every(v => validUri('' + v)))
+				session.fieldErrors.listeners = _('Invalid listener URI. Use scheme://host:port (e.g. tcp://0.0.0.0:11010).');
+			if (Array.isArray(doc.peer) && !doc.peer.every(peer => validUri(peer.uri != null ? '' + peer.uri : '')))
+				session.fieldErrors.peers = _('Invalid peer URI. Use scheme://host:port (e.g. tcp://198.51.100.10:11010).');
+			if (session.secretPolicy === 'clear' && !doc.network_identity)
+				session.fieldErrors.secretPolicy = _('No [network_identity] section exists; there is no secret to remove.');
+			return { ok: Object.keys(session.fieldErrors).length === 0, parseErrorLine: null };
+		}
+
+		function applyFieldErrors(root, session) {
+			const map = [
+				['label', '#etm-edit-label', '#etm-edit-label-error'],
+				['netname', '#etm-edit-netname', '#etm-edit-netname-error'],
+				['ipv4', '#etm-edit-ipv4', '#etm-edit-ipv4-error'],
+				['listeners', '#etm-edit-listeners', '#etm-edit-listeners-error'],
+				['newSecret', '#etm-edit-new-secret', '#etm-edit-new-secret-error'],
+				['secretPolicy', '#etm-edit-secret-mode', '#etm-edit-secret-policy-error'],
+				['peers', null, '#etm-peers-error']
+			];
+			map.forEach(([key, inputSel, errSel]) => {
+				const msg = session.fieldErrors && session.fieldErrors[key] ? session.fieldErrors[key] : null;
+				const errEl = root.querySelector(errSel);
+				const input = inputSel ? root.querySelector(inputSel) : null;
+				if (input && msg) { setFieldError(input, errEl, msg); input.setAttribute('aria-describedby', ((input.getAttribute('aria-describedby') || '').split(' ').filter(x => x && x !== errSel.slice(1)).concat([errSel.slice(1)])).join(' ')); }
+				else if (errEl && !msg && key !== 'newSecret') { /* leave hidden */ }
+			});
+		}
+
+		function renderGeneralTab(session, doc) {
+			const wrap = E('div');
+			if (!doc) {
+				wrap.appendChild(E('p', {}, _('TOML syntax error. Fix syntax before switching tabs.')));
+				return wrap;
+			}
+			const identity = doc.network_identity || {};
+			const flags = doc.flags || {};
+			const labelInput = E('input', { id: 'etm-edit-label', class: 'cbi-input-text', type: 'text', maxlength: '60', autocomplete: 'off', value: session.label });
+			if (session.fieldErrors && session.fieldErrors.label) { labelInput.setAttribute('aria-invalid', 'true'); }
+			labelInput.addEventListener('input', () => {
+				session.label = labelInput.value; session.validation = null;
+				if (session.fieldErrors) delete session.fieldErrors.label;
+				const slot = wrap.querySelector('#etm-edit-label-error');
+				setFieldError(labelInput, slot, null);
+				syncDirtyUi(session);
+			});
+			const hostnameInput = E('input', { id: 'etm-edit-hostname', class: 'cbi-input-text', type: 'text', maxlength: '128', autocomplete: 'off', value: doc.hostname != null ? '' + doc.hostname : '' });
+			hostnameInput.addEventListener('change', () => {
+				try {
+					patchEditorDoc(session, d => { d.hostname = hostnameInput.value; });
+					session.error = null;
+				} catch (e) { session.error = _('The TOML document is not valid.'); hostnameInput.value = doc.hostname != null ? '' + doc.hostname : ''; }
+				renderEditor(); focusId('etm-edit-hostname');
+			});
+			const netNameInput = E('input', { id: 'etm-edit-netname', class: 'cbi-input-text', type: 'text', maxlength: '128', autocomplete: 'off', value: identity.network_name != null ? '' + identity.network_name : '' });
+			if (session.fieldErrors && session.fieldErrors.netname) netNameInput.setAttribute('aria-invalid', 'true');
+			netNameInput.addEventListener('change', () => {
+				try {
+					patchEditorDoc(session, d => { d.network_identity = d.network_identity || {}; d.network_identity.network_name = netNameInput.value; });
+					session.error = null;
+					if (session.fieldErrors) delete session.fieldErrors.netname;
+				} catch (e) { session.error = _('The TOML document is not valid.'); }
+				renderEditor(); focusId('etm-edit-netname');
+			});
+			const hasIdentity = !!(doc.network_identity && typeof doc.network_identity === 'object');
+			const secretMode = E('select', { id: 'etm-edit-secret-mode', class: 'cbi-input-select' }, [
+				E('option', { value: 'keep' }, _('Keep current secret')),
+				E('option', { value: 'replace' }, _('Replace secret')),
+				E('option', { value: 'clear', disabled: hasIdentity ? undefined : true }, _('Remove secret'))
+			]);
+			secretMode.value = session.secretPolicy;
+			const newSecretWrap = E('div', { hidden: session.secretPolicy !== 'replace' });
+			const newSecretInput = E('input', { id: 'etm-edit-new-secret', class: 'cbi-input-text', type: 'password', autocomplete: 'new-password', maxlength: '1024' });
+			newSecretInput.value = session.newSecret || '';
+			const showBtn = E('button', { class: 'btn cbi-button', type: 'button', click: ev => {
+				const showing = newSecretInput.type === 'text';
+				newSecretInput.type = showing ? 'password' : 'text';
+				ev.currentTarget.textContent = showing ? _('Show') : _('Hide');
+			} }, _('Show'));
+			newSecretWrap.appendChild(fieldRow(_('New network secret'), E('div', { class: 'etm-input-group' }, [newSecretInput, showBtn]), { errorId: 'etm-edit-secret-error' }));
+			if (session.fieldErrors && session.fieldErrors.newSecret) { newSecretInput.setAttribute('aria-invalid', 'true'); }
+			newSecretWrap.appendChild(E('div', { class: 'etm-field-error', id: 'etm-edit-new-secret-error', role: 'alert', hidden: !(session.fieldErrors && session.fieldErrors.newSecret) }, (session.fieldErrors && session.fieldErrors.newSecret) || ''));
+			newSecretInput.addEventListener('input', () => {
+				session.newSecret = newSecretInput.value; session.validation = null;
+				if (session.fieldErrors) delete session.fieldErrors.newSecret;
+				setFieldError(newSecretInput, wrap.querySelector('#etm-edit-new-secret-error'), null);
+				const slot2 = wrap.querySelector('#etm-edit-secret-error');
+				if (slot2 && newSecretInput !== slot2) setFieldError(newSecretInput, slot2, null);
+				syncDirtyUi(session);
+			});
+			secretMode.addEventListener('change', () => {
+				// Policy is non-destructive: session.source untouched until validate/save.
+				session.secretPolicy = secretMode.value;
+				session.validation = null;
+				if (session.fieldErrors) delete session.fieldErrors.secretPolicy;
+				renderEditor(); focusId('etm-edit-secret-mode');
+			});
+			const secretPolicyNote = E('div', {});
+			if (!hasIdentity)
+				secretPolicyNote.appendChild(E('p', { class: 'etm-muted' }, _('No [network_identity] section exists; there is no secret to remove.')));
+			if (session.secretPolicy === 'clear' && hasIdentity)
+				secretPolicyNote.appendChild(E('p', { class: 'etm-muted' }, _('Saving will remove [network_identity].network_secret from the active TOML configuration.')));
+			// secretPolicy error text renders in the fieldRow slot (#etm-edit-secret-policy-error) via applyFieldErrors.
+			const ipv4Input = E('input', { id: 'etm-edit-ipv4', class: 'cbi-input-text', type: 'text', maxlength: '63', autocomplete: 'off', value: doc.ipv4 != null ? '' + doc.ipv4 : '' });
+			if (session.fieldErrors && session.fieldErrors.ipv4) ipv4Input.setAttribute('aria-invalid', 'true');
+			ipv4Input.addEventListener('change', () => {
+				if (!validIPv4Prefix(ipv4Input.value.trim())) {
+					setFieldError(ipv4Input, wrap.querySelector('#etm-edit-ipv4-error'), _('Enter a valid IPv4/prefix (e.g. 10.250.4.1/24).'));
+					return;
+				}
+				try { patchEditorDoc(session, d => { d.ipv4 = ipv4Input.value.trim(); }); session.error = null; if (session.fieldErrors) delete session.fieldErrors.ipv4; }
+				catch (e) { session.error = _('The TOML document is not valid.'); }
+				renderEditor(); focusId('etm-edit-ipv4');
+			});
+			const listenersText = Array.isArray(doc.listeners) ? doc.listeners.map(v => '' + v).join('\n') : '';
+			const listenersInput = E('textarea', { id: 'etm-edit-listeners', class: 'cbi-input-textarea', rows: '4', spellcheck: 'false' });
+			listenersInput.value = listenersText;
+			listenersInput.addEventListener('change', () => {
+				const lines = listenersInput.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+				if (!lines.every(validUri)) {
+					setFieldError(listenersInput, wrap.querySelector('#etm-edit-listeners-error'), _('Invalid listener URI. Use scheme://host:port (e.g. tcp://0.0.0.0:11010).'));
+					return;
+				}
+				try {
+					patchEditorDoc(session, d => {
+						if (lines.length) d.listeners = lines;
+						else delete d.listeners;
+					});
+					session.error = null;
+					if (session.fieldErrors) delete session.fieldErrors.listeners;
+				} catch (e) { session.error = _('The TOML document is not valid.'); }
+				renderEditor(); focusId('etm-edit-listeners');
+			});
+			wrap.appendChild(fieldRow(_('Display name'), labelInput, { required: true, errorId: 'etm-edit-label-error' }));
+			wrap.appendChild(fieldRow(_('Hostname'), hostnameInput, {}));
+			wrap.appendChild(fieldRow(_('EasyTier network name'), netNameInput, { required: true, errorId: 'etm-edit-netname-error' }));
+			wrap.appendChild(fieldRow(_('Network secret policy'), secretMode, { errorId: 'etm-edit-secret-policy-error' }));
+			wrap.appendChild(secretPolicyNote);
+			wrap.appendChild(newSecretWrap);
+			wrap.appendChild(fieldRow(_('TUN IPv4 / prefix'), ipv4Input, { required: true, errorId: 'etm-edit-ipv4-error' }));
+			wrap.appendChild(fieldRow(_('Listening URIs (one per line)'), listenersInput, { errorId: 'etm-edit-listeners-error' }));
+			const strip = E('div', { class: 'etm-readonly-strip' }, [
+				E('span', {}, 'id: ' + session.id),
+				E('span', {}, 'dev_name: ' + (flags.dev_name != null ? '' + flags.dev_name : _('Unavailable'))),
+				E('span', {}, 'rpc_port: ' + session.rpcPort),
+				E('span', {}, 'generation: ' + session.generation),
+				E('span', {}, 'revision: ' + session.revision)
+			]);
+			applyFieldErrors(wrap, session);
+			wrap.appendChild(strip);
+			return wrap;
+		}
+
+		function focusId(id) {
+			requestAnimationFrame(() => { const n = editorEl.querySelector('#' + id); if (n) n.focus(); });
+		}
+
+		function peerProto(uri) {
+			const m = ('' + uri).match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
+			if (m) return m[1].toUpperCase();
+			if (('' + uri).startsWith('wg:')) return 'WG';
+			return _('Unknown');
+		}
+
+		function renderPeersTab(session, doc) {
+			const wrap = E('div');
+			if (session.fieldErrors && session.fieldErrors.peers)
+				wrap.appendChild(E('div', { class: 'etm-field-error', id: 'etm-peers-error', role: 'alert' }, session.fieldErrors.peers));
+			if (!doc) { wrap.appendChild(E('p', {}, _('TOML syntax error. Fix syntax before switching tabs.'))); return wrap; }
+			const peers = Array.isArray(doc.peer) ? doc.peer : [];
+			const header = E('div', { class: 'etm-subtoolbar' }, [
+				E('span', {}, _('Configured peers (%d)').replace('%d', '' + peers.length)),
+				E('button', { class: 'btn cbi-button', click: () => { session.peerMode = session.peerMode === 'list' ? 'bulk' : 'list'; if (session.peerMode === 'bulk') { try { session.bulkText = (parseEditorDoc(session).peer || []).map(p => p.uri || '').join('\n'); } catch (e) { session.bulkText = ''; } } renderEditor(); } },
+					session.peerMode === 'list' ? _('Bulk paste mode') : _('List mode')),
+				session.peerMode === 'list' ? E('button', { class: 'btn cbi-button cbi-button-add', click: () => {
+					try { patchEditorDoc(session, d => { d.peer = Array.isArray(d.peer) ? d.peer : []; d.peer.push({ uri: '' }); }); }
+					catch (e) { session.error = _('The TOML document is not valid.'); }
+					renderEditor();
+				} }, _('Add peer')) : null
+			]);
+			wrap.appendChild(header);
+			if (session.peerMode === 'bulk') {
+				const bulk = E('textarea', { id: 'etm-peer-bulk', class: 'cbi-input-textarea etm-peer-bulk', rows: '8', spellcheck: 'false' });
+				bulk.value = session.bulkText || peers.map(p => p.uri || '').join('\n');
+				bulk.addEventListener('input', () => { session.bulkText = bulk.value; });
+				wrap.appendChild(E('p', { class: 'etm-muted' }, _('Enter one peer URI per line. Matching URIs automatically preserve extra peer fields and comments.')));
+				wrap.appendChild(bulk);
+				wrap.appendChild(E('div', { class: 'etm-footer-actions', style: 'margin-top:8px;' }, [
+					E('button', { class: 'btn cbi-button', click: () => {
+						if (!applyBulkPeers(session)) return;
+						session.peerMode = 'list';
+						renderEditor();
+					} }, _('Switch to list mode'))
+				]));
+				return wrap;
+			}
+			if (!peers.length) {
+				wrap.appendChild(E('div', { class: 'etm-empty-card' }, E('p', {}, _('No peers configured. Add a peer URI or leave empty for listen-only mode.'))));
+				return wrap;
+			}
+			const list = E('div', { class: 'etm-peer-list' });
+			peers.forEach((peer, idx) => {
+				const uri = peer.uri != null ? '' + peer.uri : '';
+				const hasExtra = Object.keys(peer).some(k => k !== 'uri');
+				const peerErrId = 'etm-peer-uri-error-' + idx;
+				const peerInvalid = !validUri(uri);
+				const input = E('input', { class: 'cbi-input-text etm-peer-uri', type: 'text', autocomplete: 'off', 'aria-label': _('Peer URI %d').replace('%d', '' + (idx + 1)), value: uri });
+				if (peerInvalid) { input.setAttribute('aria-invalid', 'true'); input.classList.add('cbi-input-invalid'); input.setAttribute('aria-describedby', peerErrId); }
+				input.addEventListener('change', () => {
+					const val = input.value.trim();
+					try {
+						patchEditorDoc(session, d => {
+							if (!Array.isArray(d.peer)) d.peer = [];
+							d.peer[idx].uri = val;
+						});
+					} catch (e) { session.error = _('The TOML document is not valid.'); }
+					renderEditor();
+					requestAnimationFrame(() => { const inputs = editorEl.querySelectorAll('.etm-peer-uri'); if (inputs[idx]) inputs[idx].focus(); });
+				});
+				const row = E('div', { class: 'etm-peer-row' }, [
+					E('span', { class: 'etm-badge-proto' }, peerProto(uri)),
+					input,
+					hasExtra ? E('span', { class: 'etm-badge-extra' }, _('Extra fields preserved')) : null,
+					E('button', { class: 'btn cbi-button', 'aria-label': _('Move peer up'), title: _('Move peer up'), disabled: idx === 0, click: () => { movePeer(session, idx, -1); } }, '↑'),
+					E('button', { class: 'btn cbi-button', 'aria-label': _('Move peer down'), title: _('Move peer down'), disabled: idx === peers.length - 1, click: () => { movePeer(session, idx, 1); } }, '↓'),
+					E('button', { class: 'btn cbi-button cbi-button-negative', 'aria-label': _('Remove peer'), title: _('Remove peer'), click: () => {
+						try { patchEditorDoc(session, d => { d.peer.splice(idx, 1); }); } catch (e) { session.error = _('The TOML document is not valid.'); }
+						renderEditor();
+					} }, _('Remove peer'))
+				]);
+				if (peerInvalid)
+					row.appendChild(E('div', { class: 'etm-field-error', id: peerErrId, role: 'alert' }, _('Invalid peer URI. Use scheme://host:port (e.g. tcp://198.51.100.10:11010).')));
+				list.appendChild(row);
+			});
+			wrap.appendChild(list);
+			return wrap;
+		}
+
+		function movePeer(session, idx, delta) {
+			const j = idx + delta;
+			try {
+				patchEditorDoc(session, d => {
+					const tmp = d.peer[idx];
+					d.peer[idx] = d.peer[j];
+					d.peer[j] = tmp;
+				});
+			} catch (e) { session.error = _('The TOML document is not valid.'); }
+			renderEditor();
+			requestAnimationFrame(() => {
+				const inputs = editorEl.querySelectorAll('.etm-peer-uri');
+				if (inputs[j]) inputs[j].focus();
+			});
+		}
+
+		function applyBulkPeers(session) {
+			const lines = (session.bulkText || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+			if (!lines.every(validUri)) {
+				session.error = _('Invalid peer URI. Use scheme://host:port (e.g. tcp://198.51.100.10:11010).');
+				renderEditor();
+				return false;
+			}
+			try {
+				patchEditorDoc(session, d => {
+					const original = Array.isArray(d.peer) ? d.peer : [];
+					const queues = new Map();
+					original.forEach(p => {
+						const key = p.uri != null ? '' + p.uri : '';
+						if (!queues.has(key)) queues.set(key, []);
+						queues.get(key).push(p);
+					});
+					d.peer = lines.map(uri => {
+						const q = queues.get(uri);
+						return q && q.length ? q.shift() : { uri: uri };
+					});
+				});
+				session.error = null;
+				return true;
+			} catch (e) {
+				session.error = _('The TOML document is not valid.');
+				renderEditor();
+				return false;
+			}
+		}
+
+		function renderAclTab(session, doc) {
+			const wrap = E('div');
+			if (!doc) { wrap.appendChild(E('p', {}, _('TOML syntax error. Fix syntax before switching tabs.'))); return wrap; }
+			const intro = E('div', { class: 'etm-subtoolbar' }, [
+				E('span', { class: 'etm-muted' }, _('Manage enabled state and default action for each ACL chain. Detailed rules are shown read-only; edit them in the Advanced TOML tab.')),
+				E('button', { class: 'btn cbi-button', click: () => switchTab(session, 'toml') }, _('Edit rules in Advanced TOML'))
+			]);
+			wrap.appendChild(intro);
+			const chains = doc.acl && doc.acl.acl_v1 && Array.isArray(doc.acl.acl_v1.chains) ? doc.acl.acl_v1.chains : [];
+			if (!chains.length) {
+				wrap.appendChild(E('div', { class: 'etm-empty-card' }, E('p', {}, _('No ACL chains are configured in this TOML document. Add [[acl.acl_v1.chains]] in Advanced TOML.'))));
+				return wrap;
+			}
+			const grid = E('div', { class: 'etm-acl-grid' });
+			chains.forEach((chain, idx) => {
+				const titleKey = chain.chain_type === 1 ? _('Inbound chain (type 1, %s)') : chain.chain_type === 2 ? _('Outbound chain (type 2, %s)') : _('Forward chain (type 3, %s)');
+				const title = titleKey.replace('%s', chain.name != null ? '' + chain.name : ('chain-' + (idx + 1)));
+				const enabledCb = E('input', { type: 'checkbox', id: 'etm-acl-enabled-' + idx, checked: chain.enabled === true });
+				enabledCb.addEventListener('change', () => {
+					try { patchEditorDoc(session, d => { d.acl.acl_v1.chains[idx].enabled = enabledCb.checked; }); }
+					catch (e) { session.error = _('The TOML document is not valid.'); }
+					renderEditor(); focusId('etm-acl-enabled-' + idx);
+				});
+				const actionSel = E('select', { id: 'etm-acl-action-' + idx, class: 'cbi-input-select' }, [
+					E('option', { value: '1' }, _('Allow (1)')),
+					E('option', { value: '2' }, _('Deny (2)'))
+				]);
+				const known = chain.default_action === 1 || chain.default_action === 2;
+				if (!known) actionSel.appendChild(E('option', { value: '' + chain.default_action }, _('Keep unknown value (%s)').replace('%s', '' + chain.default_action)));
+				actionSel.value = '' + chain.default_action;
+				actionSel.addEventListener('change', () => {
+					if (!known && actionSel.value === ('' + chain.default_action)) return;
+					try { patchEditorDoc(session, d => { d.acl.acl_v1.chains[idx].default_action = Number(actionSel.value); }); }
+					catch (e) { session.error = _('The TOML document is not valid.'); }
+					renderEditor(); focusId('etm-acl-action-' + idx);
+				});
+				let rulesNode;
+				const rules = Array.isArray(chain.rules) ? chain.rules : [];
+				if (!rules.length) {
+					rulesNode = E('div', { class: 'etm-muted' }, _('No explicit rules: default action applies to all traffic.'));
+				}
+				else {
+					const thead = E('thead', {}, E('tr', {}, [
+						E('th', { scope: 'col' }, _('Rule name')),
+						E('th', { scope: 'col' }, _('Priority')),
+						E('th', { scope: 'col' }, _('Protocol')),
+						E('th', { scope: 'col' }, _('Ports')),
+						E('th', { scope: 'col' }, _('Action'))
+					]));
+					const tbody = E('tbody');
+					rules.forEach(r => {
+						const actText = r.action === 1 ? _('Allow (1)') : r.action === 2 ? _('Deny (2)') : '' + r.action;
+						const portsText = Array.isArray(r.ports) && r.ports.length ? r.ports.join(', ') : '*';
+						tbody.appendChild(E('tr', {}, [
+							E('td', { 'data-title': _('Rule name'), class: 'etm-mono' }, r.name != null ? '' + r.name : ''),
+							E('td', { 'data-title': _('Priority'), class: 'etm-mono' }, r.priority != null ? '' + r.priority : ''),
+							E('td', { 'data-title': _('Protocol'), class: 'etm-mono' }, r.protocol != null ? '' + r.protocol : ''),
+							E('td', { 'data-title': _('Ports'), class: 'etm-mono' }, portsText),
+							E('td', { 'data-title': _('Action') }, actText)
+						]));
+					});
+					rulesNode = E('div', { class: 'etm-diag-table-scroll' }, E('table', { class: 'table etm-diag-table etm-responsive-table' }, [thead, tbody]));
+				}
+				const card = E('section', { class: 'etm-acl-card' }, [
+					E('div', { class: 'etm-acl-card-header' }, [
+						E('strong', {}, title),
+						E('div', { class: 'etm-acl-controls' }, [
+							E('label', { for: 'etm-acl-enabled-' + idx }, [_('Enable chain') + ' ', enabledCb]),
+							E('label', {}, [_('Default action') + ' ', actionSel])
+						])
+					]),
+					E('div', { class: 'etm-acl-card-body' }, rulesNode)
+				]);
+				grid.appendChild(card);
+			});
+			wrap.appendChild(grid);
+			return wrap;
+		}
+
+		function renderTomlTab(session, doc, parseLine) {
+			const wrap = E('div');
+			const notice = E('div', { class: 'etm-banner etm-banner-privacy', role: 'note' },
+				_('Security notice: this editor contains plaintext network secrets. Leaving the page, closing the editor, saving, or turning on privacy mode clears browser memory.'));
+			const effDisplay = (session.secretPolicy === 'keep') ? session.source : (() => { try { const e2 = effectiveSourceForSave(session); return e2 && e2.source ? e2.source : session.source; } catch (err) { return session.source; } })();
+			const byteCount = E('span', { class: 'etm-muted etm-mono', id: 'etm-toml-size' }, _('Size: %s / 65,536 bytes').replace('%s', '' + utf8Bytes(effDisplay).toLocaleString('en-US')));
+			const expandBtn = E('button', { class: 'cbi-button', id: 'etm-toml-expand', 'aria-label': session.fullscreen ? _('Exit fullscreen') : _('Expand fullscreen'), click: ev => toggleTomlFullscreen(session, !session.fullscreen, ev.currentTarget) },
+				session.fullscreen ? _('Exit fullscreen') : _('Expand fullscreen'));
+			const meta = E('div', { class: 'etm-toml-meta' }, [byteCount, expandBtn]);
+			const gutter = E('div', { class: 'etm-toml-gutter', 'aria-hidden': 'true', id: 'etm-toml-gutter' });
+			const textarea = E('textarea', {
+				id: 'etm-toml-source', class: 'cbi-input-textarea etm-toml-textarea etm-toml-editor', spellcheck: 'false',
+				'aria-label': _('Advanced TOML'), rows: '22'
+			});
+			textarea.value = effDisplay;
+			if (parseLine) textarea.setAttribute('aria-invalid', 'true');
+			const syncGutter = () => {
+				const n = textarea.value.split('\n').length;
+				while (gutter.childElementCount < n) gutter.appendChild(E('div', {}, '' + (gutter.childElementCount + 1)));
+				while (gutter.childElementCount > n) gutter.lastChild.remove();
+				gutter.scrollTop = textarea.scrollTop;
+			};
+			syncGutter();
+			textarea.addEventListener('input', () => {
+				if (session.secretPolicy !== 'keep') { session.secretPolicy = 'keep'; session.newSecret = ''; }
+				session.source = textarea.value;
+				session.validation = null;
+				session.parseErrorLine = null;
+				byteCount.textContent = _('Size: %s / 65,536 bytes').replace('%s', '' + utf8Bytes(session.source).toLocaleString('en-US'));
+				syncGutter();
+				syncDirtyUi(session);
+			});
+			textarea.addEventListener('scroll', () => { gutter.scrollTop = textarea.scrollTop; });
+			textarea.addEventListener('keydown', ev => {
+				if (ev.key === 'Tab' && !ev.shiftKey && textarea.selectionStart === textarea.selectionEnd) {
+					ev.preventDefault();
+					ev.stopPropagation();
+					const start = textarea.selectionStart;
+					textarea.setRangeText('  ', start, textarea.selectionEnd, 'end');
+					textarea.dispatchEvent(new Event('input'));
+				}
+			});
+			const shell = E('div', { class: 'etm-toml-shell' }, [gutter, textarea]);
+			const inner = E('div', {}, [notice, meta, shell]);
+			if (session.fullscreen) {
+				const backdrop = E('div', { class: 'etm-toml-backdrop', 'aria-hidden': 'true', click: ev => toggleTomlFullscreen(session, false, ev.currentTarget) });
+				const dialog = E('div', { class: 'etm-toml-fullscreen', role: 'dialog', 'aria-modal': 'true', 'aria-label': _('Advanced TOML') }, inner);
+				wrap.appendChild(backdrop);
+				wrap.appendChild(dialog);
+			}
+			else {
+				wrap.appendChild(inner);
+			}
+			return wrap;
+		}
+
+		let fullscreenSaved = null;
+		let fullscreenTracked = []; // {node, inert, ariaHidden} for every node THIS feature touched
+
+		function fsRecord(node) {
+			if (!node) return null;
+			let rec = fullscreenTracked.find(r => r.node === node);
+			if (rec) return rec;
+			if (fullscreenSaved) {
+				const outer = fullscreenSaved.find(r => r.node === node);
+				if (outer) { rec = outer; fullscreenTracked.push(rec); return rec; }
+			}
+			rec = {
+				node: node,
+				inert: node.hasAttribute('inert') ? node.getAttribute('inert') : null,
+				ariaHidden: node.getAttribute('aria-hidden')
+			};
+			fullscreenTracked.push(rec);
+			return rec;
+		}
+
+		function fsIsolate(node) {
+			if (!node) return;
+			fsRecord(node);
+			node.setAttribute('inert', '');
+			node.setAttribute('aria-hidden', 'true');
+		}
+
+		function collectBackgroundIsolation() {
+			const dialog = editorEl.querySelector('.etm-toml-fullscreen');
+			const targets = new Set();
+			const add = node => { if (node && node !== dialog && !(dialog && dialog.contains(node)) && !(dialog && node.contains(dialog))) targets.add(node); };
+			document.querySelectorAll('body > *').forEach(n => add(n));
+			['#maincontent', '.luci-header', 'header', 'footer', '#etm-root'].forEach(sel => document.querySelectorAll(sel).forEach(n => add(n)));
+			if (rootEl) add(rootEl);
+			add(overviewEl);
+			// editorEl itself contains dialog: never isolate whole editorEl; isolate its explicit children instead.
+			if (!fullscreenSaved) {
+				fullscreenSaved = Array.from(targets).map(node => ({
+					node: node,
+					inert: node.hasAttribute('inert') ? node.getAttribute('inert') : null,
+					ariaHidden: node.getAttribute('aria-hidden')
+				}));
+				fullscreenSaved.forEach(r => { if (!fullscreenTracked.includes(r)) fullscreenTracked.push(r); });
+			}
+		}
+
+		function applyFullscreenIsolation(on) {
+			if (on) {
+				collectBackgroundIsolation();
+				const dialog = editorEl.querySelector('.etm-toml-fullscreen');
+				if (fullscreenSaved) fullscreenSaved.forEach(rec => {
+					const node = rec.node;
+					if (dialog && (node === dialog || dialog.contains(node) || node.contains(dialog))) return;
+					node.setAttribute('inert', '');
+					node.setAttribute('aria-hidden', 'true');
+				});
+				// Explicit editor siblings: tracked via fsRecord before touching.
+				[editorEl.querySelector('.etm-workspace-header'), editorEl.querySelector('.etm-tabbar'),
+				 editorEl.querySelector('.etm-workspace-footer'), editorEl.querySelector('.etm-conflict-panel')].forEach(n => fsIsolate(n));
+				const panel = editorEl.querySelector('.etm-tabpanel');
+				if (panel) {
+					fsIsolate(panel);
+					// panel itself stays recorded; dialog lives inside panel subtree so un-isolate panel but isolate non-dialog children wrappers.
+					const prec = fullscreenTracked.find(r => r.node === panel);
+					if (prec) { panel.removeAttribute('inert'); panel.removeAttribute('aria-hidden'); if (prec.inert != null) panel.setAttribute('inert', prec.inert); if (prec.ariaHidden != null) panel.setAttribute('aria-hidden', prec.ariaHidden); }
+					Array.from(panel.children).forEach(child => {
+						if (!child.querySelector || !child.querySelector('.etm-toml-fullscreen')) fsIsolate(child);
+					});
+				}
+			}
+			else {
+				// Restore ONLY nodes this feature touched, to exact prior values.
+				fullscreenTracked.forEach(rec => {
+					if (rec.inert == null) rec.node.removeAttribute('inert'); else rec.node.setAttribute('inert', rec.inert);
+					if (rec.ariaHidden == null) rec.node.removeAttribute('aria-hidden'); else rec.node.setAttribute('aria-hidden', rec.ariaHidden);
+				});
+				fullscreenTracked = [];
+				fullscreenSaved = null;
+			}
+		}
+
+		function toggleTomlFullscreen(session, next, triggerEl) {
+			const textarea = editorEl.querySelector('#etm-toml-source');
+			const preserve = textarea ? { start: textarea.selectionStart, end: textarea.selectionEnd, top: textarea.scrollTop, left: textarea.scrollLeft } : null;
+			if (session.fullscreen === next) return;
+			session.fullscreen = next;
+			renderEditor();
+			applyFullscreenIsolation(next);
+			requestAnimationFrame(() => {
+				const ta = editorEl.querySelector('#etm-toml-source');
+				// Mockup focuses textarea on enter/exit (selection/scroll restored below).
+				if (ta) ta.focus();
+				if (ta && preserve) {
+					try { ta.setSelectionRange(preserve.start, preserve.end); } catch (e) {}
+					ta.scrollTop = preserve.top; ta.scrollLeft = preserve.left;
+				}
+				if (ta) { const g = editorEl.querySelector('#etm-toml-gutter'); if (g) g.scrollTop = ta.scrollTop; }
+			});
+		}
+
+		function parseSourceLine(text) {
+			try { TOML.parse(text, { integersAsBigInt: 'asNeeded' }); return null; }
+			catch (e) { return (e && Number.isInteger(e.line) && e.line > 0) ? e.line : 0; }
+		}
+
+		function effectiveSourceForSave(session) {
+			const ownLine = parseSourceLine(session.source);
+			if (ownLine != null) return { parseErrorLine: ownLine };
+			if (session.secretPolicy === 'replace') {
+				if (!session.newSecret || !session.newSecret.trim()) return { error: _('Network secret is required and cannot be blank.') };
+				try {
+					const doc = parseEditorDoc(session);
+					doc.network_identity = doc.network_identity || {};
+					doc.network_identity.network_secret = session.newSecret;
+					const next = TOML.patch(session.source, doc);
+					const line = parseSourceLine(next);
+					if (line != null) return { parseErrorLine: line };
+					return { source: next };
+				} catch (e) { return { error: _('The TOML document is not valid.') }; }
+			}
+			if (session.secretPolicy === 'clear' && !parseEditorDoc(session).network_identity) return { source: session.source };
+			if (session.secretPolicy === 'clear') {
+				try {
+					const doc = parseEditorDoc(session);
+					if (doc.network_identity) delete doc.network_identity.network_secret;
+					const next = TOML.patch(session.source, doc);
+					const line = parseSourceLine(next);
+					if (line != null) return { parseErrorLine: line };
+					return { source: next };
+				} catch (e) { return { error: _('The TOML document is not valid.') }; }
+			}
+			return { source: session.source };
+		}
+
+		function blockOnParseError(session, eff) {
+			session.parseErrorLine = eff.parseErrorLine || 1;
+			session.error = null;
+			renderEditor();
+			const ta = editorEl.querySelector('#etm-toml-source');
+			if (ta) { ta.focus(); ta.setAttribute('aria-invalid', 'true'); }
+			return true;
+		}
+
+		async function onEditorValidate(session) {
+			if (!writeGuard() || state.validating || state.applying) return;
+			const eff = effectiveSourceForSave(session);
+			if (eff.parseErrorLine != null) { routeToFirstError(session, { parseErrorLine: eff.parseErrorLine || 1 }); return; }
+			const local = validateEditorLocally(session);
+			if (local.parseErrorLine != null) { routeToFirstError(session, local); return; }
+			if (!local.ok) { session.error = null; routeToFirstError(session, local); return; }
+			if (eff.error) { session.error = eff.error; renderEditor(); return; }
+			if (utf8Bytes(eff.source) > 65536) { session.error = _('TOML document exceeds the 65,536-byte UTF-8 limit.'); renderEditor(); return; }
+			state.validating = true;
+			renderEditor();
+			const epoch = state.viewEpoch;
+			try {
+				const result = await rpcApi.validate(session.id, eff.source, session.rpcPort, session.generation, session.revision);
+				if (epoch !== state.viewEpoch || state.privacy || state.editor !== session) return;
+				assertResult(result);
+				session.validation = { source: eff.source, label: session.label };
+				session.error = null;
+				session.conflict = null;
+				notifySuccess(_('Configuration passed ephemeral tmpfs validation. No persistent configuration was modified.'));
+			} catch (e) {
+				if (epoch === state.viewEpoch && state.editor === session) {
+					if (e && e.rpcFailure && (e.rpcFailure.code === 'revision_conflict' || e.rpcFailure.code === 'generation_mismatch')) {
+						session.conflict = e.rpcFailure;
+						session.error = errorText(e.rpcFailure);
+					}
+					else session.error = e && e.rpcFailure ? errorText(e.rpcFailure) : _('The request could not be completed.');
+					reportCaught(e);
+				}
+			}
+			finally { state.validating = false; if (state.editor === session) renderEditor(); }
+		}
+
+		async function onEditorSave(session) {
+			if (!writeGuard() || state.applying || state.validating) return;
+			const eff = effectiveSourceForSave(session);
+			if (eff.parseErrorLine != null) { routeToFirstError(session, { parseErrorLine: eff.parseErrorLine || 1 }); return; }
+			const local2 = validateEditorLocally(session);
+			if (local2.parseErrorLine != null) { routeToFirstError(session, local2); return; }
+			if (!local2.ok) { session.error = null; routeToFirstError(session, local2); return; }
+			if (eff.error) { session.error = eff.error; renderEditor(); return; }
+			if (utf8Bytes(eff.source) > 65536) { session.error = _('TOML document exceeds the 65,536-byte UTF-8 limit.'); renderEditor(); return; }
+			state.applying = true;
+			renderEditor();
+			const epoch = state.viewEpoch;
+			try {
+				const result = await rpcApi.apply(session.id, eff.source, session.label, session.generation, session.revision);
+				if (epoch !== state.viewEpoch || state.privacy || state.editor !== session) return;
+				assertResult(result);
+				const wasReplace = session.secretPolicy === 'replace';
+				session.newSecret = '';
+				if (result.unchanged) {
+					notifySuccess(_('No changes detected. Revision was not incremented and the instance was not restarted.'));
+					bumpEpoch();
+					clearEditorSession();
+					await refreshList(true);
+					return;
+				}
+				if (wasReplace) { /* secret now in active; clear input already done */ }
+				notifySuccess(session.enabled ? _('Configuration saved and applied.') : _('Configuration saved.'));
+				bumpEpoch();
+				clearEditorSession();
+				await refreshList(true);
+			} catch (e) {
+				if (epoch === state.viewEpoch && state.editor === session) {
+					if (e && e.rpcFailure) {
+						session.error = errorText(e.rpcFailure);
+						if (e.rpcFailure.code === 'revision_conflict' || e.rpcFailure.code === 'generation_mismatch')
+							session.conflict = e.rpcFailure;
+						if (e.rpcFailure.code === 'runtime_not_ready' && e.rpcFailure.details && e.rpcFailure.details.rollback_completed === true)
+							notify(_('Error'), _('Apply failed: new configuration did not reach local readiness. Previous configuration and runtime state were rolled back (rollback_completed: true). Your edits are preserved.'), 'error');
+					}
+					else session.error = _('The request could not be completed.');
+					reportCaught(e);
+				}
+			}
+			finally { state.applying = false; if (state.editor === session) renderEditor(); }
+		}
+
+		function confirmReloadLatest(session, triggerEl) {
+			confirmModal({
+				title: _('Reload latest configuration'),
+				bodyText: _('Reloading the latest configuration from the router will discard your unsaved local edits.'),
+				confirmLabel: _('Reload latest'),
+				triggerEl: triggerEl,
+				onConfirm: async () => {
+					const epoch = ++state.viewEpoch;
+					try {
+						const result = assertResult(await rpcApi.getSource(session.id));
+						if (epoch !== state.viewEpoch || state.privacy) return;
+						session.source = result.source; session.baseSource = result.source;
+						session.label = result.label; session.baseLabel = result.label;
+						session.enabled = result.enabled; session.rpcPort = result.rpc_port;
+						session.generation = result.generation; session.revision = result.revision;
+						session.newSecret = ''; session.secretPolicy = 'keep';
+						session.conflict = null; session.error = null; session.validation = null; session.parseErrorLine = null;
+						renderEditor();
+						notifySuccess(_('Loaded latest configuration.'));
+					} catch (e) { if (epoch === state.viewEpoch) reportCaught(e); }
+				}
+			});
+		}
+
+		function confirmCopyToml(session, triggerEl) {
+			confirmModal({
+				title: _('Copy TOML with plaintext secrets'),
+				bodyText: _('The copied TOML contains plaintext network secrets. Only copy it to a trusted location and clear your clipboard afterward.'),
+				confirmLabel: _('Copy my TOML'),
+				triggerEl: triggerEl,
+				onConfirm: async () => {
+					const eff = effectiveSourceForSave(session);
+					if (eff.parseErrorLine != null) { blockOnParseError(session, eff); return; }
+					if (eff.error) { session.error = eff.error; renderEditor(); return; }
+					try { await copyText(eff.source); notifySuccess(_('Current TOML copied to clipboard.')); }
+					catch (e) { reportCaught(e); }
+				}
+			});
+		}
+
+		// ---- Diagnostics ----
+		function kvGrid(items) {
+			const grid = E('div', { class: 'etm-kv-grid' });
+			items.forEach(([k, v]) => {
+				grid.appendChild(E('div', { class: 'etm-kv-item' }, [
+					E('span', { class: 'etm-kv-key' }, k),
+					E('span', { class: 'etm-kv-value' }, v == null || v === '' ? _('Unavailable') : '' + v)
+				]));
+			});
+			return grid;
+		}
+
+		function diagTable(headers, rows) {
+			const thead = E('thead', {}, E('tr', {}, headers.map(h => E('th', { scope: 'col' }, h))));
+			const tbody = E('tbody');
+			rows.forEach(cells => {
+				const tr = E('tr', {}, headers.map((h, i) => E('td', { 'data-title': h, class: 'etm-mono' }, cells[i] == null ? _('Unavailable') : '' + cells[i])));
+				tbody.appendChild(tr);
+			});
+			const table = E('table', { class: 'table etm-diag-table etm-responsive-table' }, [thead, tbody]);
+			return E('div', { class: 'etm-diag-table-scroll' }, table);
+		}
+
+		function diagSection(title, bodyNode, openDefault, secId) {
+			const det = E('details', { class: 'etm-diag-section', open: openDefault ? true : undefined, 'data-sec': secId });
+			det.appendChild(E('summary', {}, title));
+			const bodyWrap = E('div', { class: 'etm-diag-body' });
+			bodyWrap.appendChild(bodyNode);
+			det.appendChild(bodyWrap);
+			return det;
+		}
+
+		function buildDiagSections(data) {
+			const sections = [];
+			const proj = projectDiagnosis(data);
+			const readinessCode = data.readiness ? data.readiness.code : null;
+			const traffic = data.traffic || {};
+			sections.push(diagSection(_('1. Local instance & kernel interface'), kvGrid([
+				[_('Readiness'), readinessCode ? readinessText(readinessCode) + ' (' + readinessCode + ')' : _('Unavailable')],
+				[_('Enabled'), data.enabled ? _('Yes') : _('No')],
+				[_('Running'), data.running ? _('Yes') : _('No')],
+				[_('Locally ready'), data.local_ready ? _('Yes') : _('No')],
+				[_('Process ID'), data.pid],
+				[_('Process start time'), data.starttime],
+				[_('Local RPC port'), data.rpc_port],
+				[_('Core version'), data.core_version],
+				[_('Revision'), data.revision],
+				[_('RPC listener owned by Core'), data.listener_owned ? _('Yes') : _('No')],
+				[_('TUN device'), data.dev_name],
+				[_('TUN IPv4 address'), data.ipv4],
+				[_('RX bytes'), traffic.rx_bytes],
+				[_('RX packets'), traffic.rx_packets],
+				[_('TX bytes'), traffic.tx_bytes],
+				[_('TX packets'), traffic.tx_packets]
+			]), true, 'local'));
+			sections.push(diagSection(_('2. Node (node)'), data.node ? kvGrid([
+				[_('Peer ID'), data.node.peer_id],
+				[_('Node IPv4'), data.node.ipv4_addr],
+				[_('Hostname'), data.node.hostname],
+				[_('Version'), data.node.version],
+				[_('Listeners'), (data.node.listeners || []).join(', ')]
+			]) : E('p', { class: 'etm-muted' }, _('Node information is unavailable (node=null).')), true, 'node'));
+			sections.push(diagSection(_('3. Peers (peers[])'), (data.peers && data.peers.length) ?
+				diagTable([_('Hostname'), _('IPv4'), _('CIDR'), _('Peer ID'), _('Tunnel protocol'), _('NAT type'), _('Version'), _('Cost'), _('Latency (ms)'), _('Loss rate'), _('RX bytes'), _('TX bytes')],
+					data.peers.map(p => [p.hostname, p.ipv4, p.cidr, p.id, p.tunnel_proto, p.nat_type, p.version, p.cost, p.lat_ms, p.loss_rate, p.rx_bytes, p.tx_bytes])) :
+				E('p', { class: 'etm-muted' }, _('No peers reported.')), true, 'peers'));
+			sections.push(diagSection(_('4. Routes (routes[])'), (data.routes && data.routes.length) ?
+				diagTable([_('IPv4'), _('Hostname'), _('Proxy CIDRs'), _('Next hop IPv4'), _('Next hop hostname'), _('Next hop latency'), _('Path length'), _('Path latency')],
+					data.routes.map(r => [r.ipv4, r.hostname, r.proxy_cidrs, r.next_hop_ipv4, r.next_hop_hostname, r.next_hop_lat, r.path_len, r.path_latency])) :
+				E('p', { class: 'etm-muted' }, _('No routes reported.')), true, 'routes'));
+			const connBody = E('div');
+			connBody.appendChild(E('h5', {}, _('Connectors')));
+			connBody.appendChild((data.connectors && data.connectors.length) ?
+				diagTable([_('URL'), _('Status')], data.connectors.map(c => [c.url, c.status])) :
+				E('p', { class: 'etm-muted' }, _('No connectors configured.')));
+			connBody.appendChild(E('h5', {}, _('Mapped listeners')));
+			connBody.appendChild((data.mapped_listeners && data.mapped_listeners.length) ?
+				diagTable([_('URL'), _('Port'), _('Protocol'), _('Status')], data.mapped_listeners.map(m => [m.url, m.port, m.protocol, m.status])) :
+				E('p', { class: 'etm-muted' }, _('No mapped listeners reported.')));
+			sections.push(diagSection(_('5. Connectors & mapped listeners'), connBody, true, 'connectors'));
+			sections.push(diagSection(_('6. Peer center (peer_center[])'), (data.peer_center && data.peer_center.length) ?
+				diagTable([_('Node ID'), _('Hostname'), _('IPv4')], data.peer_center.map(p => [p.node_id, p.hostname, p.ipv4])) :
+				E('p', { class: 'etm-muted' }, _('No peer center entries reported.')), false, 'peer_center'));
+			const vp = data.vpn_portal;
+			sections.push(diagSection(_('7. VPN Portal (vpn_portal)'), (vp && (vp.vpn_type != null || vp.connected_clients != null)) ? kvGrid([
+				[_('VPN type'), vp.vpn_type],
+				[_('Connected clients'), vp.connected_clients]
+			]) : E('p', { class: 'etm-muted' }, _('VPN Portal is not active or unavailable.')), false, 'vpn_portal'));
+			sections.push(diagSection(_('8. Proxy (proxy[])'), (data.proxy && data.proxy.length) ?
+				diagTable([_('Source'), _('Destination'), _('Start time'), _('State'), _('Transport type')],
+					data.proxy.map(p => [p.src, p.dst, p.start_time, p.state, p.transport_type])) :
+				E('p', { class: 'etm-muted' }, _('No proxy sessions reported (or node unavailable).')), false, 'proxy'));
+			const aclGlobal = (data.acl_stats && data.acl_stats.global) || {};
+			sections.push(diagSection(_('9. ACL stats (acl_stats)'), (aclGlobal.CacheSize != null || aclGlobal.CacheMaxSize != null) ? kvGrid([
+				[_('Cache size'), aclGlobal.CacheSize],
+				[_('Cache max size'), aclGlobal.CacheMaxSize]
+			]) : E('p', { class: 'etm-muted' }, _('No ACL cache statistics reported.')), false, 'acl_stats'));
+			const statsBody = (data.stats && data.stats.length) ?
+				diagTable([_('Metric'), _('Value')], data.stats.map(s => [s.name, s.value])) :
+				E('p', { class: 'etm-muted' }, _('No numeric metrics reported.'));
+			const trafficSummary = kvGrid([
+				[_('RX bytes'), traffic.rx_bytes], [_('RX packets'), traffic.rx_packets],
+				[_('TX bytes'), traffic.tx_bytes], [_('TX packets'), traffic.tx_packets]
+			]);
+			const sec10Body = E('div', [trafficSummary, statsBody]);
+			sections.push(diagSection(_('10. Traffic & metrics (stats[])'), sec10Body, false, 'stats'));
+			return sections;
+		}
+
+		function diagAlertsNode(data) {
+			const wrap = E('div');
+			if (data && data.diagnostic_errors && data.diagnostic_errors.length) {
+				const queries = data.diagnostic_errors.map(e => e.details ? e.details.query : e.code).join(', ');
+				wrap.appendChild(E('div', { class: 'etm-banner etm-banner-error', role: 'alert' },
+					_('Some diagnostic queries failed; remaining results are shown. (%s)').replace('%s', queries)));
+			}
+			if (data && (data._pidChanged || (data.readiness && data.readiness.code === 'process_changed_during_readiness_check'))) {
+				wrap.appendChild(E('div', { class: 'etm-banner etm-banner-error', role: 'alert' },
+					_('Instance changed during sampling; stale diagnostic data was discarded. Please resample.')));
+			}
+			return wrap;
+		}
+
+		async function openDiagnostics(id, triggerEl) {
+			const row = slugRow(id) || {};
+			const epoch = state.viewEpoch;
+			const seq = ++state.diagSeq;
+			const privacyAtStart = state.privacy;
+			// Open immediately in loading state (like STUN); polling cannot cancel via shared seq.
+			showDiagModal(row, null, null, triggerEl, { loading: true });
+			let data = null;
+			try {
+				const result = await rpcApi.diagnose(id);
+				if (epoch !== state.viewEpoch || seq !== state.diagSeq || privacyAtStart !== state.privacy || !state.modalOpen) return;
+				data = assertResult(result);
+			} catch (e) {
+				if (epoch !== state.viewEpoch || seq !== state.diagSeq || privacyAtStart !== state.privacy || !state.modalOpen) return;
+				state.diag = null;
+				const handles = document.querySelector('.etm-diag-modal') && document.querySelector('.etm-diag-modal')._etmDiag;
+				if (handles) handles.renderInto(handles.alertsHost, handles.sectionsHost, null, e);
+				else showDiagModal(row, null, e, triggerEl);
+				return;
+			}
+			if (data && data.readiness && data.readiness.code === 'process_changed_during_readiness_check') data._pidChanged = true;
+			state.diag = (data && data._pidChanged) ? null : data;
+			const handles2 = document.querySelector('.etm-diag-modal') && document.querySelector('.etm-diag-modal')._etmDiag;
+			if (handles2) {
+				handles2.renderInto(handles2.alertsHost, handles2.sectionsHost, data, null);
+				if (handles2.copyBtn) handles2.copyBtn.disabled = !!(data && data._pidChanged);
+			}
+			else showDiagModal(row, data, null, triggerEl);
+		}
+
+		function showDiagModal(row, data, fetchError, triggerEl, opts) {
+			const titleLabel = state.privacy ? _('Hidden') : (row.label || row.id || _('Unavailable'));
+			const body = E('div', { class: 'etm-diag-modal' });
+			const alertsHost = E('div', { class: 'etm-diag-alerts' });
+			const sectionsHost = E('div', { class: 'etm-diag-sections' });
+			const copyBtn = E('button', { class: 'btn cbi-button', id: 'etm-copy-diag', disabled: !data || !!(data && (data._pidChanged || (data.readiness && data.readiness.code === 'process_changed_during_readiness_check'))), click: async () => {
+				if (!state.diag || state.diag._pidChanged) return;
+				try { await copyText(JSON.stringify(projectDiagnosis(state.diag), null, 2)); notifySuccess(_('Privacy-safe diagnostics copied to clipboard.')); }
+				catch (e) { reportCaught(e); }
+			} }, _('Copy diagnostics'));
+			const resampleBtn = E('button', { class: 'btn cbi-button', id: 'etm-diag-resample', click: async ev => { await resampleDiag(row, alertsHost, sectionsHost, copyBtn, ev.currentTarget); } }, _('Resample'));
+			const closeBtn = E('button', { class: 'btn cbi-button', click: () => { closeActiveModalWithCancel(); } }, _('Close'));
+			function renderInto(alerts, sections, current, fetchErr) {
+				alerts.replaceChildren();
+				sections.replaceChildren();
+				alerts.appendChild(E('p', { class: 'etm-muted' }, _('Observability boundary: local readiness (process, RPC ownership and TUN address) does not prove remote peer reachability or firewall forwarding for application traffic.')));
+				if (state.privacy) {
+					alerts.appendChild(E('p', { class: 'etm-muted' }, _('Privacy mode is active: only privacy-safe readiness and query-status fields are shown or copied.')));
+				}
+				const shownError = fetchErr || fetchError;
+				if (shownError && !current) {
+					alerts.appendChild(E('div', { class: 'etm-banner etm-banner-error', role: 'alert' }, errorText(shownError && shownError.rpcFailure ? shownError.rpcFailure : null)));
+				}
+				if (!current) {
+					sections.appendChild(E('p', { class: 'etm-muted' }, (opts && opts.loading && !shownError) ? _('Running instance diagnostics...') : _('Diagnostic sampling failed or timed out. Retry to query the instance again.')));
+					return;
+				}
+				if (current._pidChanged || (current.readiness && current.readiness.code === 'process_changed_during_readiness_check')) {
+					alerts.appendChild(diagAlertsNode(current));
+					sections.appendChild(E('p', { class: 'etm-muted' }, _('Instance changed during sampling; stale diagnostic data was discarded. Please resample.')));
+					return;
+				}
+				alerts.appendChild(diagAlertsNode(current));
+				if (state.privacy) {
+					const proj = projectDiagnosis(current);
+					const failed = (proj.diagnostic_errors || []).map(e => e.details.query).join(', ') || _('None');
+					sections.appendChild(kvGrid([
+						[_('Privacy mode'), 'true'],
+						[_('Readiness'), proj.readiness && proj.readiness.code ? readinessText(proj.readiness.code) : _('Unavailable')],
+						[_('Failed diagnostic queries'), failed]
+					]));
+					return;
+				}
+				buildDiagSections(current).forEach(s => sections.appendChild(s));
+			}
+			renderInto(alertsHost, sectionsHost, data);
+			body.appendChild(alertsHost);
+			body.appendChild(sectionsHost);
+			body.appendChild(E('div', { class: 'etm-modal-footer' }, [resampleBtn, ' ', copyBtn, ' ', closeBtn]));
+			// store handles for resample
+			body._etmDiag = { row: row, alertsHost: alertsHost, sectionsHost: sectionsHost, copyBtn: copyBtn, resampleBtn: resampleBtn, renderInto: renderInto };
+			openModal(_('Instance diagnostics — %s').replace('%s', titleLabel), body, 'etm-modal-lg', triggerEl, {
+				kind: 'diagnose',
+				onCancel: () => { bumpEpoch(); state.diag = null; closeModal(true); }
+			});
+		}
+
+		async function resampleDiag(row, alertsHost, sectionsHost, copyBtn, btn) {
+			const overlay = document.querySelector('#modal_overlay') || document.querySelector('.modal');
+			const modal = document.querySelector('.modal');
+			const savedOpen = {};
+			let savedScroll = 0;
+			const hadFocusId = document.activeElement && document.activeElement.id ? document.activeElement.id : null;
+			if (modal) modal.querySelectorAll('details[data-sec]').forEach(d => { savedOpen[d.getAttribute('data-sec')] = d.open; });
+			if (overlay) savedScroll = overlay.scrollTop || 0;
+			if (btn) btn.disabled = true;
+			const epochAtStart = state.viewEpoch;
+			const privacyAtStart = state.privacy;
+			const seq = ++state.diagSeq;
+			try {
+				const result = await rpcApi.diagnose(row.id);
+				if (epochAtStart !== state.viewEpoch || seq !== state.diagSeq || privacyAtStart !== state.privacy) return;
+				const fresh = assertResult(result);
+				const prev = state.diag;
+				if (fresh.readiness && fresh.readiness.code === 'process_changed_during_readiness_check') { fresh._pidChanged = true; state.diag = null; }
+				else if (!fresh.running && prev && prev.running && fresh.pid == null && prev.pid != null && fresh.starttime == null) {
+					fresh._pidChanged = true;
+					state.diag = null;
+				}
+				else state.diag = fresh;
+				alertsHost.replaceChildren();
+				sectionsHost.replaceChildren();
+				alertsHost.appendChild(E('p', { class: 'etm-muted' }, _('Observability boundary: local readiness (process, RPC ownership and TUN address) does not prove remote peer reachability or firewall forwarding for application traffic.')));
+				if (state.privacy) alertsHost.appendChild(E('p', { class: 'etm-muted' }, _('Privacy mode is active: only privacy-safe readiness and query-status fields are shown or copied.')));
+				alertsHost.appendChild(diagAlertsNode(fresh));
+				if (state.privacy) {
+					const proj = projectDiagnosis(fresh);
+					const failed = (proj.diagnostic_errors || []).map(e => e.details.query).join(', ') || _('None');
+					sectionsHost.appendChild(kvGrid([
+						[_('Privacy mode'), 'true'],
+						[_('Readiness'), proj.readiness && proj.readiness.code ? readinessText(proj.readiness.code) : _('Unavailable')],
+						[_('Failed diagnostic queries'), failed]
+					]));
+				}
+				else if (!fresh._pidChanged) {
+					buildDiagSections(fresh).forEach(s2 => sectionsHost.appendChild(s2));
+				}
+				else {
+					sectionsHost.appendChild(E('p', { class: 'etm-muted' }, _('Instance changed during sampling; stale diagnostic data was discarded. Please resample.')));
+				}
+				sectionsHost.querySelectorAll('details[data-sec]').forEach(d => {
+					const sec = d.getAttribute('data-sec');
+					if (sec in savedOpen) d.open = savedOpen[sec];
+				});
+				if (copyBtn) copyBtn.disabled = fresh._pidChanged || !state.diag;
+				if (overlay) overlay.scrollTop = savedScroll;
+				let restored = false;
+				if (hadFocusId && modal) { const n = modal.querySelector('#' + hadFocusId); if (n) { n.focus(); restored = true; } }
+				if (!restored && btn) btn.focus();
+			} catch (e) {
+				if (epochAtStart === state.viewEpoch && privacyAtStart === state.privacy) {
+					alertsHost.appendChild(E('div', { class: 'etm-banner etm-banner-error', role: 'alert' }, _('Diagnostic sampling failed or timed out. Retry to query the instance again.')));
+					reportCaught(e);
+				}
+			}
+			finally { if (btn) btn.disabled = false; }
+		}
+
+		async function openStunModal(triggerEl) {
+			const epoch = state.viewEpoch;
+			const seq = ++state.stunSeq;
+			const body = E('div', { class: 'etm-stun-modal' }, [
+				E('p', { class: 'etm-muted' }, _('This probe runs the router-wide easytier-cli stun command. It is not bound to any EasyTier network local RPC port and does not prove any peer is reachable.')),
+				E('p', { id: 'etm-stun-loading' }, _('Running router-wide easytier-cli stun probe...'))
+			]);
+			openModal(_('Global NAT / STUN probe'), body, 'etm-modal-md', triggerEl, {
+				kind: 'stun',
+				onCancel: () => { bumpEpoch(); state.stunResult = null; closeModal(true); }
+			});
+			let result = null;
+			let failureResult = null;
+			try {
+				result = assertResult(await rpcApi.stun());
+			} catch (e) {
+				if (epoch !== state.viewEpoch || seq !== state.stunSeq) return;
+				failureResult = e && e.rpcFailure ? e.rpcFailure : null;
+				reportCaught(e);
+			}
+			if (epoch !== state.viewEpoch || seq !== state.stunSeq) return;
+			if (result) state.stunResult = result.result;
+			const proj = result ? projectStun(result.result) : null;
+			body.replaceChildren();
+			body.appendChild(E('p', { class: 'etm-muted' }, _('This probe runs the router-wide easytier-cli stun command. It is not bound to any EasyTier network local RPC port and does not prove any peer is reachable.')));
+			if (!result) {
+				body.appendChild(E('div', { class: 'etm-banner etm-banner-error', role: 'alert' },
+					failureResult ? errorText(failureResult) : _('Global STUN probe failed (stun_failed). The router may have no outbound STUN connectivity or the probe timed out.')));
+			}
+			else {
+				const items = [
+					[_('UDP NAT type'), proj.udp_nat_type],
+					[_('TCP NAT type'), proj.tcp_nat_type]
+				];
+				if (!state.privacy) items.push([_('External IPv4'), proj.public_ip]);
+				items.push([_('Min / Max port delta'), (proj.min_port != null && proj.max_port != null) ? ('' + proj.min_port + ' / ' + proj.max_port) : _('Unavailable')]);
+				items.push([_('Probe command'), 'easytier-cli stun']);
+				body.appendChild(kvGrid(items));
+			}
+			body.appendChild(E('div', { class: 'etm-modal-footer' }, [
+				E('button', { class: 'btn cbi-button', click: ev => openStunModal(triggerEl) }, _('Retry')),
+				' ',
+				E('button', { class: 'btn cbi-button', click: () => { closeActiveModalWithCancel(); } }, _('Close'))
+			]));
+		}
+
+		ensureModalKeyHandler();
+
+		rootEl.appendChild(statusEl);
+		rootEl.appendChild(overviewEl);
+		rootEl.appendChild(editorEl);
+
+		window.addEventListener('pagehide', () => {
+			if (pollRegistered) { poll.remove(pollTick); pollRegistered = false; }
+			bumpEpoch();
+			try { applyFullscreenIsolation(false); } catch (e) {}
+			state.editor = null;
+			state.diag = null;
+			state.stunResult = null;
+			editorEl.replaceChildren();
+			state.networks = [];
+		});
+		window.addEventListener('beforeunload', ev => {
+			if (state.editor && isEditorDirty(state.editor)) { ev.preventDefault(); ev.returnValue = ''; }
+		});
+		document.addEventListener('visibilitychange', () => {
+			if (document.hidden) { /* pollTick skips when hidden */ }
+		});
+
+		await refreshList(false, { silent: true });
+		updatePolling();
+		return rootEl;
+	},
+	handleSave() {},
+	handleSaveApply() {},
+	handleReset() {},
+	async load() {}
 });

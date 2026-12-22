@@ -6,13 +6,16 @@ import { cursor } from 'uci';
 const cfg = 'easytier_manager';
 const root = '/etc/easytier-manager';
 const active_dir = root + '/active';
-const draft_dir = root + '/drafts';
 const good_dir = root + '/last_good';
 const pending_dir = root + '/pending';
 const device_dir = root + '/devices';
 const lock_dir = '/var/run/easytier-manager-operation.lock';
 const stale_lock_dir = lock_dir + '.stale';
+const tmp_parent = '/var/run/easytier-manager';
+const tmp_dir = tmp_parent + '/tmp';
 const max_source = 65536;
+
+let core_version_cache = undefined;
 
 function failure(code, error, details) {
 	let result = { ok: false, code: code, error: error, details: {} };
@@ -107,11 +110,7 @@ function read_json_command(command) {
 	return value && type(value) == 'object' ? value : null;
 }
 
-function read_validator_command(command) {
-	let process = fs.popen(command, 'r');
-	if (!process) return null;
-	let output = process.read('all');
-	let status = process.close();
+function read_validator_output(output, status) {
 	if (!output || (status != 0 && status != 2 && status != 3 && status != 4 && status != 5))
 		return null;
 	let value;
@@ -122,6 +121,14 @@ function read_validator_command(command) {
 	if (status != 0 && value.ok === false && match(value.code || '', /^[a-z][a-z0-9_]{0,63}$/))
 		return value;
 	return null;
+}
+
+function read_validator_command(command) {
+	let process = fs.popen(command, 'r');
+	if (!process) return null;
+	let output = process.read('all');
+	let status = process.close();
+	return read_validator_output(output, status);
 }
 
 function public_rows(value, fields) {
@@ -188,7 +195,7 @@ function public_stats(value) {
 	if (type(text) != 'string' || length(text) > 131072) return metrics;
 	for (let line in split(text, '\n')) {
 		if (type(line) != 'string' || length(line) > 1024 || length(metrics) >= 128) continue;
-		let words = filter(split(replace(trim(line), /\t/g, ' '), ' '), word => length(word));
+		let words = filter(split(replace(trim(line), /	/g, ' '), ' '), word => length(word));
 		if (length(words) < 2) continue;
 		let name = words[0], label_start = index(name, '{');
 		if (label_start >= 0) name = substr(name, 0, label_start);
@@ -220,13 +227,26 @@ function public_stun(value) {
 	return result;
 }
 
-function safe_diagnostic(name, callback, fallback, errors) {
-	try { return callback(); }
-	catch (e) {
+
+function safe_diagnostic(name, callback, fallback, errors, is_failure) {
+	let value = null;
+	try { value = callback(); }
+	catch (e) { value = null; }
+	let failed = false;
+	try { failed = is_failure ? is_failure(value) : value == null; }
+	catch (e) { failed = value == null; }
+	if (failed) {
 		push(errors, { code: 'diagnostic_query_failed', error: 'A diagnostic query failed.', details: { query: name } });
 		return fallback;
 	}
+	return value;
 }
+
+function diag_push_error(errors, name) {
+	push(errors, { code: 'diagnostic_query_failed', error: 'A diagnostic query failed.', details: { query: name } });
+}
+
+
 
 function manager_uci() {
 	let context = cursor();
@@ -251,22 +271,201 @@ function command_quote(value) {
 	return "'" + replace('' + value, /'/g, "'\\''") + "'";
 }
 
-function inspect_config(id, kind) {
+function inspect_config(id) {
 	if (!valid_id(id)) return null;
-	let allowed = {
-		active: '--inspect-active',
-		draft: '--inspect-draft',
-		last_good: '--inspect-last-good'
-	};
-	if (!allowed[kind]) return null;
-	return read_json_command('/usr/bin/easytier-manager-tomlcheck ' + allowed[kind] + ' ' + id + ' 2>/dev/null');
+	return read_json_command('/usr/bin/easytier-manager-tomlcheck --inspect-active ' + id + ' 2>/dev/null');
 }
 
-function validate_draft(id, kind) {
-	if (!valid_id(id)) return failure('invalid_instance_id', 'The network ID is invalid.');
-	let operation = kind == 'last_good' ? '--check-last-good' : '--check';
-	return read_validator_command('/usr/bin/easytier-manager-tomlcheck ' + operation + ' ' + id + ' 2>/dev/null') ||
-		failure('validator_unavailable', 'The configuration validator could not complete the request.');
+function core_version() {
+	if (core_version_cache === undefined)
+		core_version_cache = core_version_uncached();
+	return core_version_cache;
+}
+
+function random_token(bytes) {
+	try {
+		let handle = fs.open('/dev/urandom', 'r');
+		if (!handle) return null;
+		let data = handle.read(bytes);
+		handle.close();
+		if (!data || length(data) != bytes) return null;
+		let token = '';
+		for (let i = 0; i < bytes; i++)
+			token += sprintf('%02x', ord(data, i));
+		return token;
+	}
+	catch (e) { return null; }
+}
+
+function generate_generation() {
+	let token = random_token(8);
+	if (token) return token;
+	try {
+		let uuid = trim(fs.readfile('/proc/sys/kernel/random/uuid', 64) || '');
+		let hex = replace(uuid, /-/g, '');
+		if (match(hex, /^[0-9a-f]{32}$/)) return substr(hex, 0, 16);
+	}
+	catch (e) {}
+	return null;
+}
+
+function touch_heartbeat() {
+	try { write_exact(lock_dir + '/heartbeat', '' + time()); }
+	catch (e) {}
+}
+
+function record_enabled(record) {
+	if (!record) return false;
+	return record.enabled === true || record.enabled === 1 || record.enabled === '1' || record.enabled === 'true';
+}
+
+function ensure_tmp_dir() {
+	let parent_stat = null;
+	try { parent_stat = fs.lstat(tmp_parent); }
+	catch (e) { parent_stat = null; }
+	if (!parent_stat) {
+		try {
+			if (fs.mkdir(tmp_parent, 448) !== true) {
+				try { parent_stat = fs.lstat(tmp_parent); }
+				catch (e) { parent_stat = null; }
+				if (!parent_stat) return false;
+			}
+		}
+		catch (e) { return false; }
+		try { parent_stat = fs.lstat(tmp_parent); }
+		catch (e) { return false; }
+	}
+	if (parent_stat.type != 'directory' || parent_stat.uid != 0 || parent_stat.gid != 0)
+		return false;
+	if (parent_stat.mode != 448) {
+		try { if (fs.chmod(tmp_parent, 448) !== true) return false; }
+		catch (e) { return false; }
+	}
+	let stat = null;
+	try { stat = fs.lstat(tmp_dir); }
+	catch (e) { stat = null; }
+	if (!stat) {
+		try {
+			if (fs.mkdir(tmp_dir, 448) !== true) {
+				try { stat = fs.lstat(tmp_dir); }
+				catch (e) { stat = null; }
+				if (!stat) return false;
+			}
+		}
+		catch (e) { return false; }
+		try { stat = fs.lstat(tmp_dir); }
+		catch (e) { return false; }
+	}
+	if (stat.type != 'directory' || stat.uid != 0 || stat.gid != 0)
+		return false;
+	if (stat.mode != 448) {
+		try { if (fs.chmod(tmp_dir, 448) !== true) return false; }
+		catch (e) { return false; }
+	}
+	return true;
+}
+function sweep_stale_tmp_files() {
+	try {
+		if (!exists(tmp_dir)) return;
+		for (let path in fs.glob(tmp_dir + '/val-*.toml')) {
+			let stat = null;
+			try { stat = fs.lstat(path); }
+			catch (e) { continue; }
+			if (!stat || stat.type != 'file') continue;
+			if (time() - int('' + stat.mtime) > 60) remove_file(path);
+		}
+	}
+	catch (e) {}
+}
+
+function validate_source(id, source, rpc_port, locked) {
+	if (!valid_id(id))
+		return failure('invalid_instance_id', 'The network ID is invalid.');
+	if (type(source) != 'string' || length(source) < 1 || length(source) > max_source)
+		return failure('invalid_source', 'The configuration source is invalid or exceeds the 64 KiB limit.');
+	if (!ensure_tmp_dir())
+		return failure('tmp_staging_failed', 'The temporary validation directory could not be prepared.');
+	let path = null;
+	let handle = null;
+	for (let attempt = 0; attempt < 4 && !handle; attempt++) {
+		let token = random_token(8);
+		if (!token)
+			return failure('tmp_staging_failed', 'The temporary validation file could not be created.');
+		path = tmp_dir + '/val-' + token + '.toml';
+		try { handle = fs.open(path, 'wx', 384); }
+		catch (e) { handle = null; }
+	}
+	if (!handle || !path)
+		return failure('tmp_staging_failed', 'The temporary validation file could not be created.');
+	let result = null;
+	try {
+		let written = handle.write(source);
+		handle.close();
+		handle = null;
+		if (written == null || written != length(source)) {
+			fs.unlink(path);
+			return failure('tmp_staging_failed', 'The temporary validation file could not be written.');
+		}
+		if (fs.chmod(path, 384) !== true) {
+			fs.unlink(path);
+			return failure('tmp_staging_failed', 'The temporary validation file could not be secured.');
+		}
+		if (locked) touch_heartbeat();
+		let process = fs.popen('/usr/bin/easytier-manager-tomlcheck --check-file ' + command_quote(path) + ' 2>/dev/null', 'r');
+		if (!process) {
+			fs.unlink(path);
+			return failure('validator_unavailable', 'The configuration validator could not complete the request.');
+		}
+		let output = process.read('all');
+		let status = process.close();
+		fs.unlink(path);
+		if (locked) touch_heartbeat();
+		result = read_validator_output(output, status);
+		if (!result)
+			return failure('validator_unavailable', 'The configuration validator could not complete the request.');
+		if (result.ok !== true)
+			return result;
+	}
+	catch (e) {
+		try { if (handle) handle.close(); } catch (e2) {}
+		try { if (path) fs.unlink(path); } catch (e2) {}
+		return failure('tmp_staging_failed', 'The temporary validation file could not be prepared.');
+	}
+	let conflict = configuration_conflict(id, result, rpc_port);
+	if (conflict) return conflict;
+	return result;
+}
+
+function parse_port(value, allow_missing) {
+	if (value == null && allow_missing) return null;
+	let text = '' + value;
+	if (!match(text, /^[0-9]{4,5}$/)) return null;
+	let port = int(text);
+	if (port < 1024 || port > 65535) return null;
+	return port;
+}
+
+function parse_tokens(network, id, expected_generation, expected_revision) {
+	if (!network) return failure('network_not_found', 'The network does not exist.');
+	if (type(expected_generation) != 'string' || !match(expected_generation, /^[0-9a-f]{16}$/))
+		return failure('invalid_generation', 'The expected generation is invalid.');
+	let revision_text = '' + expected_revision;
+	if (!match(revision_text, /^[0-9]+$/) || int(revision_text) < 1 || int(revision_text) > 2147483647)
+		return failure('invalid_revision', 'The expected revision is invalid.');
+	let generation = network.generation || '';
+	if (!match(generation, /^[0-9a-f]{16}$/))
+		return failure('invalid_network_metadata', 'The network metadata is incomplete.');
+	let revision = int('' + (network.revision || '0'));
+	if (revision < 1) return failure('invalid_network_metadata', 'The network metadata is incomplete.');
+	if (expected_generation != generation)
+		return failure('generation_mismatch', 'This network was deleted and recreated by another administrator.', { current_generation: generation });
+	if (int(revision_text) != revision)
+		return failure('revision_conflict', 'This network was modified by another administrator.', { current_revision: revision });
+	return null;
+}
+
+function token_fields(network) {
+	return { generation: network.generation || null, revision: int('' + (network.revision || '0')) };
 }
 
 function service_state() {
@@ -274,20 +473,16 @@ function service_state() {
 	return result && result['easytier-manager'] ? result['easytier-manager'] : {};
 }
 
-function service_instance(id) {
-	let service = service_state();
-	return service.instances && service.instances[id] ? service.instances[id] : {};
-}
-
 function identity_failure(state, reason_code) {
 	if (state) state.reason_code = reason_code;
 	return null;
 }
 
-function process_identity(id, uci, state) {
+function process_identity(id, uci, state, known_instance) {
 	if (type(state) != 'object') state = {};
 	try {
-	let inst = service_instance(id);
+	let inst = known_instance;
+	if (inst == null) { let snapshot = service_state(); inst = snapshot.instances && snapshot.instances[id] ? snapshot.instances[id] : {}; }
 	let pid = int('' + (inst.pid ?? 0));
 	let port = int('' + (uci.get(cfg, id, 'rpc_port') ?? 0));
 	state.pid = pid;
@@ -295,7 +490,6 @@ function process_identity(id, uci, state) {
 	state.port = port;
 	if (!pid || pid < 2 || port < 1024 || port > 65535 || inst.running !== true)
 		return identity_failure(state, 'core_or_rpc_not_ready');
-
 	let executable = fs.readlink('/proc/' + pid + '/exe') || '';
 	if (!match(executable, /\/easytier-core$/)) return identity_failure(state, 'core_process_mismatch');
 	let stat_text = fs.readfile('/proc/' + pid + '/stat') || '';
@@ -304,7 +498,6 @@ function process_identity(id, uci, state) {
 	let fields = split(stat_match[1], /\s+/);
 	let starttime = fields[19];
 	if (!starttime) return identity_failure(state, 'process_start_time_missing');
-
 	let inodes = {};
 	for (let fd in fs.glob('/proc/' + pid + '/fd/*')) {
 		let target = fs.readlink(fd) || '';
@@ -313,14 +506,12 @@ function process_identity(id, uci, state) {
 	}
 	let port_hex = sprintf('%04X', port);
 	let listener = false;
-	let port_rows = [];
 	let lines = split(fs.readfile('/proc/net/tcp') || '', '\n');
 	for (let i = 1; i < length(lines); i++) {
-		let fields = split(trim(lines[i]), /\s+/);
-		if (length(fields) > 9 && fields[1] == '0100007F:' + port_hex) {
-			let owned = !!inodes[fields[9]];
-			push(port_rows, { state: fields[3], inode: fields[9], owned: owned });
-			if (fields[3] == '0A' && owned) listener = true;
+		let fields2 = split(trim(lines[i]), /\s+/);
+		if (length(fields2) > 9 && fields2[1] == '0100007F:' + port_hex) {
+			let owned = !!inodes[fields2[9]];
+			if (fields2[3] == '0A' && owned) listener = true;
 		}
 	}
 	state.listener = listener;
@@ -330,6 +521,53 @@ function process_identity(id, uci, state) {
 	catch (e) {
 		return identity_failure(state, 'process_state_changed');
 	}
+}
+
+function runtime_ready(id, metadata, uci, failure_state) {
+	let details;
+	try { details = inspect_config(id); }
+	catch (e) { return null; }
+	if (!details || details.ok !== true) {
+		if (failure_state) failure_state.reason_code = 'active_config_unavailable';
+		return null;
+	}
+	let reason_code = 'core_process_not_confirmed';
+	for (let attempt = 0; attempt < 160; attempt++) {
+		touch_heartbeat();
+		try {
+			let identity_state = {};
+			let identity = process_identity(id, uci, identity_state);
+			if (!identity) {
+				reason_code = identity_state.reason_code || 'core_or_rpc_not_ready';
+			}
+			else if (!interface_has_address(details.dev_name, details.ipv4)) {
+				reason_code = 'tun_ipv4_not_ready';
+			}
+			else {
+				let confirmed = process_identity(id, uci, {});
+				if (confirmed && confirmed.pid == identity.pid && confirmed.starttime == identity.starttime)
+					return identity;
+				reason_code = 'process_changed_during_readiness_check';
+			}
+		}
+		catch (e) {}
+		try {
+			let delay = fs.popen('/bin/sleep 0.25', 'r');
+			if (delay) { delay.read('all'); delay.close(); }
+			uci.load(cfg);
+		}
+		catch (e) {}
+	}
+	if (failure_state) failure_state.reason_code = reason_code;
+	return null;
+}
+
+function service_action(id, action) {
+	if (!valid_id(id) || (action != 'start_one' && action != 'stop_one')) return false;
+	let process = fs.popen('/etc/init.d/easytier-manager ' + action + ' ' + id + ' >/dev/null 2>&1', 'r');
+	if (!process) return false;
+	process.read('all');
+	return process.close() == 0;
 }
 
 function interface_has_address(device, expected) {
@@ -358,7 +596,7 @@ function interface_counters(device) {
 	return result;
 }
 
-function core_version() {
+function core_version_uncached() {
 	let process = fs.popen('/usr/bin/easytier-core --version 2>/dev/null', 'r');
 	if (!process) return null;
 	let output = trim(process.read('all') || '');
@@ -366,72 +604,7 @@ function core_version() {
 	return output;
 }
 
-function node_ipv4(identity) {
-	let command = '/usr/bin/timeout 2 /usr/bin/easytier-cli -p 127.0.0.1:' + identity.rpc_port +
-		' -o json node 2>/dev/null';
-	let result = read_json_command(command);
-	let address = result ? '' + (result.ipv4_addr ?? result.ipv4 ?? '') : '';
-	return split(address, '/')[0];
-}
 
-function runtime_ready(id, metadata, uci, failure) {
-	let details;
-	try { details = inspect_config(id, 'active'); }
-	catch (e) { return null; }
-	if (!details || details.ok !== true) {
-		if (failure) failure.reason_code = 'active_config_unavailable';
-		return null;
-	}
-	let reason_code = 'core_process_not_confirmed';
-	for (let attempt = 0; attempt < 160; attempt++) {
-		write_exact(lock_dir + '/heartbeat', '' + time());
-		try {
-			let identity_state = {};
-			let identity = process_identity(id, uci, identity_state);
-			if (!identity) {
-				reason_code = identity_state.reason_code || 'core_or_rpc_not_ready';
-			}
-			else if (!interface_has_address(details.dev_name, details.ipv4)) {
-				reason_code = 'tun_ipv4_not_ready';
-			}
-			else {
-				let confirmed = process_identity(id, uci, {});
-				if (confirmed && confirmed.pid == identity.pid && confirmed.starttime == identity.starttime)
-					return identity;
-				reason_code = 'process_changed_during_readiness_check';
-			}
-		}
-		catch (e) {}
-		try {
-			let delay = fs.popen('/bin/sleep 0.25', 'r');
-			if (delay) { delay.read('all'); delay.close(); }
-			uci.load(cfg);
-		}
-		catch (e) {}
-	}
-	if (failure) {
-		failure.reason_code = reason_code;
-	}
-	return null;
-}
-
-function ensure_running(id, uci) {
-	let identity = runtime_ready(id, null, uci);
-	if (identity) return identity;
-	let instance = service_instance(id);
-	if ((instance.running === true || instance.pid) && !stop_instance(id)) return null;
-	if (!service_action(id, 'start_one')) return null;
-	uci.load(cfg);
-	return runtime_ready(id, null, uci);
-}
-
-function service_action(id, action) {
-	if (!valid_id(id) || (action != 'start_one' && action != 'stop_one')) return false;
-	let process = fs.popen('/etc/init.d/easytier-manager ' + action + ' ' + id + ' >/dev/null 2>&1', 'r');
-	if (!process) return false;
-	process.read('all');
-	return process.close() == 0;
-}
 
 function remove_pending(id) {
 	let directory = pending_dir + '/' + id;
@@ -451,19 +624,18 @@ function mark_transaction_committed(id) {
 	return atomic_write(directory + '/committed', '1\n');
 }
 
-function save_transaction(id, uci, include_draft) {
+function save_transaction(id, uci) {
+	touch_heartbeat();
 	let directory = pending_dir + '/' + id;
 	if (exists(directory) || fs.mkdir(directory, 448) !== true) return false;
 	let names = [ 'active', 'last_good' ];
-	if (include_draft) push(names, 'draft');
 	for (let name in names) {
-		let original = read_source(path_for(name == 'active' ? active_dir :
-			name == 'last_good' ? good_dir : draft_dir, id));
+		let original = read_source(path_for(name == 'active' ? active_dir : good_dir, id));
 		if (original != null) {
 			if (!write_exact(directory + '/had_' + name, '1\n') ||
 				!atomic_write(directory + '/' + name + '.toml', original)) {
 				remove_pending(id);
-			return false;
+				return false;
 			}
 		}
 	}
@@ -475,8 +647,8 @@ function save_transaction(id, uci, include_draft) {
 		display_name: current ? (current.display_name || id) : id,
 		enabled: current ? current.enabled == '1' : false,
 		rpc_port: current ? int('' + current.rpc_port) : 0,
-		draft_revision: current ? int('' + (current.draft_revision || '0')) : 0,
-		active_revision: current ? int('' + (current.active_revision || '0')) : 0
+		generation: current ? (current.generation || '') : '',
+		revision: current ? int('' + (current.revision || '0')) : 0
 	};
 	if (atomic_write(directory + '/transaction.json', sprintf('%J\n', record)) !== true) {
 		remove_pending(id);
@@ -486,13 +658,11 @@ function save_transaction(id, uci, include_draft) {
 	return true;
 }
 
-function restore_transaction_files(id, include_draft) {
+function restore_transaction_files(id) {
 	let directory = pending_dir + '/' + id;
 	let names = [ 'active', 'last_good' ];
-	if (include_draft) push(names, 'draft');
 	for (let name in names) {
-		let target = path_for(name == 'active' ? active_dir :
-			name == 'last_good' ? good_dir : draft_dir, id);
+		let target = path_for(name == 'active' ? active_dir : good_dir, id);
 		if (exists(directory + '/had_' + name)) {
 			let backup = read_source(directory + '/' + name + '.toml');
 			if (backup == null || !atomic_write(target, backup)) return false;
@@ -506,10 +676,10 @@ function restore_transaction_metadata(id, record, uci) {
 	if (record.had_section) {
 		uci.set(cfg, id, 'network');
 		uci.set(cfg, id, 'display_name', record.display_name || id);
-		uci.set(cfg, id, 'enabled', record.enabled ? '1' : '0');
+		uci.set(cfg, id, 'enabled', record_enabled(record) ? '1' : '0');
 		uci.set(cfg, id, 'rpc_port', '' + record.rpc_port);
-		uci.set(cfg, id, 'draft_revision', '' + (record.draft_revision || 0));
-		uci.set(cfg, id, 'active_revision', '' + (record.active_revision || 0));
+		if (record.generation) uci.set(cfg, id, 'generation', '' + record.generation);
+		if (record.revision) uci.set(cfg, id, 'revision', '' + record.revision);
 	}
 	else {
 		uci.delete(cfg, id);
@@ -519,8 +689,9 @@ function restore_transaction_metadata(id, record, uci) {
 
 function wait_stopped(id) {
 	for (let attempt = 0; attempt < 40; attempt++) {
-		write_exact(lock_dir + '/heartbeat', '' + time());
-		let instance = service_instance(id);
+		touch_heartbeat();
+		let state = service_state();
+		let instance = state.instances && state.instances[id] ? state.instances[id] : {};
 		let pid = int('' + (instance.pid ?? 0));
 		if ((instance.running !== true && !pid) || (pid > 1 && !exists('/proc/' + pid))) return true;
 		let delay = fs.popen('/bin/sleep 0.25', 'r');
@@ -540,11 +711,11 @@ function owned_persistent_tun(id, device) {
 	let query = fs.popen('/sbin/ip tuntap show dev ' + device + ' 2>/dev/null', 'r');
 	if (!query) return false;
 	let details = query.read('all') || '';
-	return query.close() == 0 && match(details, /(^|[ \t\r\n])tun[ \t]+persist([ \t\r\n]|$)/);
+	return query.close() == 0 && match(details, /(^|[ 	\r\n])tun[ 	]+persist([ 	\r\n]|$)/);
 }
 
 function deactivate_tun(id) {
-	let metadata = inspect_config(id, 'active');
+	let metadata = inspect_config(id);
 	let device = metadata && metadata.ok === true ? metadata.dev_name : null;
 	if (!device || !exists(device_dir + '/' + device) || !exists('/sys/class/net/' + device)) return true;
 	if (!owned_persistent_tun(id, device)) return false;
@@ -572,6 +743,7 @@ function remove_owned_tun(id, device) {
 }
 
 function cleanup_owned_tuns(id, keep_device, uci) {
+	touch_heartbeat();
 	for (let marker in fs.glob(device_dir + '/*')) {
 		let device = path_name(marker);
 		if (!match(device, /^[a-zA-Z0-9_.-]{1,15}$/) || trim(fs.readfile(marker, 64) || '') != id || device == keep_device)
@@ -579,7 +751,7 @@ function cleanup_owned_tuns(id, keep_device, uci) {
 		for (let entry in instances(uci)) {
 			let other_id = entry['.name'];
 			if (other_id == id || !exists(path_for(active_dir, other_id))) continue;
-			let metadata = inspect_config(other_id, 'active');
+			let metadata = inspect_config(other_id);
 			if (!metadata || metadata.ok !== true || metadata.dev_name == device) return false;
 		}
 		if (!remove_owned_tun(id, device)) return false;
@@ -588,7 +760,8 @@ function cleanup_owned_tuns(id, keep_device, uci) {
 }
 
 function stop_instance(id) {
-	let instance = service_instance(id);
+	let state = service_state();
+	let instance = state.instances && state.instances[id] ? state.instances[id] : {};
 	if (instance.running !== true && !instance.pid)
 		return exists(path_for(active_dir, id)) ? deactivate_tun(id) : true;
 	let action_ok = service_action(id, 'stop_one');
@@ -596,15 +769,17 @@ function stop_instance(id) {
 	return wait_ok && deactivate_tun(id);
 }
 
-function rollback(id, uci, include_draft) {
+function rollback(id, uci) {
 	let record_text = fs.readfile(pending_dir + '/' + id + '/transaction.json');
 	let record = null;
 	try { record = record_text ? json(record_text) : null; }
 	catch (e) { return false; }
 	if (!record || record.id != id) return false;
-	if (!restore_transaction_files(id, include_draft) || !restore_transaction_metadata(id, record, uci))
+	if (!restore_transaction_files(id) || !restore_transaction_metadata(id, record, uci))
 		return false;
-	if (record.enabled) {
+	touch_heartbeat();
+	if (!sync_filesystem()) return false;
+	if (record_enabled(record)) {
 		if (!service_action(id, 'start_one')) return false;
 		uci.load(cfg);
 		if (!runtime_ready(id, null, uci)) return false;
@@ -612,7 +787,7 @@ function rollback(id, uci, include_draft) {
 	else {
 		if (!stop_instance(id)) return false;
 	}
-	let active_metadata = inspect_config(id, 'active');
+	let active_metadata = inspect_config(id);
 	let keep_device = active_metadata?.ok === true ? active_metadata.dev_name : null;
 	if (!cleanup_owned_tuns(id, keep_device, uci)) return false;
 	return remove_pending(id);
@@ -642,7 +817,8 @@ function recover_abandoned_operations() {
 			if (!runtime_ready(id, null, uci)) return false;
 		}
 		else {
-			let instance = service_instance(id);
+			let state = service_state();
+			let instance = state.instances && state.instances[id] ? state.instances[id] : {};
 			if ((instance.running === true || instance.pid) && !stop_instance(id)) return false;
 		}
 	}
@@ -674,6 +850,7 @@ function begin_locked(callback) {
 		fs.rmdir(lock_dir);
 		return failure('recovery_failed', 'An interrupted configuration transaction could not be recovered. Its recovery record was kept; restart the manager service.');
 	}
+	sweep_stale_tmp_files();
 	let result;
 	try {
 		result = callback();
@@ -694,21 +871,71 @@ function port_available(uci, id, port) {
 	return true;
 }
 
-function configuration_conflict(id, candidate) {
+function ipv4_to_uint(value) {
+	let parts = split('' + value, '.');
+	if (length(parts) != 4) return null;
+	let result = 0;
+	for (let part in parts) {
+		if (!match(part, /^[0-9]{1,3}$/)) return null;
+		let octet = int(part);
+		if (octet < 0 || octet > 255) return null;
+		result = result * 256 + octet;
+	}
+	return result;
+}
+
+function ipv4_range(value) {
+	let bits = split('' + value, '/');
+	let addr = ipv4_to_uint(bits[0]);
+	if (addr == null) return null;
+	let prefix = length(bits) > 1 ? int(bits[1]) : 32;
+	if (prefix < 0 || prefix > 32) return null;
+	let size = 1;
+	for (let i = prefix; i < 32; i++) size *= 2;
+	let block = addr % size;
+	let start = addr - block;
+	return { start: start, end: start + size - 1 };
+}
+
+function ipv4_cidrs_overlap(a, b) {
+	let ra = ipv4_range(a);
+	let rb = ipv4_range(b);
+	if (!ra || !rb) return false;
+	return ra.start <= rb.end && rb.start <= ra.end;
+}
+
+function configuration_conflict(id, candidate, rpc_port) {
 	let uci = manager_uci();
-	if (!port_available(uci, id, int('' + (section(uci, id).rpc_port || '0'))))
+	let port = rpc_port;
+	if (port == null) {
+		let own = section(uci, id);
+		port = own ? int('' + (own.rpc_port || '0')) : 0;
+	}
+	if (port && !port_available(uci, id, port))
 		return failure('rpc_port_conflict', 'The RPC port is already assigned to another network.');
+	for (let marker in fs.glob(device_dir + '/*')) {
+		let device = path_name(marker);
+		if (device == candidate.dev_name && trim(fs.readfile(marker, 64) || '') != id) {
+			let owner_active = path_for(active_dir, trim(fs.readfile(marker, 64) || ''));
+			if (owner_active && exists(owner_active)) {
+				let owner_meta = inspect_config(trim(fs.readfile(marker, 64) || ''));
+				if (owner_meta && owner_meta.ok === true && owner_meta.dev_name == candidate.dev_name)
+					return failure('tun_device_conflict', 'The TUN device name is already used by another network.');
+			}
+		}
+	}
 	for (let other in instances(uci)) {
 		let other_id = other['.name'];
 		if (other_id == id || !exists(path_for(active_dir, other_id)))
 			continue;
-		let metadata = inspect_config(other_id, 'active');
-		if (!metadata || metadata.ok !== true) continue;
+		let metadata = inspect_config(other_id);
+		if (!metadata || metadata.ok !== true)
+			return failure('config_unavailable', 'Another network configuration is unavailable.');
 		let proposed_ports = candidate.listener_ports || [];
 		let current_ports = metadata.listener_ports || [];
 		if (metadata.dev_name == candidate.dev_name)
 			return failure('tun_device_conflict', 'The TUN device name is already used by another network.');
-		if (split(metadata.ipv4, '/')[0] == split(candidate.ipv4, '/')[0])
+		if (ipv4_cidrs_overlap(metadata.ipv4, candidate.ipv4))
 			return failure('tun_ipv4_conflict', 'The TUN IPv4 address is already used by another network.');
 		for (let candidate_port in proposed_ports)
 			for (let current_port in current_ports)
@@ -718,86 +945,15 @@ function configuration_conflict(id, candidate) {
 	return null;
 }
 
-function apply_source(id, source, target_enabled, uci, next_revision) {
-	let candidate = validate_draft(id);
-	if (!candidate || candidate.ok !== true)
-		return candidate && candidate.code ? candidate : failure('validation_failed', 'The draft configuration could not be validated.');
-	if (read_source(path_for(draft_dir, id)) != source)
-		return failure('draft_changed', 'The draft changed during validation. Reload it and validate again.');
-	let conflict = configuration_conflict(id, candidate);
-	if (conflict) return conflict;
-	let active = read_source(path_for(active_dir, id));
-	if (active === source && (section(uci, id).enabled == '1') == target_enabled) {
-		if (target_enabled) {
-			let identity = ensure_running(id, uci);
-			if (!identity) return failure('runtime_start_failed', 'The active configuration is unchanged, but the network process could not be restored.');
-			return { ok: true, id: id, enabled: true, pid: identity.pid, unchanged: true };
-		}
-		if (!stop_instance(id))
-			return failure('runtime_stop_failed', 'The active configuration is unchanged, but the network could not be disabled.');
-		return { ok: true, id: id, enabled: false, pid: null, unchanged: true };
-	}
-	if (!save_transaction(id, uci, false))
-		return failure('transaction_write_failed', 'Could not persist the recovery record before applying the configuration.');
-	if (!stop_instance(id)) {
-		let recovered = rollback(id, uci, false);
-		return failure('runtime_stop_failed', recovered ? 'The previous network could not be stopped. Its active configuration was restored.' :
-			'The previous network could not be stopped, and automatic recovery is incomplete.', { rollback_completed: recovered });
-	}
-	if (!atomic_write(path_for(active_dir, id), source)) {
-		let recovered = rollback(id, uci, false);
-		return failure('active_config_write_failed', recovered ? 'Could not safely write the active configuration. The previous state was restored.' :
-			'Could not safely write the active configuration, and automatic recovery is incomplete.', { rollback_completed: recovered });
-	}
-	uci.set(cfg, id, 'enabled', target_enabled ? '1' : '0');
-	uci.set(cfg, id, 'active_revision', '' + next_revision);
-	if (uci.commit(cfg) !== true) {
-		let recovered = rollback(id, uci, false);
-		return failure('state_write_failed', recovered ? 'Could not save the target network state. The previous state was restored.' :
-			'Could not save the target network state, and automatic recovery is incomplete.', { rollback_completed: recovered });
-	}
-	let identity = null;
-	if (target_enabled) {
-		if (!service_action(id, 'start_one')) {
-			let recovered = rollback(id, uci, false);
-			return failure('runtime_start_failed', recovered ? 'The start request failed. The previous active configuration was restored.' :
-				'The start request failed, and automatic recovery is incomplete.', { rollback_completed: recovered });
-		}
-		uci.load(cfg);
-		let readiness = {};
-		identity = runtime_ready(id, null, uci, readiness);
-		if (!identity) {
-			let recovered = rollback(id, uci, false);
-			return failure('runtime_not_ready', recovered ? 'The network did not become ready. The previous active configuration was restored.' :
-				'The network did not become ready, and automatic recovery is incomplete. The recovery record was kept.', {
-					readiness_code: readiness.reason_code || 'readiness_unconfirmed', rollback_completed: recovered
-				});
-		}
-	}
-	else if (!stop_instance(id)) {
-		let recovered = rollback(id, uci, false);
-		return failure('runtime_stop_failed', recovered ? 'The network process did not stop. The previous active configuration was restored.' :
-			'The network process did not stop, and automatic recovery is incomplete.', { rollback_completed: recovered });
-	}
-	let previous_good = active != null ? active : source;
-	if (previous_good != null && !atomic_write(path_for(good_dir, id), previous_good)) {
-		let recovered = rollback(id, uci, false);
-		return failure('last_good_write_failed', recovered ? 'Could not update the last known good configuration. The previous state was restored.' :
-			'Could not update the last known good configuration, and automatic recovery is incomplete.', { rollback_completed: recovered });
-	}
-	if (!cleanup_owned_tuns(id, candidate.dev_name, uci)) {
-		let recovered = rollback(id, uci, false);
-		return failure('tun_cleanup_failed', recovered ? 'Could not clean up the previous manager-owned TUN. The previous state was restored.' :
-			'Could not clean up the previous manager-owned TUN, and automatic recovery is incomplete.', { rollback_completed: recovered });
-	}
+function finalize_transaction(id, uci) {
 	if (!mark_transaction_committed(id)) {
-		let recovered = rollback(id, uci, false);
-		return failure('transaction_commit_failed', recovered ? 'The configuration was applied, but its recovery transaction could not be finalized. The previous state was restored.' :
-			'The configuration was applied, but its recovery transaction could not be finalized or rolled back.', { rollback_completed: recovered });
+		let recovered = rollback(id, uci);
+		return failure('transaction_commit_failed', recovered ? 'The operation completed, but its recovery transaction could not be finalized. The previous state was restored.' :
+			'The operation completed, but its recovery transaction could not be finalized or rolled back.', { rollback_completed: recovered });
 	}
 	if (!remove_pending(id))
-		return failure('transaction_cleanup_failed', 'The configuration was applied, but its recovery record could not be removed. Check diagnostics before restarting.');
-	return { ok: true, id: id, enabled: target_enabled, pid: identity?.pid ?? null };
+		return failure('transaction_cleanup_failed', 'The operation completed, but its recovery record could not be removed. Check diagnostics before restarting.');
+	return null;
 }
 
 const methods = {
@@ -811,13 +967,18 @@ const methods = {
 			for (let entry in instances(uci)) {
 				let id = entry['.name'];
 				let active = read_source(path_for(active_dir, id));
-				let draft = read_source(path_for(draft_dir, id));
-				let metadata = active ? inspect_config(id, 'active') : null;
-				let draft_metadata = !active && draft ? inspect_config(id, 'draft') : null;
-				let shown_metadata = metadata?.ok == true ? metadata :
-					draft_metadata?.ok == true ? draft_metadata : null;
+				let last_good = read_source(path_for(good_dir, id));
+				let metadata = active ? inspect_config(id) : null;
 				let instance = service.instances && service.instances[id] ? service.instances[id] : {};
-				let identity = process_identity(id, uci);
+				let identity_state = {};
+				let identity = process_identity(id, uci, identity_state, instance);
+				let ready = identity != null && metadata?.ok == true && interface_has_address(metadata.dev_name, metadata.ipv4);
+				let readiness_code = null;
+				if (entry.enabled != '1') readiness_code = 'network_disabled';
+				else if (!identity) readiness_code = identity_state.reason_code || 'core_or_rpc_not_ready';
+				else if (!metadata || metadata.ok !== true) readiness_code = 'active_config_unavailable';
+				else if (!ready) readiness_code = 'tun_ipv4_not_ready';
+				else readiness_code = 'ready';
 				push(rows, {
 					id: id,
 					label: entry.display_name || id,
@@ -825,17 +986,17 @@ const methods = {
 					running: identity != null,
 					pid: identity?.pid ?? null,
 					rpc_port: int('' + (entry.rpc_port || '0')),
-					dev_name: shown_metadata ? shown_metadata.dev_name : null,
-					ipv4: shown_metadata ? shown_metadata.ipv4 : null,
-					listener_ports: shown_metadata ? (shown_metadata.listener_ports || []) : [],
+					dev_name: metadata?.ok == true ? metadata.dev_name : null,
+					ipv4: metadata?.ok == true ? metadata.ipv4 : null,
+					listener_ports: metadata?.ok == true ? (metadata.listener_ports || []) : [],
 					traffic: metadata?.ok == true ? interface_counters(metadata.dev_name) : {},
 					core_version: version,
-					local_ready: identity != null && metadata?.ok == true ?
-						interface_has_address(metadata.dev_name, metadata.ipv4) : false,
+					local_ready: ready,
+					readiness_code: readiness_code,
 					has_active: active != null,
-					has_draft: draft != null && draft != active,
-					draft_revision: int('' + (entry.draft_revision || '0')),
-					active_revision: int('' + (entry.active_revision || '0'))
+					has_last_good: last_good != null,
+					generation: entry.generation || null,
+					revision: int('' + (entry.revision || '0'))
 				});
 			}
 			return { instances: rows };
@@ -846,45 +1007,52 @@ const methods = {
 		call: function (request) {
 			let args = request.args;
 			let initial = manager_uci();
+			if (!valid_id(args.id))
+				return failure('invalid_instance_id', 'The network ID is invalid.');
 			let initial_network = section(initial, args.id);
-			if (!valid_id(args.id) || !initial_network)
+			if (!initial_network)
 				return failure('network_not_found', 'The network does not exist.');
 			if (exists(lock_dir))
 				return failure('manager_busy', 'A network operation is in progress. Try loading the source again.');
-			let source = read_source(path_for(draft_dir, args.id));
-			if (source == null) source = read_source(path_for(active_dir, args.id));
+			let tokens = token_fields(initial_network);
+			if (!match('' + (tokens.generation || ''), /^[0-9a-f]{16}$/) || tokens.revision < 1)
+				return failure('invalid_network_metadata', 'The network metadata is incomplete.');
+			let source = read_source(path_for(active_dir, args.id));
 			let final = manager_uci();
 			let final_network = section(final, args.id);
-			let revision = int('' + (initial_network.draft_revision || '0'));
 			if (exists(lock_dir) || !final_network ||
-				int('' + (final_network.draft_revision || '0')) != revision)
+				(final_network.generation || '') != tokens.generation ||
+				int('' + (final_network.revision || '0')) != tokens.revision)
 				return failure('manager_busy', 'The network changed while its source was loading. Try again.');
 			return source == null ? failure('config_unavailable', 'The configuration file is unavailable or exceeds the size limit.') :
-				{ ok: true, source: source, revision: revision };
+				{ ok: true, id: args.id, source: source, label: final_network.display_name || args.id,
+					enabled: final_network.enabled == '1', rpc_port: int('' + (final_network.rpc_port || '0')),
+					generation: tokens.generation, revision: tokens.revision };
 		}
 	},
-	save_draft: {
-		args: { id: '', source: '', expected_revision: 0 },
+	validate: {
+		args: { id: '', source: '', rpc_port: 0, expected_generation: '', expected_revision: 0 },
 		call: function (request) {
 			let args = request.args;
-			return begin_locked(function () {
-				let uci = manager_uci();
-				let network = section(uci, args.id);
-				let revision = int('' + (network?.draft_revision || '0'));
-				if (!valid_id(args.id) || !network || type(args.source) != 'string' ||
-					length(args.source) > max_source || int('' + args.expected_revision) != revision)
-					return failure('draft_revision_conflict', 'The draft revision is stale or the request is invalid.', { current_revision: revision });
-				let previous = read_source(path_for(draft_dir, args.id));
-				if (!atomic_write(path_for(draft_dir, args.id), args.source))
-					return failure('draft_save_failed', 'Could not save the draft.');
-				uci.set(cfg, args.id, 'draft_revision', '' + (revision + 1));
-				if (uci.commit(cfg) !== true) {
-					let restored = previous != null ? atomic_write(path_for(draft_dir, args.id), previous) : remove_file(path_for(draft_dir, args.id));
-					return failure('draft_revision_save_failed', 'Could not save the draft revision.', { draft_restored: restored });
-				}
-				sync_filesystem();
-				return { ok: true, revision: revision + 1 };
-			});
+			if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
+			let uci = manager_uci();
+			let network = section(uci, args.id);
+			if (args.expected_generation != null && args.expected_generation !== '') {
+				let token_error = parse_tokens(network, args.id, args.expected_generation, args.expected_revision);
+				if (token_error) return token_error;
+			}
+			else if (network) {
+				let tokens = token_fields(network);
+				if (!match('' + (tokens.generation || ''), /^[0-9a-f]{16}$/) || tokens.revision < 1)
+					return failure('invalid_network_metadata', 'The network metadata is incomplete.');
+			}
+			let port = null;
+			if (args.rpc_port != null && args.rpc_port !== '' && args.rpc_port !== 0) {
+				port = parse_port(args.rpc_port);
+				if (port == null) return failure('invalid_rpc_port', 'The local RPC port must be between 1024 and 65535.');
+			}
+			else if (network) port = parse_port(network.rpc_port);
+			return validate_source(args.id, args.source, port, false);
 		}
 	},
 	create: {
@@ -892,291 +1060,376 @@ const methods = {
 		call: function (request) {
 			let args = request.args;
 			return begin_locked(function () {
-				let stage = 'load_manager_config';
-				let draft_written = false;
-				try {
-					let uci = manager_uci();
-					stage = 'parse_rpc_port';
-					let port_text = '' + args.rpc_port;
-					let port = int(port_text);
-					stage = 'validate_network_id';
-					if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
-					stage = 'validate_display_name';
-					if (!valid_label(args.label)) return failure('invalid_display_name', 'The display name is invalid.');
-					stage = 'check_rpc_port_format';
-					if (!match(port_text, /^[0-9]{4,5}$/) || port < 1024 || port > 65535)
-						return failure('invalid_rpc_port', 'The local RPC port must be between 1024 and 65535.');
-					stage = 'check_draft_size';
-					if (type(args.source) != 'string' || length(args.source) > max_source)
-						return failure('invalid_source', 'The draft is invalid or exceeds the 64 KiB limit.');
-					stage = 'check_network_state';
-					if (section(uci, args.id)) return failure('network_exists', 'A network with this ID already exists.');
-					stage = 'check_rpc_port';
-					if (!port_available(uci, args.id, port))
-						return failure('rpc_port_conflict', 'The RPC port is already used by another network.');
-					stage = 'write_disabled_draft';
-					if (!atomic_write(path_for(draft_dir, args.id), args.source))
-						return failure('draft_save_failed', 'Could not save the disabled draft.');
-					draft_written = true;
-					stage = 'write_network_metadata';
-					uci.set(cfg, args.id, 'network');
-					uci.set(cfg, args.id, 'display_name', args.label);
-					uci.set(cfg, args.id, 'enabled', '0');
-					uci.set(cfg, args.id, 'rpc_port', '' + port);
-					uci.set(cfg, args.id, 'draft_revision', '1');
-					uci.set(cfg, args.id, 'active_revision', '0');
-					stage = 'commit_network_metadata';
-					if (uci.commit(cfg) !== true) {
-						remove_file(path_for(draft_dir, args.id));
-						return failure('network_metadata_write_failed', 'Could not save the network metadata.');
-					}
-					sync_filesystem();
-					return { ok: true, id: args.id, enabled: false, revision: 1 };
+				let uci = manager_uci();
+				if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
+				if (!valid_label(args.label)) return failure('invalid_display_name', 'The display name is invalid.');
+				let port = parse_port(args.rpc_port);
+				if (port == null) return failure('invalid_rpc_port', 'The local RPC port must be between 1024 and 65535.');
+				if (type(args.source) != 'string' || length(args.source) < 1 || length(args.source) > max_source)
+					return failure('invalid_source', 'The configuration source is invalid or exceeds the 64 KiB limit.');
+				if (section(uci, args.id)) return failure('network_exists', 'A network with this ID already exists.');
+				if (!port_available(uci, args.id, port))
+					return failure('rpc_port_conflict', 'The RPC port is already used by another network.');
+				let candidate = validate_source(args.id, args.source, port, true);
+				if (!candidate || candidate.ok !== true) return candidate && candidate.code ? candidate :
+					failure('validation_failed', 'The configuration could not be validated.');
+				let generation = generate_generation();
+				if (!generation) return failure('generation_failed', 'The network generation could not be generated.');
+				touch_heartbeat();
+				if (!save_transaction(args.id, uci))
+					return failure('transaction_write_failed', 'Could not persist the recovery record before creating the network.');
+				if (!atomic_write(path_for(active_dir, args.id), args.source)) {
+					let recovered = rollback(args.id, uci);
+					return failure('create_failed', recovered ? 'Could not write the active configuration. The partial network was removed.' :
+						'Could not write the active configuration, and recovery is incomplete.', { rollback_completed: recovered });
 				}
-				catch (e) {
-					if (draft_written && !section(manager_uci(), args.id))
-						remove_file(path_for(draft_dir, args.id));
-					return failure('create_failed', 'Could not create the network draft.', { stage: stage });
+				if (!atomic_write(path_for(good_dir, args.id), args.source)) {
+					let recovered = rollback(args.id, uci);
+					return failure('create_failed', recovered ? 'Could not write the last known good configuration. The partial network was removed.' :
+						'Could not write the last known good configuration, and recovery is incomplete.', { rollback_completed: recovered });
 				}
+				uci.set(cfg, args.id, 'network');
+				uci.set(cfg, args.id, 'display_name', args.label);
+				uci.set(cfg, args.id, 'enabled', '0');
+				uci.set(cfg, args.id, 'rpc_port', '' + port);
+				uci.set(cfg, args.id, 'generation', generation);
+				uci.set(cfg, args.id, 'revision', '1');
+				if (uci.commit(cfg) !== true) {
+					let recovered = rollback(args.id, uci);
+					return failure('state_write_failed', recovered ? 'Could not save the network metadata. The partial network was removed.' :
+						'Could not save the network metadata, and recovery is incomplete.', { rollback_completed: recovered });
+				}
+				let finalized = finalize_transaction(args.id, uci);
+				if (finalized) return finalized;
+				return { ok: true, id: args.id, enabled: false, generation: generation, revision: 1 };
 			});
 		}
 	},
-	validate: {
-		args: { id: '' },
-		call: function (request) {
-			let args = request.args;
-			let result = validate_draft(args.id);
-			if (result?.ok === true) {
-				let conflict = configuration_conflict(args.id, result);
-				if (conflict) return conflict;
-			}
-			return result;
-		}
-	},
 	apply: {
-		args: { id: '', expected_revision: 0, enable: false },
+		args: { id: '', source: '', label: '', expected_generation: '', expected_revision: 0 },
 		call: function (request) {
 			let args = request.args;
 			return begin_locked(function () {
 				let uci = manager_uci();
 				let network = section(uci, args.id);
-				let revision = int('' + (network?.draft_revision || '0'));
-				let source = read_source(path_for(draft_dir, args.id));
-				if (!valid_id(args.id) || !network || source == null ||
-					int('' + args.expected_revision) != revision)
-					return failure('draft_revision_conflict', 'The draft revision is stale or the configuration is unavailable.', { current_revision: revision });
-				let enabled = args.enable == null ? network.enabled == '1' : args.enable === true;
-				return apply_source(args.id, source, enabled, uci,
-					int('' + (network.active_revision || '0')) + 1);
+				if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
+				let token_error = parse_tokens(network, args.id, args.expected_generation, args.expected_revision);
+				if (token_error) return token_error;
+				let tokens = token_fields(network);
+				if (args.label != null && args.label !== '' && !valid_label(args.label))
+					return failure('invalid_display_name', 'The display name is invalid.');
+				if (type(args.source) != 'string' || length(args.source) < 1 || length(args.source) > max_source)
+					return failure('invalid_source', 'The configuration source is invalid or exceeds the 64 KiB limit.');
+				let active = read_source(path_for(active_dir, args.id));
+				let toml_changed = active != args.source;
+				let label_changed = args.label != null && args.label !== '' && args.label != (network.display_name || args.id);
+				if (!toml_changed && !label_changed)
+					return { ok: true, id: args.id, enabled: network.enabled == '1', revision: tokens.revision, unchanged: true, pid: null };
+				let candidate = null;
+				if (toml_changed) {
+					candidate = validate_source(args.id, args.source, int('' + (network.rpc_port || '0')), true);
+					if (!candidate || candidate.ok !== true) return candidate && candidate.code ? candidate :
+						failure('validation_failed', 'The configuration could not be validated.');
+				}
+				touch_heartbeat();
+				if (!save_transaction(args.id, uci))
+					return failure('transaction_write_failed', 'Could not persist the recovery record before applying the configuration.');
+				let enabled = network.enabled == '1';
+				let identity = null;
+				if (toml_changed && enabled) {
+					if (!stop_instance(args.id)) {
+						let recovered = rollback(args.id, uci);
+						return failure('runtime_stop_failed', recovered ? 'The previous network could not be stopped. Its active configuration was restored.' :
+							'The previous network could not be stopped, and automatic recovery is incomplete.', { rollback_completed: recovered });
+					}
+				}
+				if (toml_changed && !atomic_write(path_for(active_dir, args.id), args.source)) {
+					let recovered = rollback(args.id, uci);
+					return failure('active_config_write_failed', recovered ? 'Could not safely write the active configuration. The previous state was restored.' :
+						'Could not safely write the active configuration, and automatic recovery is incomplete.', { rollback_completed: recovered });
+				}
+				if (label_changed) uci.set(cfg, args.id, 'display_name', args.label);
+				uci.set(cfg, args.id, 'revision', '' + (tokens.revision + 1));
+				touch_heartbeat();
+				if (uci.commit(cfg) !== true) {
+					let recovered = rollback(args.id, uci);
+					return failure('state_write_failed', recovered ? 'Could not save the network state. The previous state was restored.' :
+						'Could not save the network state, and automatic recovery is incomplete.', { rollback_completed: recovered });
+				}
+				if (toml_changed) {
+					touch_heartbeat();
+					let previous_good = active;
+					if (previous_good == null) previous_good = args.source;
+					if (!atomic_write(path_for(good_dir, args.id), previous_good)) {
+						let recovered = rollback(args.id, uci);
+						return failure('last_good_write_failed', recovered ? 'Could not update the last known good configuration. The previous state was restored.' :
+							'Could not update the last known good configuration, and automatic recovery is incomplete.', { rollback_completed: recovered });
+					}
+				}
+				if (toml_changed && enabled) {
+					touch_heartbeat();
+					if (!service_action(args.id, 'start_one')) {
+						let recovered = rollback(args.id, uci);
+						return failure('runtime_start_failed', recovered ? 'The start request failed. The previous active configuration was restored.' :
+							'The start request failed, and automatic recovery is incomplete.', { rollback_completed: recovered });
+					}
+					uci.load(cfg);
+					let readiness = {};
+					identity = runtime_ready(args.id, null, uci, readiness);
+					if (!identity) {
+						let recovered = rollback(args.id, uci);
+						return failure('runtime_not_ready', recovered ? 'The network did not become ready. The previous active configuration was restored.' :
+							'The network did not become ready, and automatic recovery is incomplete. The recovery record was kept.', {
+								readiness_code: readiness.reason_code || 'readiness_unconfirmed', rollback_completed: recovered
+							});
+					}
+					touch_heartbeat();
+					if (!cleanup_owned_tuns(args.id, candidate.dev_name, uci)) {
+						let recovered = rollback(args.id, uci);
+						return failure('tun_cleanup_failed', recovered ? 'Could not clean up the previous manager-owned TUN. The previous state was restored.' :
+							'Could not clean up the previous manager-owned TUN, and automatic recovery is incomplete.', { rollback_completed: recovered });
+					}
+				}
+				let finalized = finalize_transaction(args.id, uci);
+				if (finalized) return finalized;
+				return { ok: true, id: args.id, enabled: enabled, revision: tokens.revision + 1, unchanged: false, pid: identity?.pid ?? null };
 			});
 		}
 	},
 	set_enabled: {
-		args: { id: '', enabled: false },
+		args: { id: '', enabled: false, expected_generation: '', expected_revision: 0 },
 		call: function (request) {
 			let args = request.args;
 			return begin_locked(function () {
 				let uci = manager_uci();
 				let network = section(uci, args.id);
-				if (!valid_id(args.id) || !network || (args.enabled !== true && args.enabled !== false))
-					return failure('invalid_enabled_state', 'The network or enabled state is invalid.');
-				if ((network.enabled == '1') == args.enabled) {
-					if (args.enabled) {
-						let identity = ensure_running(args.id, uci);
-						return identity ? { ok: true, changed: false, enabled: true, pid: identity.pid } :
-							failure('runtime_start_failed', 'The network is enabled, but its process could not be restored.');
-					}
-					let instance = service_instance(args.id);
-					if ((instance.running === true || instance.pid) && !stop_instance(args.id))
-						return failure('runtime_stop_failed', 'The network is disabled, but a remaining process could not be stopped.');
-					return { ok: true, changed: false, enabled: false };
-				}
-				if (args.enabled && read_source(path_for(active_dir, args.id)) == null)
-					return failure('active_config_missing', 'No configuration has been applied. Save and apply a draft first.');
+				if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
+				let token_error = parse_tokens(network, args.id, args.expected_generation, args.expected_revision);
+				if (token_error) return token_error;
+				let tokens = token_fields(network);
+				if (args.enabled !== true && args.enabled !== false)
+					return failure('invalid_enabled_state', 'The enabled state is invalid.');
+				if ((network.enabled == '1') == args.enabled)
+					return { ok: true, id: args.id, changed: false, enabled: args.enabled, revision: tokens.revision, pid: null };
 				if (args.enabled) {
-					let metadata = inspect_config(args.id, 'active');
-					if (!metadata || metadata.ok !== true)
-						return failure('active_config_invalid', 'The applied configuration could not be read or validated.');
-					let conflict = configuration_conflict(args.id, metadata);
-					if (conflict) return conflict;
+					let active = read_source(path_for(active_dir, args.id));
+					if (active == null) return failure('active_config_missing', 'No active configuration exists. Create or apply a network configuration first.');
+					let candidate = validate_source(args.id, active, int('' + (network.rpc_port || '0')), true);
+					if (!candidate || candidate.ok !== true) return candidate && candidate.code ? candidate :
+						failure('active_config_invalid', 'The applied configuration could not be validated.');
 				}
-				if (!save_transaction(args.id, uci, false))
+				touch_heartbeat();
+				if (!save_transaction(args.id, uci))
 					return failure('transaction_write_failed', 'Could not persist the recovery record.');
-				uci.set(cfg, args.id, 'enabled', args.enabled ? '1' : '0');
-				if (uci.commit(cfg) !== true) {
-					let recovered = rollback(args.id, uci, false);
-					return failure('state_write_failed', recovered ? 'Could not save the network state. The previous state was restored.' :
-						'Could not save the network state, and recovery is incomplete.', { rollback_completed: recovered });
-				}
+				let identity = null;
 				if (args.enabled) {
+					uci.set(cfg, args.id, 'enabled', '1');
+					uci.set(cfg, args.id, 'revision', '' + (tokens.revision + 1));
+					touch_heartbeat();
+					if (uci.commit(cfg) !== true) {
+						let recovered = rollback(args.id, uci);
+						return failure('state_write_failed', recovered ? 'Could not save the network state. The previous state was restored.' :
+							'Could not save the network state, and recovery is incomplete.', { rollback_completed: recovered });
+					}
+					touch_heartbeat();
 					if (!service_action(args.id, 'start_one')) {
-						let recovered = rollback(args.id, uci, false);
+						let recovered = rollback(args.id, uci);
 						return failure('runtime_start_failed', recovered ? 'The start request failed. The disabled state was restored.' :
 							'The start request failed, and recovery is incomplete.', { rollback_completed: recovered });
 					}
 					uci.load(cfg);
-					let identity = runtime_ready(args.id, null, uci);
+					let readiness = {};
+					identity = runtime_ready(args.id, null, uci, readiness);
 					if (!identity) {
-						let recovered = rollback(args.id, uci, false);
+						let recovered = rollback(args.id, uci);
 						return failure('runtime_not_ready', recovered ? 'The network did not become ready. The disabled state was restored.' :
-							'The network did not become ready, and recovery is incomplete.', { rollback_completed: recovered, readiness_code: 'runtime_not_ready' });
+							'The network did not become ready, and recovery is incomplete.', { rollback_completed: recovered, readiness_code: readiness.reason_code || 'runtime_not_ready' });
+					}
+					let metadata = inspect_config(args.id);
+					touch_heartbeat();
+					if (metadata?.ok === true && !cleanup_owned_tuns(args.id, metadata.dev_name, uci)) {
+						let recovered = rollback(args.id, uci);
+						return failure('tun_cleanup_failed', recovered ? 'Could not clean up the previous manager-owned TUN. The previous state was restored.' :
+							'Could not clean up the previous manager-owned TUN, and automatic recovery is incomplete.', { rollback_completed: recovered });
 					}
 				}
-			else {
+				else {
+					touch_heartbeat();
 					if (!stop_instance(args.id)) {
-					let recovered = rollback(args.id, uci, false);
-					return failure('runtime_stop_failed', recovered ? 'The network process did not stop. The enabled state was restored.' :
-						'The network process did not stop, and recovery is incomplete.', { rollback_completed: recovered });
+						let recovered = rollback(args.id, uci);
+						return failure('runtime_stop_failed', recovered ? 'The network process did not stop. The enabled state was restored.' :
+							'The network process did not stop, and recovery is incomplete.', { rollback_completed: recovered });
+					}
+					uci.set(cfg, args.id, 'enabled', '0');
+					uci.set(cfg, args.id, 'revision', '' + (tokens.revision + 1));
+					touch_heartbeat();
+					if (uci.commit(cfg) !== true) {
+						let recovered = rollback(args.id, uci);
+						return failure('state_write_failed', recovered ? 'Could not save the network state. The previous state was restored.' :
+							'Could not save the network state, and recovery is incomplete.', { rollback_completed: recovered });
+					}
 				}
-			}
-				if (!mark_transaction_committed(args.id)) {
-					let recovered = rollback(args.id, uci, false);
-					return failure('transaction_commit_failed', recovered ? 'The state changed, but the transaction could not be finalized. The previous state was restored.' :
-						'The state changed, but its transaction could not be finalized or rolled back.', { rollback_completed: recovered });
-				}
-				if (!remove_pending(args.id))
-					return failure('transaction_cleanup_failed', 'The state changed, but the recovery record could not be removed.');
-				return { ok: true, enabled: args.enabled };
+				let finalized = finalize_transaction(args.id, uci);
+				if (finalized) return finalized;
+				return { ok: true, id: args.id, changed: true, enabled: args.enabled, revision: tokens.revision + 1, pid: identity?.pid ?? null };
 			});
 		}
 	},
 	set_label: {
-		args: { id: '', label: '' },
+		args: { id: '', label: '', expected_generation: '', expected_revision: 0 },
 		call: function (request) {
 			let args = request.args;
 			return begin_locked(function () {
-				if (!valid_id(args.id) || !valid_label(args.label))
-					return failure('invalid_network_metadata', 'The network ID or display name is invalid.');
 				let uci = manager_uci();
-				if (!section(uci, args.id)) return failure('network_not_found', 'The network does not exist.');
+				let network = section(uci, args.id);
+				if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
+				let token_error = parse_tokens(network, args.id, args.expected_generation, args.expected_revision);
+				if (token_error) return token_error;
+				let tokens = token_fields(network);
+				if (!valid_label(args.label)) return failure('invalid_display_name', 'The display name is invalid.');
+				if (args.label == (network.display_name || args.id))
+					return { ok: true, id: args.id, label: args.label, revision: tokens.revision, changed: false };
+				if (!save_transaction(args.id, uci))
+					return failure('transaction_write_failed', 'Could not persist the recovery record.');
 				uci.set(cfg, args.id, 'display_name', args.label);
-				if (uci.commit(cfg) !== true) return failure('display_name_save_failed', 'Could not save the display name.');
-				sync_filesystem();
-				return { ok: true, id: args.id, label: args.label };
+				uci.set(cfg, args.id, 'revision', '' + (tokens.revision + 1));
+				if (uci.commit(cfg) !== true) {
+					let recovered = rollback(args.id, uci);
+					return failure('state_write_failed', recovered ? 'Could not save the display name. The previous state was restored.' :
+						'Could not save the display name, and recovery is incomplete.', { rollback_completed: recovered });
+				}
+				let finalized = finalize_transaction(args.id, uci);
+				if (finalized) return finalized;
+				return { ok: true, id: args.id, label: args.label, revision: tokens.revision + 1, changed: true };
 			});
 		}
 	},
 	restore: {
-		args: { id: '' },
+		args: { id: '', expected_generation: '', expected_revision: 0 },
 		call: function (request) {
 			let args = request.args;
 			return begin_locked(function () {
 				let uci = manager_uci();
 				let network = section(uci, args.id);
+				if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
+				let token_error = parse_tokens(network, args.id, args.expected_generation, args.expected_revision);
+				if (token_error) return token_error;
+				let tokens = token_fields(network);
 				let source = read_source(path_for(good_dir, args.id));
-				if (!valid_id(args.id) || !network || source == null)
-					return failure('last_good_missing', 'The last known good configuration does not exist.');
+				if (source == null) return failure('last_good_missing', 'The last known good configuration does not exist.');
 				let active = read_source(path_for(active_dir, args.id));
-				if (!save_transaction(args.id, uci, true))
-					return failure('transaction_write_failed', 'Could not persist the recovery transaction.');
-				let checked = validate_draft(args.id, 'last_good');
-				if (checked?.ok !== true) {
-					let recovered = rollback(args.id, uci, true);
+				let candidate = validate_source(args.id, source, int('' + (network.rpc_port || '0')), true);
+				if (!candidate || candidate.ok !== true) {
+					let cause = candidate && candidate.code ? candidate.code : 'validation_failed';
 					return failure('restore_validation_failed', 'The last known good configuration could not be validated.', {
-						cause: checked?.code || 'validation_failed', rollback_completed: recovered
+						cause: cause, rollback_completed: true
 					});
 				}
-				let conflict = configuration_conflict(args.id, checked);
-				if (conflict) {
-					let recovered = rollback(args.id, uci, true);
-					conflict.details.rollback_completed = recovered;
-					return conflict;
-				}
-				if (!stop_instance(args.id)) {
-					let recovered = rollback(args.id, uci, true);
+				touch_heartbeat();
+				if (!save_transaction(args.id, uci))
+					return failure('transaction_write_failed', 'Could not persist the recovery transaction.');
+				let enabled = network.enabled == '1';
+				if (enabled && !stop_instance(args.id)) {
+					let recovered = rollback(args.id, uci);
 					return failure('runtime_stop_failed', recovered ? 'The previous network could not be stopped. Its active configuration was restored.' :
 						'The previous network could not be stopped, and automatic recovery is incomplete.', { rollback_completed: recovered });
 				}
+				touch_heartbeat();
 				if (!atomic_write(path_for(active_dir, args.id), source)) {
-					let recovered = rollback(args.id, uci, true);
+					let recovered = rollback(args.id, uci);
 					return failure('active_config_write_failed', recovered ? 'Could not write the restored active configuration. The previous state was restored.' :
 						'Could not write the restored active configuration, and rollback is incomplete.', { rollback_completed: recovered });
 				}
-				uci.set(cfg, args.id, 'active_revision', '' + (int('' + (network.active_revision || '0')) + 1));
+				let previous_active = active;
+				if (previous_active == null) previous_active = source;
+				touch_heartbeat();
+				if (!atomic_write(path_for(good_dir, args.id), previous_active)) {
+					let recovered = rollback(args.id, uci);
+					return failure('last_good_write_failed', recovered ? 'Could not update the rollback copy. The original state was restored.' :
+						'Could not update the rollback copy, and restoring the original state is incomplete.', { rollback_completed: recovered });
+				}
+				uci.set(cfg, args.id, 'revision', '' + (tokens.revision + 1));
+				touch_heartbeat();
 				if (uci.commit(cfg) !== true) {
-					let recovered = rollback(args.id, uci, true);
+					let recovered = rollback(args.id, uci);
 					return failure('restore_failed', recovered ? 'Could not save the restored revision. The previous state was restored.' :
 						'Could not save the restored revision, and rollback is incomplete.', { rollback_completed: recovered });
 				}
-				if (network.enabled == '1') {
+				let identity = null;
+				if (enabled) {
+					touch_heartbeat();
 					if (!service_action(args.id, 'start_one')) {
-						let recovered = rollback(args.id, uci, true);
+						let recovered = rollback(args.id, uci);
 						return failure('runtime_start_failed', recovered ? 'The restored configuration could not be started. The original active version was restored.' :
 							'The restored configuration could not be started, and rollback is incomplete.', { rollback_completed: recovered });
 					}
 					uci.load(cfg);
-					if (!runtime_ready(args.id, null, uci)) {
-						let recovered = rollback(args.id, uci, true);
+					let readiness = {};
+					identity = runtime_ready(args.id, null, uci, readiness);
+					if (!identity) {
+						let recovered = rollback(args.id, uci);
 						return failure('runtime_not_ready', recovered ? 'The restored configuration did not become ready. The original active version was restored.' :
-							'The restored configuration did not become ready, and rollback is incomplete.', { rollback_completed: recovered, readiness_code: 'runtime_not_ready' });
+							'The restored configuration did not become ready, and rollback is incomplete.', { rollback_completed: recovered, readiness_code: readiness.reason_code || 'runtime_not_ready' });
+					}
+					touch_heartbeat();
+					if (!cleanup_owned_tuns(args.id, candidate.dev_name, uci)) {
+						let recovered = rollback(args.id, uci);
+						return failure('tun_cleanup_failed', recovered ? 'Could not clean up the old manager-owned TUN. The original state was restored.' :
+							'Could not clean up the old manager-owned TUN, and restoring the original state is incomplete.', { rollback_completed: recovered });
 					}
 				}
-				if (active != null && !atomic_write(path_for(good_dir, args.id), active)) {
-					let recovered = rollback(args.id, uci, true);
-					return failure('last_good_write_failed', recovered ? 'Could not update the rollback copy. The original state was restored.' :
-						'Could not update the rollback copy, and restoring the original state is incomplete.', { rollback_completed: recovered });
-				}
-				let restored_metadata = inspect_config(args.id, 'active');
-				if (!restored_metadata || restored_metadata.ok !== true ||
-					!cleanup_owned_tuns(args.id, restored_metadata.dev_name, uci)) {
-					let recovered = rollback(args.id, uci, true);
-					return failure('tun_cleanup_failed', recovered ? 'Could not clean up the old manager-owned TUN. The original state was restored.' :
-						'Could not clean up the old manager-owned TUN, and restoring the original state is incomplete.', { rollback_completed: recovered });
-				}
-				if (!mark_transaction_committed(args.id)) {
-					let recovered = rollback(args.id, uci, true);
-					return failure('transaction_commit_failed', recovered ? 'Restore could not be finalized. The previous state was restored.' :
-						'Restore could not be finalized or rolled back.', { rollback_completed: recovered });
-				}
-				if (!remove_pending(args.id)) return failure('transaction_cleanup_failed', 'Restore completed, but the recovery record could not be removed.');
-				return { ok: true, draft_preserved: true };
+				let finalized = finalize_transaction(args.id, uci);
+				if (finalized) return finalized;
+				return { ok: true, id: args.id, enabled: enabled, revision: tokens.revision + 1, pid: identity?.pid ?? null };
 			});
 		}
 	},
 	delete: {
-		args: { id: '' },
+		args: { id: '', expected_generation: '', expected_revision: 0 },
 		call: function (request) {
 			let args = request.args;
 			return begin_locked(function () {
 				let uci = manager_uci();
 				let network = section(uci, args.id);
-				if (!valid_id(args.id) || !network) return failure('network_not_found', 'The network does not exist.');
-				if (!save_transaction(args.id, uci, true)) return failure('transaction_write_failed', 'Could not persist the deletion recovery record.');
-				uci.set(cfg, args.id, 'enabled', '0');
-				if (uci.commit(cfg) !== true) {
-					let recovered = rollback(args.id, uci, true);
-					return failure('runtime_stop_failed', recovered ? 'Could not disable the network before deletion. The original state was restored.' :
-						'Could not disable the network before deletion, and recovery is incomplete.', { rollback_completed: recovered });
-				}
+				if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
+				let token_error = parse_tokens(network, args.id, args.expected_generation, args.expected_revision);
+				if (token_error) return token_error;
+				// Delete ordering (plan §6.3): save_transaction -> stop (if enabled/running)
+				// -> cleanup owned TUNs (device+marker) -> unlink active/last_good
+				// -> UCI delete commit -> committed. Crash before committed rolls back
+				// files+metadata from the transaction snapshot (rollback/recover.uc).
+				touch_heartbeat();
+				if (!save_transaction(args.id, uci))
+					return failure('transaction_write_failed', 'Could not persist the deletion recovery record.');
+				touch_heartbeat();
 				if (!stop_instance(args.id)) {
-					let recovered = rollback(args.id, uci, true);
+					let recovered = rollback(args.id, uci);
 					return failure('runtime_stop_failed', recovered ? 'The network process did not stop. The original network was restored.' :
 						'The network process did not stop, and recovery is incomplete.', { rollback_completed: recovered });
 				}
-				for (let path in [ path_for(active_dir, args.id), path_for(draft_dir, args.id), path_for(good_dir, args.id) ])
+				touch_heartbeat();
+				if (!cleanup_owned_tuns(args.id, null, uci)) {
+					let recovered = rollback(args.id, uci);
+					return failure('tun_cleanup_failed', recovered ? 'Could not clean up the manager-owned TUN. The network configuration was restored.' :
+						'Could not clean up the manager-owned TUN, and configuration recovery is incomplete.', { rollback_completed: recovered });
+				}
+				touch_heartbeat();
+				for (let path in [ path_for(active_dir, args.id), path_for(good_dir, args.id) ])
 					if (!remove_file(path)) {
-						let recovered = rollback(args.id, uci, true);
+						let recovered = rollback(args.id, uci);
 						return failure('config_delete_failed', recovered ? 'Could not delete the configuration files. The original network was restored.' :
 							'Could not delete the configuration files, and network recovery is incomplete.', { rollback_completed: recovered });
 					}
 				uci.delete(cfg, args.id);
+				touch_heartbeat();
 				if (uci.commit(cfg) !== true) {
-					let recovered = rollback(args.id, uci, true);
+					let recovered = rollback(args.id, uci);
 					return failure('network_metadata_delete_failed', recovered ? 'Could not delete the network metadata. The original network was restored.' :
 						'Could not delete the network metadata, and recovery is incomplete.', { rollback_completed: recovered });
 				}
 				uci.load(cfg);
-				if (!cleanup_owned_tuns(args.id, null, uci)) {
-					let recovered = rollback(args.id, uci, true);
-					return failure('tun_cleanup_failed', recovered ? 'Could not clean up the manager-owned TUN. The network configuration was restored.' :
-						'Could not clean up the manager-owned TUN, and configuration recovery is incomplete.', { rollback_completed: recovered });
-				}
-				if (!mark_transaction_committed(args.id)) {
-					let recovered = rollback(args.id, uci, true);
-					return failure('transaction_commit_failed', recovered ? 'The network was deleted, but the transaction could not be finalized. The original network was restored.' :
-						'The network was deleted, but its transaction could not be finalized or rolled back.', { rollback_completed: recovered });
-				}
-				if (!remove_pending(args.id)) return failure('transaction_cleanup_failed', 'The network was deleted, but its recovery record could not be removed.');
+				let finalized = finalize_transaction(args.id, uci);
+				if (finalized) return finalized;
 				return { ok: true, id: args.id, backup_may_retain_secret: true };
 			});
 		}
@@ -1191,7 +1444,7 @@ const methods = {
 			if (!network) return failure('network_not_found', 'The network does not exist.');
 			let identity_state = {};
 			let identity = process_identity(args.id, uci, identity_state);
-			let metadata = inspect_config(args.id, 'active');
+			let metadata = inspect_config(args.id);
 			let has_ip = identity && metadata?.ok === true ? interface_has_address(metadata.dev_name, metadata.ipv4) : false;
 			let readiness_code = network.enabled != '1' ? 'network_disabled' : !identity ?
 				(identity_state.reason_code || 'core_or_rpc_not_ready') : !metadata || metadata.ok !== true ?
@@ -1204,50 +1457,68 @@ const methods = {
 			let node = null, peers = [], routes = [], connectors = [], mapped_listeners = [];
 			let peer_center = [], proxy = [], acl_stats = { global: {} }, stats = [];
 			let diagnostic_errors = [];
-			let vpn_portal = null;
+			let vpn_portal = { vpn_type: null, connected_clients: null };
 			if (identity) {
-				let prefix = '/usr/bin/timeout 2 /usr/bin/easytier-cli -p 127.0.0.1:' + identity.rpc_port + ' -o json ';
-				node = safe_diagnostic('node', function() {
-					return read_json_command(prefix + 'node 2>/dev/null');
-				}, null, diagnostic_errors);
-				peers = safe_diagnostic('peers', function() {
-					return public_rows(read_json_data(prefix + 'peer list 2>/dev/null'),
-						[ 'id', 'ipv4', 'cidr', 'hostname', 'cost', 'lat_ms', 'loss_rate', 'rx_bytes', 'tx_bytes', 'tunnel_proto', 'nat_type', 'version' ]);
-				}, [], diagnostic_errors);
-				routes = safe_diagnostic('routes', function() {
-					return public_rows(read_json_data(prefix + 'route 2>/dev/null'),
-						[ 'ipv4', 'hostname', 'proxy_cidrs', 'next_hop_ipv4', 'next_hop_hostname', 'next_hop_lat', 'path_len', 'path_latency' ]);
-				}, [], diagnostic_errors);
-				connectors = safe_diagnostic('connectors', function() {
-					return public_rows(read_json_data(prefix + 'connector list 2>/dev/null'), [ 'url', 'status' ]);
-				}, [], diagnostic_errors);
-				peer_center = safe_diagnostic('peer_center', function() {
-					return public_rows(read_json_data(prefix + 'peer-center 2>/dev/null'), [ 'node_id', 'hostname', 'ipv4' ]);
-				}, [], diagnostic_errors);
-				vpn_portal = safe_diagnostic('vpn_portal', function() {
-					return public_vpn_portal(read_json_command(prefix + 'vpn-portal 2>/dev/null'));
-				}, null, diagnostic_errors);
-				mapped_listeners = safe_diagnostic('mapped_listeners', function() {
-					return public_rows(read_json_data(prefix + 'mapped-listener list 2>/dev/null'),
-						[ 'url', 'port', 'protocol', 'status' ]);
-				}, [], diagnostic_errors);
-				acl_stats = safe_diagnostic('acl_stats', function() {
-					return public_acl(read_json_command(prefix + 'acl stats 2>/dev/null'));
-				}, { global: {} }, diagnostic_errors);
-				stats = safe_diagnostic('stats', function() {
-					return public_stats(read_json_command(prefix + 'stats prometheus 2>/dev/null'));
-				}, [], diagnostic_errors);
-				if (node) proxy = safe_diagnostic('proxy', function() {
-					return public_rows(read_json_data(prefix + 'proxy 2>/dev/null'),
-						[ 'src', 'dst', 'start_time', 'state', 'transport_type' ]);
-				}, [], diagnostic_errors);
-				let confirmed = process_identity(args.id, uci);
+				let prefix = '/usr/bin/timeout 1 /usr/bin/easytier-cli -p 127.0.0.1:' + identity.rpc_port + ' -o json ';
+			let raw_node = read_json_command(prefix + 'node 2>/dev/null');
+			if (raw_node == null) { diag_push_error(diagnostic_errors, 'node'); node = null; }
+			else node = raw_node;
+			peers = safe_diagnostic('peers', function() {
+				let raw = read_json_data(prefix + 'peer list 2>/dev/null');
+				if (raw == null) return null;
+				return public_rows(raw, [ 'id', 'ipv4', 'cidr', 'hostname', 'cost', 'lat_ms', 'loss_rate', 'rx_bytes', 'tx_bytes', 'tunnel_proto', 'nat_type', 'version' ]);
+			}, [], diagnostic_errors, function(v) { return v == null; });
+			routes = safe_diagnostic('routes', function() {
+				let raw = read_json_data(prefix + 'route 2>/dev/null');
+				if (raw == null) return null;
+				return public_rows(raw, [ 'ipv4', 'hostname', 'proxy_cidrs', 'next_hop_ipv4', 'next_hop_hostname', 'next_hop_lat', 'path_len', 'path_latency' ]);
+			}, [], diagnostic_errors, function(v) { return v == null; });
+			connectors = safe_diagnostic('connectors', function() {
+				let raw = read_json_data(prefix + 'connector list 2>/dev/null');
+				if (raw == null) return null;
+				return public_rows(raw, [ 'url', 'status' ]);
+			}, [], diagnostic_errors, function(v) { return v == null; });
+			peer_center = safe_diagnostic('peer_center', function() {
+				let raw = read_json_data(prefix + 'peer-center 2>/dev/null');
+				if (raw == null) return null;
+				return public_rows(raw, [ 'node_id', 'hostname', 'ipv4' ]);
+			}, [], diagnostic_errors, function(v) { return v == null; });
+			vpn_portal = safe_diagnostic('vpn_portal', function() {
+				let raw = read_json_command(prefix + 'vpn-portal 2>/dev/null');
+				if (raw == null) return null;
+				let cleaned = public_vpn_portal(raw);
+				return cleaned && (cleaned.vpn_type != null || cleaned.connected_clients != null) ? cleaned : null;
+			}, { vpn_type: null, connected_clients: null }, diagnostic_errors, function(v) { return v == null; });
+			mapped_listeners = safe_diagnostic('mapped_listeners', function() {
+				let raw = read_json_data(prefix + 'mapped-listener list 2>/dev/null');
+				if (raw == null) return null;
+				return public_rows(raw, [ 'url', 'port', 'protocol', 'status' ]);
+			}, [], diagnostic_errors, function(v) { return v == null; });
+			acl_stats = safe_diagnostic('acl_stats', function() {
+				let raw = read_json_command(prefix + 'acl stats 2>/dev/null');
+				if (raw == null) return null;
+				return public_acl(raw);
+			}, { global: {} }, diagnostic_errors, function(v) { return v == null; });
+			stats = safe_diagnostic('stats', function() {
+				let raw = read_json_command(prefix + 'stats prometheus 2>/dev/null');
+				if (raw == null) return null;
+				return public_stats(raw);
+			}, [], diagnostic_errors, function(v) { return v == null; });
+			if (node) proxy = safe_diagnostic('proxy', function() {
+				let raw = read_json_data(prefix + 'proxy 2>/dev/null');
+				if (raw == null) return null;
+				return public_rows(raw, [ 'src', 'dst', 'start_time', 'state', 'transport_type' ]);
+			}, [], diagnostic_errors, function(v) { return v == null; });
+			let confirmed = process_identity(args.id, uci);
 				if (!confirmed || confirmed.pid != identity.pid || confirmed.starttime != identity.starttime) {
 					node = null; peers = []; routes = []; connectors = []; mapped_listeners = [];
-					peer_center = []; proxy = []; acl_stats = { global: {} }; stats = []; vpn_portal = null;
+					peer_center = []; proxy = []; acl_stats = { global: {} }; stats = []; vpn_portal = { vpn_type: null, connected_clients: null };
 					identity = null; has_ip = false;
+					readiness_code = 'process_changed_during_readiness_check';
+					readiness_error = 'The Core process changed during the readiness check.';
 				}
 			}
+			let tokens = token_fields(network);
 			return {
 				ok: true,
 				readiness: { code: readiness_code, error: readiness_error, details: {} },
@@ -1258,8 +1529,8 @@ const methods = {
 				starttime: identity?.starttime ?? null,
 				rpc_port: int('' + network.rpc_port),
 				core_version: core_version(),
-				active_revision: int('' + (network.active_revision || '0')),
-				draft_revision: int('' + (network.draft_revision || '0')),
+				revision: tokens.revision,
+				generation: tokens.generation,
 				listener_owned: identity?.listener_owned ?? false,
 				dev_name: metadata?.ok === true ? metadata.dev_name : null,
 				ipv4: metadata?.ok === true ? metadata.ipv4 : null,
@@ -1285,14 +1556,6 @@ const methods = {
 			let result = public_stun(read_json_command('/usr/bin/timeout 5 /usr/bin/easytier-cli -o json stun 2>/dev/null'));
 			return result ? { ok: true, result: result } :
 				failure('stun_failed', 'The global STUN probe timed out or the current network is unreachable.');
-		}
-	},
-	import_legacy: {
-		args: {},
-		call: function () {
-			let source = read_source('/etc/easytier/config.toml');
-			return source == null ? failure('legacy_config_unavailable', 'The legacy configuration file is unavailable or exceeds the size limit.') :
-				{ ok: true, source: source };
 		}
 	}
 };

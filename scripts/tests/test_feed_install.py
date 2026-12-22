@@ -156,7 +156,7 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         config_root = root / "etc/easytier-manager"
-        for directory in ("active", "drafts", "last_good"):
+        for directory in ("active", "last_good"):
             (config_root / directory).mkdir(parents=True)
         helper = root / "tomlcheck"
         config_macro = f'-DCONFIG_ROOT="{config_root}"'
@@ -168,31 +168,33 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         ], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         template = (ROOT / "package/easytier-manager/files/usr/share/easytier-manager/template.toml").read_text()
-        (config_root / "drafts/net_a.toml").write_text(template)
-        checked = subprocess.run([str(helper), "--check", "net_a"], capture_output=True, text=True)
+        (config_root / "active/net_a.toml").write_text(template)
+        candidate = root / "candidate.toml"
+        candidate.write_text(template)
+        checked = subprocess.run([str(helper), "--check-file", str(candidate)], capture_output=True, text=True)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         self.assertIn('"dev_name":"et_network"', checked.stdout)
-        inspected = subprocess.run([str(helper), "--inspect-draft", "net_a"], capture_output=True, text=True)
+        inspected = subprocess.run([str(helper), "--inspect-active", "net_a"], capture_output=True, text=True)
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         self.assertIn('"listener_ports":[11020]', inspected.stdout)
         invalid = template.replace("default_action = 2", 'default_action = "deny"', 1)
-        (config_root / "drafts/net_a.toml").write_text(invalid)
-        rejected = subprocess.run([str(helper), "--check", "net_a"], capture_output=True, text=True)
+        candidate.write_text(invalid)
+        rejected = subprocess.run([str(helper), "--check-file", str(candidate)], capture_output=True, text=True)
         self.assertNotEqual(rejected.returncode, 0)
         self.assertNotIn("network_secret", rejected.stdout + rejected.stderr)
 
         # The Web editor has an explicit remove-secret choice; EasyTier accepts
         # an omitted secret, and the manager policy must preserve that choice.
-        (config_root / "drafts/net_a.toml").write_text(
+        candidate.write_text(
             "\n".join(line for line in template.splitlines() if not line.startswith("network_secret =")) + "\n"
         )
-        cleared = subprocess.run([str(helper), "--check", "net_a"], capture_output=True, text=True)
+        cleared = subprocess.run([str(helper), "--check-file", str(candidate)], capture_output=True, text=True)
         self.assertEqual(cleared.returncode, 0, cleared.stdout + cleared.stderr)
         self.assertNotIn("network_secret", cleared.stdout)
 
         invalid_prefix = template.replace("10.250.0.1/24", "10.250.0.1/0")
-        (config_root / "drafts/net_a.toml").write_text(invalid_prefix)
-        rejected_prefix = subprocess.run([str(helper), "--check", "net_a"], capture_output=True, text=True)
+        candidate.write_text(invalid_prefix)
+        rejected_prefix = subprocess.run([str(helper), "--check-file", str(candidate)], capture_output=True, text=True)
         self.assertNotEqual(rejected_prefix.returncode, 0)
 
         listener_cases = {
@@ -212,8 +214,8 @@ class LocalEasyTierPackageTests(unittest.TestCase):
                     'listeners = ["tcp://0.0.0.0:11020", "udp://0.0.0.0:11020"]',
                     f'listeners = ["tcp://0.0.0.0:11020", "{listener}"]',
                 )
-                (config_root / "drafts/net_a.toml").write_text(source)
-                result = subprocess.run([str(helper), "--inspect-draft", "net_a"],
+                candidate.write_text(source)
+                result = subprocess.run([str(helper), "--check-file", str(candidate)],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(json.loads(result.stdout)["listener_ports"], expected_ports)
@@ -221,8 +223,8 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         for invalid in ("10.250.0.1/+24", "10.250.0.1/ 24"):
             with self.subTest(ipv4=invalid):
                 source = template.replace("10.250.0.1/24", invalid)
-                (config_root / "drafts/net_a.toml").write_text(source)
-                result = subprocess.run([str(helper), "--inspect-draft", "net_a"],
+                candidate.write_text(source)
+                result = subprocess.run([str(helper), "--check-file", str(candidate)],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
 
@@ -230,8 +232,8 @@ class LocalEasyTierPackageTests(unittest.TestCase):
                          "tcp://0.0.0.0:", "udp://[::1"):
             with self.subTest(listener=fragment):
                 source = template.replace("tcp://0.0.0.0:11020", fragment, 1)
-                (config_root / "drafts/net_a.toml").write_text(source)
-                result = subprocess.run([str(helper), "--inspect-draft", "net_a"],
+                candidate.write_text(source)
+                result = subprocess.run([str(helper), "--check-file", str(candidate)],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
 
@@ -241,8 +243,8 @@ class LocalEasyTierPackageTests(unittest.TestCase):
                     "\n[[acl.acl_v1.chains.rules]]\nname = \"range-test\"\nenabled = true\n"
                     f"action = 1\npriority = {priority}\nprotocol = {protocol}\n"
                 )
-                (config_root / "drafts/net_a.toml").write_text(source)
-                result = subprocess.run([str(helper), "--inspect-draft", "net_a"],
+                candidate.write_text(source)
+                result = subprocess.run([str(helper), "--check-file", str(candidate)],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, expected_rc, result.stdout + result.stderr)
 
@@ -258,11 +260,19 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         self.assertIn("recover_abandoned_operations", backend)
         self.assertIn("stale_lock_dir", backend)
         self.assertIn("remove_file(lock_dir + '/heartbeat')", backend)
-        self.assertIn("rpc_port: 0", backend)
-        self.assertIn("expected_revision: 0", backend)
-        self.assertIn("enable: false", backend)
+        self.assertIn("expected_generation", backend)
+        self.assertIn("expected_revision", backend)
+        self.assertNotIn("enable: false", backend)
         self.assertIn("candidate.listener_ports", backend)
-        self.assertIn("let previous_good = active != null ? active : source", backend)
+        self.assertIn("validate_source", backend)
+        self.assertIn("--check-file", backend)
+        self.assertIn("fs.open(path, 'wx', 384)", backend)
+        self.assertIn("generation", backend)
+        self.assertIn("revision", backend)
+        self.assertNotIn("save_draft", backend)
+        self.assertNotIn("import_legacy", backend)
+        self.assertNotIn("draft_revision", backend)
+        self.assertNotIn("active_revision", backend)
         recovery = (ROOT / "package/easytier-manager/files/usr/share/easytier-manager/recover.uc").read_text()
         self.assertIn("let files = record.files", recovery)
         self.assertNotIn("for (let name in [ 'active', 'last_good', 'draft' ])", recovery)
@@ -274,10 +284,20 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         self.assertIn("--rpc-portal-whitelist 127.0.0.1/32", init)
         self.assertNotIn("/etc/init.d/network", init)
         self.assertNotIn("/etc/init.d/firewall", init)
-        stun = backend[backend.index("\tstun: {"):backend.index("\timport_legacy: {")]
+        stun = backend[backend.index("\tstun: {"):]
         self.assertIn("args: {}", stun)
         self.assertIn("easytier-cli -o json stun", stun)
         self.assertNotIn("identity.rpc_port", stun)
+        self.assertNotIn("drafts", defaults)
+        makefile = (ROOT / "package/easytier-manager/Makefile").read_text()
+        self.assertNotIn("easytier-manager/drafts", makefile)
+        self.assertIn("+easytier-noweb", makefile)
+        self.assertIn("+ucode-mod-fs", makefile)
+        self.assertIn("+ucode-mod-uci", makefile)
+        self.assertNotIn("ucode-mod-uloop", makefile)
+        self.assertIn("generation", recovery)
+        self.assertIn("revision", recovery)
+        self.assertNotIn("'draft'", recovery)
 
     def test_transaction_cleanup_disables_replay_before_removing_backups(self):
         backend = (ROOT / "package/easytier-manager/files/usr/share/rpcd/ucode/luci.easytier-manager").read_text()

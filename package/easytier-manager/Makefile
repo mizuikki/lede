@@ -17,7 +17,7 @@ define Package/easytier-manager
 endef
 
 define Package/easytier-manager/description
- Manage independent EasyTier Core instances, private TOML drafts, validation,
+ Manage independent EasyTier Core instances, validated TOML configuration,
  rollback and procd lifecycle through an authenticated rpcd ucode API.
 endef
 
@@ -43,8 +43,8 @@ $(INSTALL_DIR) $(1)/usr/bin $(1)/usr/share/easytier-manager $(1)/usr/share/rpcd/
 	$(INSTALL_DATA) ./files/etc/config/easytier_manager $(1)/etc/config/easytier_manager
 	$(INSTALL_BIN) ./files/etc/uci-defaults/80-easytier-manager $(1)/etc/uci-defaults/80-easytier-manager
 	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/easytier-manager $(1)/lib/upgrade/keep.d/easytier-manager
-	$(INSTALL_DIR) $(1)/etc/easytier-manager/active $(1)/etc/easytier-manager/drafts $(1)/etc/easytier-manager/last_good $(1)/etc/easytier-manager/pending $(1)/etc/easytier-manager/devices
-	chmod 0700 $(1)/etc/easytier-manager $(1)/etc/easytier-manager/active $(1)/etc/easytier-manager/drafts $(1)/etc/easytier-manager/last_good $(1)/etc/easytier-manager/pending $(1)/etc/easytier-manager/devices
+	$(INSTALL_DIR) $(1)/etc/easytier-manager/active $(1)/etc/easytier-manager/last_good $(1)/etc/easytier-manager/pending $(1)/etc/easytier-manager/devices
+	chmod 0700 $(1)/etc/easytier-manager $(1)/etc/easytier-manager/active $(1)/etc/easytier-manager/last_good $(1)/etc/easytier-manager/pending $(1)/etc/easytier-manager/devices
 	$(INSTALL_DIR) $(1)/usr/share/licenses/easytier-manager
 	$(INSTALL_DATA) ./src/LICENSE.tomlc17 $(1)/usr/share/licenses/easytier-manager/LICENSE.tomlc17
 endef

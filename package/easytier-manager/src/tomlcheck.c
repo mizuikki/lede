@@ -276,17 +276,37 @@ static size_t collect_listener_ports(toml_datum_t root, unsigned int *ports, siz
 	return count;
 }
 
+static int syntax_error_line(const char *errmsg)
+{
+	long line;
+	char *end = NULL;
+
+	if (!errmsg || strncmp(errmsg, "(line ", 6) != 0)
+		return 0;
+	errno = 0;
+	line = strtol(errmsg + 6, &end, 10);
+	if (errno != 0 || end == errmsg + 6 || line < 1 || line > 1000000)
+		return 0;
+	return (int)line;
+}
+
 static int validate_config(const char *path, char *device, size_t device_size,
 		char *ipv4, size_t ipv4_size, unsigned int *listener_ports,
-		size_t listener_capacity, size_t *listener_count)
+		size_t listener_capacity, size_t *listener_count, int *syntax_line)
 {
 	toml_result_t result;
 	toml_datum_t root, ip, identity, name, secret, flags, dev, dhcp;
 	int ok = 0;
 
+	if (syntax_line)
+		*syntax_line = 0;
 	result = toml_parse_file_ex(path);
-	if (!result.ok)
+	if (!result.ok) {
+		if (syntax_line)
+			*syntax_line = syntax_error_line(result.errmsg);
+		toml_free(result);
 		return 2;
+	}
 	root = result.toptab;
 	ip = toml_get(root, "ipv4");
 	identity = toml_get(root, "network_identity");
@@ -373,50 +393,70 @@ static int valid_id(const char *id)
 	return 1;
 }
 
+static int valid_check_path(const char *path)
+{
+	size_t i, length = strlen(path);
+
+	if (length == 0 || length > 255)
+		return 0;
+	for (i = 0; i < length; i++) {
+		unsigned char c = (unsigned char)path[i];
+
+		if (c < 0x20 || c == 0x7f)
+			return 0;
+	}
+	return 1;
+}
+
 int main(int argc, char **argv)
 {
-	char path[sizeof(CONFIG_ROOT) + 40];
+	char path[300];
 	char device[16] = "";
 	char ipv4[64] = "";
 	unsigned int listener_ports[64];
 	size_t listener_port_count = 0, i;
 	struct stat st;
-	int result, check_core, check_last_good, device_only, core_result;
-	const char *directory;
+	int result, check_core, device_only, core_result, syntax_line = 0;
 
-	if (argc != 3 || !valid_id(argv[2])) {
-		puts("{\"ok\":false,\"code\":\"invalid_instance_id\",\"error\":\"The instance ID is invalid.\",\"details\":{}}");
+	if (argc != 3) {
+		puts("{\"ok\":false,\"code\":\"invalid_operation\",\"error\":\"The requested operation is invalid.\",\"details\":{}}");
 		return 2;
 	}
 	device_only = strcmp(argv[1], "--device-active") == 0;
-	check_last_good = strcmp(argv[1], "--check-last-good") == 0;
-	check_core = strcmp(argv[1], "--check") == 0 || check_last_good;
-	if (check_last_good)
-		directory = "last_good";
-	else if (strcmp(argv[1], "--check") == 0)
-		directory = "drafts";
-	else if (device_only || strcmp(argv[1], "--inspect-active") == 0)
-		directory = "active";
-	else if (strcmp(argv[1], "--inspect-draft") == 0)
-		directory = "drafts";
-	else if (strcmp(argv[1], "--inspect-last-good") == 0)
-		directory = "last_good";
+	check_core = strcmp(argv[1], "--check-file") == 0;
+	if (check_core) {
+		if (!valid_check_path(argv[2])) {
+			puts("{\"ok\":false,\"code\":\"invalid_operation\",\"error\":\"The requested operation is invalid.\",\"details\":{}}");
+			return 2;
+		}
+		(void)snprintf(path, sizeof(path), "%s", argv[2]);
+	}
+	else if (device_only || strcmp(argv[1], "--inspect-active") == 0) {
+		if (!valid_id(argv[2])) {
+			puts("{\"ok\":false,\"code\":\"invalid_instance_id\",\"error\":\"The instance ID is invalid.\",\"details\":{}}");
+			return 2;
+		}
+		(void)snprintf(path, sizeof(path), CONFIG_ROOT "/active/%s.toml", argv[2]);
+	}
 	else {
 		puts("{\"ok\":false,\"code\":\"invalid_operation\",\"error\":\"The requested operation is invalid.\",\"details\":{}}");
 		return 2;
 	}
-	(void)snprintf(path, sizeof(path), CONFIG_ROOT "/%s/%s.toml",
-		directory, argv[2]);
 	if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 1 || st.st_size > 65536 ||
 		access(path, R_OK) != 0) {
 		puts("{\"ok\":false,\"code\":\"config_unavailable\",\"error\":\"The configuration file is unavailable or exceeds the size limit.\",\"details\":{}}");
 		return 2;
 	}
 	result = validate_config(path, device, sizeof(device), ipv4, sizeof(ipv4),
-		listener_ports, sizeof(listener_ports) / sizeof(listener_ports[0]), &listener_port_count);
+		listener_ports, sizeof(listener_ports) / sizeof(listener_ports[0]),
+		&listener_port_count, &syntax_line);
 	if (result != 0) {
-		if (result == 2)
-			puts("{\"ok\":false,\"code\":\"invalid_toml\",\"error\":\"The TOML document is not valid.\",\"details\":{\"category\":\"syntax\"}}");
+		if (result == 2) {
+			if (syntax_line > 0)
+				printf("{\"ok\":false,\"code\":\"invalid_toml\",\"error\":\"The TOML document is not valid.\",\"details\":{\"category\":\"syntax\",\"line\":%d}}\n", syntax_line);
+			else
+				puts("{\"ok\":false,\"code\":\"invalid_toml\",\"error\":\"The TOML document is not valid.\",\"details\":{\"category\":\"syntax\"}}");
+		}
 		else
 			puts("{\"ok\":false,\"code\":\"invalid_config\",\"error\":\"The configuration violates manager policy.\",\"details\":{\"category\":\"policy\"}}");
 		return result;

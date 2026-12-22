@@ -89,6 +89,8 @@ load_network() {
 start_service() {
 	mkdir -p /etc/easytier-manager/devices || return 1
 	chmod 0700 /etc/easytier-manager/devices || return 1
+	mkdir -p /var/run/easytier-manager/tmp || return 1
+	chmod 0700 /var/run/easytier-manager /var/run/easytier-manager/tmp || return 1
 	/usr/bin/ucode /usr/share/easytier-manager/recover.uc || return 1
 	config_load easytier_manager
 	config_foreach load_network network

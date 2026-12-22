@@ -2,7 +2,7 @@
 # Do not enable this sample by editing UCI before an active TOML exists.
 config network 'home_a'
 	option display_name 'Home network A'
-	option enabled '1'
+	option enabled '0'
 	option rpc_port '15888'
-	option draft_revision '1'
-	option active_revision '1'
+	option generation '0123456789abcdef'
+	option revision '1'
