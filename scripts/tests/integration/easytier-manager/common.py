@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import time
+import termios
 import uuid
 
 import pexpect
@@ -267,6 +268,45 @@ class GuestVM:
         res = self.cmd(f"chmod {mode} {shlex.quote(remote_path)} && test -f {shlex.quote(remote_path)}")
         if res["rc"] != 0:
             raise RuntimeError(f"put_file {remote_path} failed: {res['output']}")
+
+    def _send_serial_intr(self) -> None:
+        """Send Ctrl-C bytes through the pty without signalling the QEMU host process."""
+        attrs = termios.tcgetattr(self.q.child_fd)
+        raw = list(attrs)
+        raw[3] = attrs[3] & ~termios.ISIG
+        termios.tcsetattr(self.q.child_fd, termios.TCSANOW, raw)
+        try:
+            self.q.sendintr()
+        finally:
+            termios.tcsetattr(self.q.child_fd, termios.TCSANOW, attrs)
+
+    def recover_console(self, timeout: int = 12) -> bool:
+        """Interrupt a timed-out probe and verify the guest shell is responsive.
+
+        A serial timeout can leave the old foreground command and queued input
+        behind. Send Ctrl-C bytes until the shell prompt returns, then verify a
+        marker round trip before allowing another probe. Never treats a timeout
+        as a successful business result.
+        """
+        if self.q is None:
+            return False
+        deadline = time.monotonic() + max(1, int(timeout))
+        try:
+            self._send_serial_intr()
+            while time.monotonic() < deadline:
+                try:
+                    self.q.expect(r"root@[^#]+#", timeout=1)
+                    break
+                except pexpect.TIMEOUT:
+                    self._send_serial_intr()
+                    continue
+            else:
+                return False
+            remaining = max(1.0, min(5.0, deadline - time.monotonic()))
+            result = self._run_direct(":", timeout=max(1, int(remaining)))
+            return result.get("rc") == 0
+        except Exception:
+            return False
 
     def poweroff(self):
         if self.q is None:

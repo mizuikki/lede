@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 import re
+import sys
 import unittest
+
+import pexpect
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,6 +18,15 @@ HELPER_SPEC = importlib.util.spec_from_file_location(
 )
 probes = importlib.util.module_from_spec(HELPER_SPEC)
 HELPER_SPEC.loader.exec_module(probes)
+
+INTEGRATION_DIR = ROOT / "scripts/tests/integration/easytier-manager"
+if str(INTEGRATION_DIR) not in sys.path:
+    sys.path.insert(0, str(INTEGRATION_DIR))
+os.environ.setdefault("EASYTIER_ACCEPT_WORK", "/tmp/etm-acceptance-unit")
+ACCEPT_SPEC = importlib.util.spec_from_file_location(
+    "easytier_accept_helpers_under_test", INTEGRATION_DIR / "accept.py")
+accept_helpers = importlib.util.module_from_spec(ACCEPT_SPEC)
+ACCEPT_SPEC.loader.exec_module(accept_helpers)
 
 
 class StrictPingParsingTests(unittest.TestCase):
@@ -73,6 +86,121 @@ class StrictPingParsingTests(unittest.TestCase):
         wrong_egress = probes.parse_shell_probe_record("100 0 0 0% packet loss")
         self.assertFalse(wrong_egress["route_ok"])
         self.assertIsNone(probes.parse_shell_probe_record("100 0 timeout"))
+
+
+class RoutePingBudgetTests(unittest.TestCase):
+    """F5 regression: bounded wait deadlines and distinct failure classifications."""
+
+    class FakeVM:
+        def __init__(self, responses):
+            self.responses = list(responses)
+            self.commands = []
+            self.recoveries = 0
+
+        def cmd(self, command, timeout=90):
+            self.commands.append((command, timeout))
+            item = self.responses.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            return item
+
+        def recover_console(self):
+            self.recoveries += 1
+            return True
+
+    ROUTE_OK = {"rc": 0, "output": "10.144.0.2 dev et_net_a src 10.144.0.1 uid 0"}
+    PING_OK = {"rc": 0, "output": (
+        "1 packets transmitted, 1 packets received, 0% packet loss\n"
+        "ping_rc=0\nping_attempts=3\nping_deadline_reached=0\n")}
+    PING_LOSS = {"rc": 0, "output": (
+        "1 packets transmitted, 0 packets received, 100% packet loss\n"
+        "ping_rc=1\nping_attempts=5\nping_deadline_reached=1\n")}
+
+    def test_success_after_early_failures_uses_elapsed_deadline_and_exact_counts(self):
+        vm = self.FakeVM([self.ROUTE_OK, self.PING_OK])
+        result = accept_helpers.wait_route_ping(vm, "10.144.0.2", "et_net_a", timeout=9)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["attempts"], 3)
+        self.assertEqual(result["ping_rc"], 0)
+        self.assertEqual(result["summary"], {"transmitted": 1, "received": 1, "loss_percent": 0.0})
+        ping_command, guest_timeout = vm.commands[1]
+        self.assertIn("date +%s", ping_command)
+        self.assertNotIn("seq 1", ping_command)
+        self.assertIn("ping -I et_net_a -c 1 -W 2 10.144.0.2", ping_command)
+        self.assertGreaterEqual(guest_timeout, 10)
+
+    def test_all_unreachable_returns_structured_deadline_failure_not_success(self):
+        vm = self.FakeVM([self.ROUTE_OK, self.PING_LOSS])
+        result = accept_helpers.wait_route_ping(vm, "10.144.0.2", "et_net_a", timeout=4)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["route_ok"])
+        self.assertFalse(result["ping_ok"])
+        self.assertTrue(result["deadline_reached"])
+        self.assertEqual(result["ping_rc"], 1)
+        self.assertEqual(result["summary"], {"transmitted": 1, "received": 0, "loss_percent": 100.0})
+        self.assertEqual(result["detail"]["reason"], "probe_deadline_exceeded")
+        self.assertEqual(result["detail"]["outcome_reason"], "expected_exact_success")
+        self.assertLess(result["elapsed_seconds"], 10)
+
+    def test_route_device_mismatch_and_route_command_error_are_distinct_and_do_not_ping(self):
+        wrong = self.FakeVM([{"rc": 0, "output": "10.144.0.2 via 198.51.100.20 dev eth1 src 198.51.100.10"}])
+        result = accept_helpers.wait_route_ping(wrong, "10.144.0.2", "et_net_a", timeout=3)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["detail"]["reason"], "route_device_mismatch")
+        self.assertEqual(len(wrong.commands), 1)
+        failed = self.FakeVM([{"rc": 2, "output": "RTNETLINK answers: Network is unreachable"}])
+        result = accept_helpers.wait_route_ping(failed, "10.144.0.2", "et_net_a", timeout=3)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["detail"]["reason"], "route_command_failed")
+        self.assertEqual(result["detail"]["route_rc"], 2)
+        self.assertEqual(len(failed.commands), 1)
+
+    def test_executor_timeout_resynchronizes_and_next_probe_succeeds(self):
+        vm = self.FakeVM([self.ROUTE_OK, pexpect.TIMEOUT("serial timeout"),
+                          self.ROUTE_OK, self.PING_OK])
+        first = accept_helpers.wait_route_ping(vm, "10.144.0.2", "et_net_a", timeout=2)
+        self.assertFalse(first["ok"])
+        self.assertFalse(first["ping_ok"])
+        self.assertEqual(first["detail"]["reason"], "executor_timeout")
+        self.assertEqual(first["detail"]["phase"], "ping")
+        self.assertTrue(first["detail"]["console_resynchronized"])
+        self.assertEqual(vm.recoveries, 1)
+        second = accept_helpers.wait_route_ping(vm, "10.144.0.2", "et_net_a", timeout=3)
+        self.assertTrue(second["ok"], second)
+        self.assertEqual(vm.recoveries, 1)
+
+    def test_route_executor_timeout_and_command_failure_are_structured(self):
+        vm = self.FakeVM([pexpect.TIMEOUT("route serial timeout")])
+        result = accept_helpers.wait_route_ping(vm, "10.144.0.2", "et_net_a", timeout=2)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["detail"]["reason"], "executor_timeout")
+        self.assertEqual(result["detail"]["phase"], "route")
+        self.assertTrue(result["detail"]["console_resynchronized"])
+        failed = self.FakeVM([self.ROUTE_OK, {"rc": 2, "output": "sh: syntax error"}, self.ROUTE_OK, self.PING_OK])
+        result = accept_helpers.wait_route_ping(failed, "10.144.0.2", "et_net_a", timeout=2)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["detail"]["reason"], "ping_command_failed")
+        next_result = accept_helpers.wait_route_ping(failed, "10.144.0.2", "et_net_a", timeout=2)
+        self.assertTrue(next_result["ok"])
+
+    def test_serial_console_recovery_sends_ctrl_c_without_signalling_qemu(self):
+        common = (INTEGRATION_DIR / "common.py").read_text(encoding="utf-8")
+        method = common[common.index("def _send_serial_intr"):common.index("def recover_console")]
+        self.assertIn("termios.tcgetattr(self.q.child_fd)", method)
+        self.assertIn("~termios.ISIG", method)
+        self.assertIn("self.q.sendintr()", method)
+        self.assertIn("termios.tcsetattr(self.q.child_fd, termios.TCSANOW, attrs)", method)
+        recovery = common[common.index("def recover_console"):common.index("def poweroff")]
+        self.assertIn("self._send_serial_intr()", recovery)
+        self.assertNotIn("self.q.sendintr()", recovery)
+
+    def test_missing_exit_code_is_not_accepted(self):
+        vm = self.FakeVM([self.ROUTE_OK, {"rc": 0, "output": "1 packets transmitted, 1 packets received, 0% packet loss\n"}])
+        result = accept_helpers.wait_route_ping(vm, "10.144.0.2", "et_net_a", timeout=2)
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["ping_ok"])
+        self.assertEqual(result["detail"]["reason"], "missing_exit_code")
+
 
 
 class ManagerRegressionContracts(unittest.TestCase):
@@ -175,7 +303,9 @@ class ManagerRegressionContracts(unittest.TestCase):
         self.assertIn("clearStaleErrorNotice", app)
         self.assertIn("function notify(", app)
         refresh = app[app.index("async function refreshList"):app.index("function pollTick")]
-        self.assertIn("clearStaleErrorNotice();", refresh)
+        self.assertIn("applyListResult(result);", refresh)
+        accept_list = app[app.index("function applyListResult("):app.index("async function onSetEnabled")]
+        self.assertIn("clearStaleErrorNotice();", accept_list)
 
     def test_modal_focus_restores_after_rerender_and_footer_is_removed(self):
         app = self.app_text()
@@ -219,7 +349,67 @@ class ManagerRegressionContracts(unittest.TestCase):
         self.assertIn("ping_probe(router", accept)
         self.assertIn("probes.parse_shell_probe_record", accept)
         self.assertIn("modal-overlay-active", accept)
+        self.assertIn("deadline=$(( $(date +%s)", accept)
+        self.assertIn("executor_timeout", accept)
+        self.assertIn("console_resynchronized", accept)
+        self.assertIn("probe_deadline_exceeded", accept)
+        wait = accept[accept.index("def wait_route_ping("):accept.index("def make_managed_source(")]
+        self.assertNotIn("seq 1", wait)
+        self.assertNotIn("if [ \"$rc\" = 0 ] && true", wait)
         self.assertIn("storage_failure", accept)
+
+    def test_network_cell_wraps_content_and_css_shrinks_without_clipping(self):
+        app, css = self.app_text(), self.css_text()
+        self.assertIn("const netContent = proj.hidden ? [", app)
+        self.assertIn("class: 'etm-col-network'", app)
+        self.assertIn("E('div', { class: 'etm-net-cell' }, netContent)", app)
+        self.assertIn(".etm-col-network {", css)
+        base = css[css.index(".etm-col-network {"):css.index(".etm-diag-table-scroll {")]
+        self.assertIn("min-width: 0;", base)
+        self.assertIn("max-width: 100%;", base)
+        mobile = css[css.index("@media (max-width: 768px)"):css.index("@media (max-width: 640px)")]
+        self.assertIn("td.etm-col-network > .etm-net-cell", mobile)
+        self.assertIn("flex: 1 1 0;", mobile)
+        self.assertIn("td.etm-col-network .etm-net-name", mobile)
+        self.assertIn("overflow-wrap: anywhere;", css)
+        self.assertIn("white-space: normal;", base)
+        self.assertIn("white-space: normal;", mobile)
+        self.assertNotRegex(mobile, r"td\.etm-col-network[^}]*overflow:\s*hidden")
+        self.assertNotRegex(mobile, r"td\.etm-col-network[^}]*font-size:\s*(?:[0-9]|1[01])px")
+
+    def test_reload_latest_syncs_list_row_tokens_before_allowing_actions(self):
+        app = self.app_text()
+        reload = app[app.index("function confirmReloadLatest("):app.index("function confirmCopyToml(")]
+        self.assertIn("await rpcApi.list()", reload)
+        self.assertIn("freshRow.generation", reload)
+        self.assertIn("freshRow.revision", reload)
+        self.assertIn("sourceResult.generation !== freshRow.generation", reload)
+        self.assertIn("sourceResult.revision !== freshRow.revision", reload)
+        self.assertIn("const stale = () => epoch !== state.viewEpoch || state.privacy || state.editor !== session;", reload)
+        self.assertIn("state.reloadingLatest = false;", reload)
+        self.assertIn("applyListResult(listResult)", reload)
+        self.assertIn("markStaleRow(id)", reload)
+        self.assertNotIn("rpcApi.remove", reload)
+        self.assertNotIn("rpcApi.delete", reload)
+        self.assertNotIn("rpcApi.apply", reload)
+        self.assertIn("function rowIsFresh(row)", app)
+        self.assertIn("function requireFreshRow(row)", app)
+        delete = app[app.index("function confirmDelete("):app.index("function makeTemplate(")]
+        self.assertIn("requireFreshRow(row)", delete)
+        refresh = app[app.index("async function refreshList("):app.index("function pollTick(")]
+        self.assertIn("applyListResult(result);", refresh)
+        self.assertIn("markAllRowsStale();", refresh)
+        self.assertIn("browser_f2_reload_list_failure_and_cancel", app := self.accept_text())
+        self.assertIn("browser_f2_reload_after_concurrent_change", app)
+        self.assertIn("browser_f2_reload_success", app)
+        self.assertIn("browser_f2_back_and_delete", app)
+        self.assertIn("span.etm-muted", app)
+        self.assertIn("params[i] === 'luci.easytier-manager' && typeof params[i + 1] === 'string'", app)
+        self.assertNotIn("for (const method of ['list','get_source','validate','create'", app)
+        self.assertIn("real dual-admin same-ID delete/recreate rejects stale editor save", app)
+        self.assertIn("real browser reload-latest failure retry, cancel, concurrent change, revision conflict and immediate overview delete succeed", app)
+        self.assertIn("browser_network_cell_geometry", app)
+        self.assertIn("real browser overview Network cell geometry and metadata stay visible at 390, 768 and 1440", app)
 
     def backend_text(self):
         return self.BACKEND.read_text(encoding="utf-8")
@@ -243,8 +433,8 @@ class ManagerRegressionContracts(unittest.TestCase):
         self.assertNotIn("rpcApi.validate(c.id, source, Number(c.rpcPort), null, null)", text)
     def test_boolean_dom_attributes_omit_false_values_for_luci_element_helper(self):
         app = self.app_text()
-        self.assertIn("disabled: (state.validating || state.applying) || undefined", app)
-        self.assertIn("disabled: !row.has_last_good || undefined", app)
+        self.assertIn("disabled: (state.validating || state.applying || state.reloadingLatest) || undefined", app)
+        self.assertIn("disabled: !row.has_last_good || stale || undefined", app)
         self.assertIn("disabled: idx === 0 || undefined", app)
         self.assertIn("disabled: (!data ||", app)
         self.assertIn("hidden: session.secretPolicy === 'replace' ? undefined : true", app)

@@ -48,6 +48,8 @@ return view.extend({
 			busy: false,
 			validating: false,
 			applying: false,
+			reloadingLatest: false,
+			staleIds: {},
 			modalOpen: false,
 			listLoaded: false,
 			listError: null,
@@ -756,13 +758,14 @@ return view.extend({
 				state.networks.forEach((row, idx) => {
 					const proj = projectOverviewRow(row);
 					const ref = state.privacy ? ('p' + idx) : row.id;
-					const netCell = proj.hidden ? E('td', { 'data-title': _('Network') }, [
+					const netContent = proj.hidden ? [
 						E('div', { class: 'etm-net-name' }, _('Hidden')),
 						E('div', { class: 'etm-net-meta' }, _('Hidden'))
-					]) : E('td', { 'data-title': _('Network') }, [
+					] : [
 						E('div', { class: 'etm-net-name' }, proj.label || proj.id),
 						E('div', { class: 'etm-net-meta' }, proj.id + ' · r' + (proj.revision != null ? proj.revision : '?') + ' · :' + (proj.rpc_port != null ? proj.rpc_port : '?'))
-					]);
+					];
+					const netCell = E('td', { 'data-title': _('Network'), class: 'etm-col-network' }, E('div', { class: 'etm-net-cell' }, netContent));
 					const tunCell = proj.hidden ? E('td', { 'data-title': _('TUN / IPv4') }, _('Hidden')) :
 						E('td', { 'data-title': _('TUN / IPv4') }, [
 							E('div', { class: 'etm-mono' }, proj.dev_name || _('Unavailable')),
@@ -771,7 +774,8 @@ return view.extend({
 					const actionsCell = E('td', { 'data-title': _('Actions'), class: 'etm-col-actions' });
 					const btns = E('div', { class: 'etm-row-actions', 'data-row-ref': ref });
 					const unavailable = isUnavailableRow(row);
-					const writeDisabled = state.privacy || unavailable;
+					const stale = state.staleIds[row.id] === true;
+					const writeDisabled = state.privacy || unavailable || stale;
 					if (writeAllowed && !unavailable) {
 						btns.appendChild(E('button', { class: 'btn cbi-button', 'data-edit': ref, disabled: writeDisabled || undefined, 'aria-disabled': writeDisabled ? 'true' : undefined, 'aria-label': state.privacy ? _('Edit hidden network') : undefined, click: ev => { if (writeGuard()) openEditor(row.id, ev.currentTarget); } }, _('Edit')));
 						if (row.enabled)
@@ -782,12 +786,12 @@ return view.extend({
 					btns.appendChild(E('button', { class: 'btn cbi-button', 'data-diag': ref, click: ev => openDiagnostics(row.id, ev.currentTarget) }, _('Diagnose')));
 					if (writeAllowed && !unavailable) {
 						const menuWrap = E('span', { class: 'etm-menu-wrap', style: 'position:relative;display:inline-block;' });
-						const moreBtn = E('button', { class: 'btn cbi-button', 'data-menu': ref, 'aria-haspopup': 'menu', 'aria-expanded': state.openMenuId === row.id ? 'true' : 'false', disabled: state.privacy || undefined, 'aria-disabled': state.privacy ? 'true' : undefined, 'aria-label': state.privacy ? _('More actions for hidden network') : undefined, click: ev => { if (!state.privacy) toggleMenu(row.id, ev.currentTarget); } }, _('More'));
+						const moreBtn = E('button', { class: 'btn cbi-button', 'data-menu': ref, 'aria-haspopup': 'menu', 'aria-expanded': state.openMenuId === row.id ? 'true' : 'false', disabled: state.privacy || stale || undefined, 'aria-disabled': (state.privacy || stale) ? 'true' : undefined, 'aria-label': state.privacy ? _('More actions for hidden network') : undefined, click: ev => { if (!state.privacy && !stale && writeGuard()) toggleMenu(row.id, ev.currentTarget); } }, _('More'));
 						menuWrap.appendChild(moreBtn);
 						if (state.openMenuId === row.id && !state.privacy) {
 							const menu = E('div', { class: 'etm-dropdown-menu', role: 'menu' }, [
-								E('button', { class: 'btn cbi-button', role: 'menuitem', disabled: !row.has_last_good || undefined, click: ev => { state.openMenuId = null; confirmRestore(row, moreBtn); } }, _('Restore last good')),
-								E('button', { class: 'btn cbi-button cbi-button-negative', role: 'menuitem', click: ev => { state.openMenuId = null; confirmDelete(row, moreBtn); } }, _('Delete'))
+								E('button', { class: 'btn cbi-button', role: 'menuitem', disabled: !row.has_last_good || stale || undefined, click: ev => { state.openMenuId = null; confirmRestore(row, moreBtn); } }, _('Restore last good')),
+								E('button', { class: 'btn cbi-button cbi-button-negative', role: 'menuitem', disabled: stale || undefined, click: ev => { state.openMenuId = null; confirmDelete(row, moreBtn); } }, _('Delete'))
 							]);
 							menuWrap.appendChild(menu);
 						}
@@ -848,6 +852,7 @@ return view.extend({
 			catch (e) {
 				state.listLoading = false;
 				if (seq !== state.listSeq || epoch !== state.viewEpoch) return false;
+				if (state.listLoaded) markAllRowsStale();
 				if (manual || !state.listLoaded) {
 					state.listError = { message: errorText(e && e.rpcFailure ? e.rpcFailure : null) };
 					renderOverview();
@@ -858,18 +863,14 @@ return view.extend({
 			state.listLoading = false;
 			if (seq !== state.listSeq || epoch !== state.viewEpoch || state.editor || state.modalOpen) return false;
 			if (!result || result.ok === false) {
+				if (state.listLoaded) markAllRowsStale();
 				if (manual || !state.listLoaded) {
 					state.listError = { message: errorText(result) };
 					renderOverview();
 				}
 				return false;
 			}
-			state.listLoaded = true;
-			state.listError = null;
-			clearStaleErrorNotice();
-			state.networks = (result && result.instances) || [];
-			const first = state.networks.find(n => n.core_version);
-			if (first) state.coreVersion = first.core_version;
+			applyListResult(result);
 			renderOverview();
 			if (!quiet && !(opts && opts.silent)) notifySuccess(_('Network status refreshed.'));
 			return true;
@@ -927,8 +928,34 @@ return view.extend({
 
 		function slugRow(id) { return state.networks.find(n => n.id === id); }
 
+		function markStaleRow(id) { if (id) state.staleIds[id] = true; }
+		function markAllRowsStale() {
+			state.networks.forEach(n => { if (n && n.id) state.staleIds[n.id] = true; });
+		}
+		function rowIsFresh(row) {
+			if (!row || !row.id || state.staleIds[row.id] === true) return false;
+			if (!row.generation || !(row.revision >= 1)) return false;
+			const current = slugRow(row.id);
+			return !!(current && current.generation === row.generation && current.revision === row.revision);
+		}
+		function requireFreshRow(row) {
+			if (rowIsFresh(row)) return true;
+			notify(_('Error'), _('The network list is out of date. Refresh network status before trying again.'), 'error');
+			return false;
+		}
+		function applyListResult(result) {
+			state.listLoaded = true;
+			state.listError = null;
+			clearStaleErrorNotice();
+			state.networks = (result && result.instances) || [];
+			state.staleIds = {};
+			const first = state.networks.find(n => n.core_version);
+			if (first) state.coreVersion = first.core_version;
+		}
+
 		async function onSetEnabled(row, enabled, triggerEl) {
 			if (!writeGuard()) return;
+			if (!requireFreshRow(row)) return;
 			if (state.busy) return;
 			state.busy = true;
 			const epoch = state.viewEpoch;
@@ -938,7 +965,13 @@ return view.extend({
 				notifySuccess(enabled ? _('Network enabled.') : _('Network disabled.'));
 				await refreshList(true);
 			} catch (e) {
-				if (epoch === state.viewEpoch) reportCaught(e);
+				if (epoch === state.viewEpoch) {
+					if (e && e.rpcFailure && (e.rpcFailure.code === 'revision_conflict' || e.rpcFailure.code === 'generation_mismatch')) {
+						markStaleRow(row.id);
+						reportCaught(e);
+						await refreshList(true);
+					} else reportCaught(e);
+				}
 			}
 			finally { state.busy = false; }
 		}
@@ -968,6 +1001,7 @@ return view.extend({
 
 		function confirmDisable(row, triggerEl) {
 			if (!writeGuard()) return;
+			if (!requireFreshRow(row)) return;
 			const label = state.privacy ? _('Hidden') : (row.label || row.id);
 			confirmModal({
 				title: _('Disable network'),
@@ -985,7 +1019,15 @@ return view.extend({
 						if (epoch !== state.viewEpoch) return;
 						notifySuccess(_('Network disabled.'));
 						await refreshList(true);
-					} catch (e) { if (epoch === state.viewEpoch) reportCaught(e); }
+					} catch (e) {
+						if (epoch === state.viewEpoch) {
+							if (e && e.rpcFailure && (e.rpcFailure.code === 'revision_conflict' || e.rpcFailure.code === 'generation_mismatch')) {
+								markStaleRow(row.id);
+								reportCaught(e);
+								await refreshList(true);
+							} else reportCaught(e);
+						}
+					}
 					finally { state.busy = false; }
 				}
 			});
@@ -993,6 +1035,7 @@ return view.extend({
 
 		function confirmRestore(row, triggerEl) {
 			if (!writeGuard()) return;
+			if (!requireFreshRow(row)) return;
 			const label = state.privacy ? _('Hidden') : (row.label || row.id);
 			const fallback = () => rootEl.querySelector('[data-menu="' + row.id + '"]');
 			if (triggerEl) { /* menu button fallback handled via restoreFocus fallback below */ }
@@ -1012,7 +1055,15 @@ return view.extend({
 						if (epoch !== state.viewEpoch) return;
 						notifySuccess(_('Restored last_good.'));
 						await refreshList(true);
-					} catch (e) { if (epoch === state.viewEpoch) reportCaught(e); }
+					} catch (e) {
+						if (epoch === state.viewEpoch) {
+							if (e && e.rpcFailure && (e.rpcFailure.code === 'revision_conflict' || e.rpcFailure.code === 'generation_mismatch')) {
+								markStaleRow(row.id);
+								reportCaught(e);
+								await refreshList(true);
+							} else reportCaught(e);
+						}
+					}
 					finally { state.busy = false; }
 				},
 				onCancel: () => requestAnimationFrame(() => { const b = fallback(); if (b) b.focus(); })
@@ -1021,6 +1072,7 @@ return view.extend({
 
 		function confirmDelete(row, triggerEl) {
 			if (!writeGuard()) return;
+			if (!requireFreshRow(row)) return;
 			const label = state.privacy ? _('Hidden') : (row.label || row.id);
 			const idText = state.privacy ? _('Hidden') : row.id;
 			const fallback = () => rootEl.querySelector('[data-menu="' + row.id + '"]');
@@ -1042,7 +1094,15 @@ return view.extend({
 						if (epoch !== state.viewEpoch) return;
 						notifySuccess(_('Network permanently deleted. Separate sysupgrade backups may still retain old secrets.'));
 						await refreshList(true);
-					} catch (e) { if (epoch === state.viewEpoch) reportCaught(e); }
+					} catch (e) {
+						if (epoch === state.viewEpoch) {
+							if (e && e.rpcFailure && (e.rpcFailure.code === 'revision_conflict' || e.rpcFailure.code === 'generation_mismatch')) {
+								markStaleRow(row.id);
+								reportCaught(e);
+								await refreshList(true);
+							} else reportCaught(e);
+						}
+					}
 					finally { state.busy = false; }
 				},
 				onCancel: () => requestAnimationFrame(() => { const b = fallback(); if (b) b.focus(); })
@@ -1357,6 +1417,7 @@ return view.extend({
 		function clearEditorSession() {
 			if (typeof applyFullscreenIsolation === 'function') { try { applyFullscreenIsolation(false); } catch (e) {} }
 			state.editor = null;
+			state.reloadingLatest = false;
 			try { ui.hideIndicator('etm-unsaved'); } catch (e) {}
 			editorEl.replaceChildren();
 			editorEl.hidden = true;
@@ -1388,6 +1449,8 @@ return view.extend({
 
 		async function openEditor(id, triggerEl) {
 			if (!writeGuard()) return;
+			const row = slugRow(id);
+			if (!requireFreshRow(row)) return;
 			const epoch = ++state.viewEpoch;
 			const seq = ++state.editorSeq;
 			state.editorLoading = true;
@@ -1401,7 +1464,6 @@ return view.extend({
 			if (seq === state.editorSeq) state.editorLoading = false;
 			if (epoch !== state.viewEpoch || seq !== state.editorSeq || state.privacy || state.readonly) return;
 			try { assertResult(result); } catch (e) { reportCaught(e); return; }
-			const row = slugRow(id) || {};
 			const session = {
 				id: id,
 				source: result.source,
@@ -1437,7 +1499,7 @@ return view.extend({
 
 		function requestLeaveEditor(onConfirmed, triggerEl) {
 			const session = state.editor;
-			if (state.applying || state.validating) return;
+			if (state.applying || state.validating || state.reloadingLatest) return;
 			if (!session || !isEditorDirty(session)) { bumpEpoch(); clearEditorSession(); if (onConfirmed) onConfirmed(); return; }
 			confirmModal({
 				title: _('Discard unsaved changes'),
@@ -1533,7 +1595,7 @@ return view.extend({
 
 			const dirty = isEditorDirty(session);
 			const header = E('div', { class: 'etm-workspace-header' }, [
-				E('button', { class: 'btn cbi-button', id: 'etm-back-overview', disabled: state.applying || state.validating || undefined, click: ev => requestLeaveEditor(null, ev.currentTarget) }, _('Back to overview')),
+				E('button', { class: 'btn cbi-button', id: 'etm-back-overview', disabled: state.applying || state.validating || state.reloadingLatest || undefined, click: ev => requestLeaveEditor(null, ev.currentTarget) }, _('Back to overview')),
 				E('div', { class: 'etm-workspace-title' }, [
 					E('strong', {}, session.label || session.id),
 					E('span', { class: 'etm-muted' }, ' ' + session.id + ' · r' + session.revision),
@@ -1549,7 +1611,7 @@ return view.extend({
 				editorEl.appendChild(E('div', { class: 'etm-conflict-panel', role: 'alert' }, [
 					E('p', {}, _('This network was changed by another administrator. Reload the latest configuration or copy your TOML before retrying.')),
 					E('div', { class: 'etm-footer-actions' }, [
-						E('button', { class: 'btn cbi-button', click: ev => confirmReloadLatest(session, ev.currentTarget) }, _('Reload latest')),
+						E('button', { class: 'btn cbi-button', disabled: state.reloadingLatest || undefined, click: ev => confirmReloadLatest(session, ev.currentTarget) }, _('Reload latest')),
 						E('button', { class: 'btn cbi-button', click: ev => confirmCopyToml(session, ev.currentTarget) }, _('Copy my TOML'))
 					])
 				]));
@@ -1614,9 +1676,9 @@ return view.extend({
 			const footer = E('div', { class: 'etm-workspace-footer' }, [
 				E('p', { class: 'etm-muted etm-footer-hint' }, hint),
 				E('div', { class: 'etm-footer-actions' }, [
-					E('button', { class: 'btn cbi-button', id: 'etm-discard', disabled: state.applying || state.validating || undefined, click: ev => requestLeaveEditor(null, ev.currentTarget) }, _('Discard changes')),
-					E('button', { class: 'btn cbi-button', id: 'etm-editor-validate', disabled: (state.validating || state.applying) || undefined, click: () => onEditorValidate(session) }, state.validating ? _('Validating...') : _('Validate configuration')),
-					E('button', { class: 'btn cbi-button cbi-button-action important', id: 'etm-editor-save', disabled: (state.validating || state.applying) || undefined, click: () => onEditorSave(session) },
+					E('button', { class: 'btn cbi-button', id: 'etm-discard', disabled: state.applying || state.validating || state.reloadingLatest || undefined, click: ev => requestLeaveEditor(null, ev.currentTarget) }, _('Discard changes')),
+					E('button', { class: 'btn cbi-button', id: 'etm-editor-validate', disabled: (state.validating || state.applying || state.reloadingLatest) || undefined, click: () => onEditorValidate(session) }, state.validating ? _('Validating...') : _('Validate configuration')),
+					E('button', { class: 'btn cbi-button cbi-button-action important', id: 'etm-editor-save', disabled: (state.validating || state.applying || state.reloadingLatest) || undefined, click: () => onEditorSave(session) },
 						session.enabled ? _('Save and apply') : _('Save configuration'))
 				])
 			]);
@@ -2239,7 +2301,7 @@ return view.extend({
 		}
 
 		async function onEditorValidate(session) {
-			if (!writeGuard() || state.validating || state.applying) return;
+			if (!writeGuard() || state.validating || state.applying || state.reloadingLatest) return;
 			const eff = effectiveSourceForSave(session);
 			if (eff.parseErrorLine != null) { routeToFirstError(session, { parseErrorLine: eff.parseErrorLine || 1 }); return; }
 			const local = validateEditorLocally(session);
@@ -2263,6 +2325,7 @@ return view.extend({
 					if (e && e.rpcFailure && (e.rpcFailure.code === 'revision_conflict' || e.rpcFailure.code === 'generation_mismatch')) {
 						session.conflict = e.rpcFailure;
 						session.error = errorText(e.rpcFailure);
+						markStaleRow(session.id);
 					}
 					else session.error = e && e.rpcFailure ? errorText(e.rpcFailure) : _('The request could not be completed.');
 					reportCaught(e);
@@ -2272,7 +2335,7 @@ return view.extend({
 		}
 
 		async function onEditorSave(session) {
-			if (!writeGuard() || state.applying || state.validating) return;
+			if (!writeGuard() || state.applying || state.validating || state.reloadingLatest) return;
 			const eff = effectiveSourceForSave(session);
 			if (eff.parseErrorLine != null) { routeToFirstError(session, { parseErrorLine: eff.parseErrorLine || 1 }); return; }
 			const local2 = validateEditorLocally(session);
@@ -2292,6 +2355,7 @@ return view.extend({
 				if (result.unchanged) {
 					notifySuccess(_('No changes detected. Revision was not incremented and the instance was not restarted.'));
 					bumpEpoch();
+					markStaleRow(session.id);
 					clearEditorSession();
 					await refreshList(true);
 					return;
@@ -2299,14 +2363,17 @@ return view.extend({
 				if (wasReplace) { /* secret now in active; clear input already done */ }
 				notifySuccess(session.enabled ? _('Configuration saved and applied.') : _('Configuration saved.'));
 				bumpEpoch();
+				markStaleRow(session.id);
 				clearEditorSession();
 				await refreshList(true);
 			} catch (e) {
 				if (epoch === state.viewEpoch && state.editor === session) {
 					if (e && e.rpcFailure) {
 						session.error = errorText(e.rpcFailure);
-						if (e.rpcFailure.code === 'revision_conflict' || e.rpcFailure.code === 'generation_mismatch')
+						if (e.rpcFailure.code === 'revision_conflict' || e.rpcFailure.code === 'generation_mismatch') {
 							session.conflict = e.rpcFailure;
+							markStaleRow(session.id);
+						}
 						if (e.rpcFailure.code === 'runtime_not_ready' && e.rpcFailure.details && e.rpcFailure.details.rollback_completed === true)
 							notify(_('Error'), _('Apply failed: new configuration did not reach local readiness. Previous configuration and runtime state were rolled back (rollback_completed: true). Your edits are preserved.'), 'error');
 					}
@@ -2325,18 +2392,86 @@ return view.extend({
 				triggerEl: triggerEl,
 				onConfirm: async () => {
 					const epoch = ++state.viewEpoch;
+					const id = session.id;
+					state.reloadingLatest = true;
+					if (state.editor === session) renderEditor();
+					let failure = null;
+					let applied = false;
+					const stale = () => epoch !== state.viewEpoch || state.privacy || state.editor !== session;
 					try {
-						const result = assertResult(await rpcApi.getSource(session.id));
-						if (epoch !== state.viewEpoch || state.privacy) return;
-						session.source = result.source; session.baseSource = result.source;
-						session.label = result.label; session.baseLabel = result.label;
-						session.enabled = result.enabled; session.rpcPort = result.rpc_port;
-						session.generation = result.generation; session.revision = result.revision;
-						session.newSecret = ''; session.secretPolicy = 'keep';
-						session.conflict = null; session.error = null; session.validation = null; session.parseErrorLine = null;
-						renderEditor();
-						notifySuccess(_('Loaded latest configuration.'));
-					} catch (e) { if (epoch === state.viewEpoch) reportCaught(e); }
+						let listResult;
+						try { listResult = await rpcApi.list(); }
+						catch (e) {
+							if (stale()) return;
+							markStaleRow(id);
+							failure = e && e.rpcFailure ? e.rpcFailure : null;
+							if (failure) { session.error = errorText(failure); notifyErrorResult(failure); }
+							else { session.error = _('The request could not be completed.'); reportCaught(e); }
+							return;
+						}
+						if (stale()) return;
+						if (!listResult || listResult.ok === false || !Array.isArray(listResult.instances)) {
+							failure = listResult || { code: 'operation_failed' };
+						} else {
+							const freshRow = listResult.instances.find(n => n && n.id === id);
+							if (!freshRow) failure = { code: 'network_not_found' };
+							else if (!freshRow.generation || !(freshRow.revision >= 1)) failure = { code: 'invalid_network_metadata' };
+							else {
+								let sourceResult;
+								try { sourceResult = await rpcApi.getSource(id); }
+								catch (e) {
+									if (stale()) return;
+									markStaleRow(id);
+									failure = e && e.rpcFailure ? e.rpcFailure : null;
+									if (failure) { session.error = errorText(failure); notifyErrorResult(failure); }
+									else { session.error = _('The request could not be completed.'); reportCaught(e); }
+									return;
+								}
+								if (stale()) return;
+								if (!sourceResult || sourceResult.ok !== true) {
+									failure = sourceResult || { code: 'operation_failed' };
+								} else if (sourceResult.generation !== freshRow.generation ||
+										sourceResult.revision !== freshRow.revision ||
+										sourceResult.rpc_port !== freshRow.rpc_port ||
+										sourceResult.enabled !== freshRow.enabled ||
+										sourceResult.label !== freshRow.label) {
+									failure = { _uiMessage: _('The network changed again while reloading the latest configuration. Reload latest and try again.') };
+								} else {
+									applyListResult(listResult);
+									session.source = sourceResult.source; session.baseSource = sourceResult.source;
+									session.label = sourceResult.label; session.baseLabel = sourceResult.label;
+									session.enabled = sourceResult.enabled; session.rpcPort = sourceResult.rpc_port;
+									session.generation = sourceResult.generation; session.revision = sourceResult.revision;
+									session.running = freshRow.running === true;
+									session.local_ready = freshRow.local_ready === true;
+									session.readiness_code = freshRow.readiness_code || null;
+									session.rowDev = freshRow.dev_name || null;
+									session.rowIpv4 = freshRow.ipv4 || null;
+									session.newSecret = ''; session.secretPolicy = 'keep';
+									session.conflict = null; session.error = null; session.validation = null;
+									session.parseErrorLine = null; session.fieldErrors = {};
+									session.peerMode = 'list'; session.bulkText = '';
+									delete state.staleIds[id];
+									applied = true;
+								}
+							}
+						}
+						if (!applied) {
+							markStaleRow(id);
+							if (failure) {
+								session.error = errorText(failure);
+								if (failure._uiMessage) notify(_('Error'), failure._uiMessage, 'error');
+								else notifyErrorResult(failure);
+							}
+						} else {
+							notifySuccess(_('Loaded latest configuration.'));
+						}
+					} finally {
+						if (state.editor === session) {
+							state.reloadingLatest = false;
+							if (!stale()) renderEditor();
+						}
+					}
 				}
 			});
 		}
@@ -2689,6 +2824,8 @@ return view.extend({
 			state.editor = null;
 			state.diag = null;
 			state.stunResult = null;
+			state.staleIds = {};
+			state.reloadingLatest = false;
 			editorEl.replaceChildren();
 			state.networks = [];
 		});

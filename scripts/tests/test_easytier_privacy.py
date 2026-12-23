@@ -169,7 +169,7 @@ class EasyTierPrivacyTests(unittest.TestCase):
         self.assertIn("row.revision >= 1", app)
         # O: hideIndicator on teardown, epoch bump on clean leave, blocked during applying
         self.assertIn("ui.hideIndicator('etm-unsaved')", app)
-        self.assertIn("if (state.applying || state.validating) return;", app)
+        self.assertIn("if (state.applying || state.validating || state.reloadingLatest) return;", app)
         # P: initial/manual refresh error state distinct from background poll
         self.assertIn("listError", app)
         self.assertIn("Could not load network status.", app)

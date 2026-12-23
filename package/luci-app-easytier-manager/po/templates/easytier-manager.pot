@@ -1351,3 +1351,11 @@ msgstr ""
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:2338
 msgid "Running instance diagnostics..."
 msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:950
+msgid "The network changed again while reloading the latest configuration. Reload latest and try again."
+msgstr ""
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:950
+msgid "The network list is out of date. Refresh network status before trying again."
+msgstr ""

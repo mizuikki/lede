@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import pexpect
 import re
 import secrets
 import shlex
@@ -173,36 +174,149 @@ echo ping_rc=$rc
     }
 
 
+def _recover_probe_console(vm: GuestVM) -> bool:
+    recover = getattr(vm, "recover_console", None)
+    if not callable(recover):
+        return False
+    try:
+        return bool(recover())
+    except Exception:
+        return False
+
+
+def _probe_guest_command(vm: GuestVM, command: str, timeout: int, phase: str):
+    """Run one guest probe without converting a serial/executor timeout into success."""
+    try:
+        result = vm.cmd(command, timeout=timeout)
+        return result, None
+    except (pexpect.TIMEOUT, TimeoutError):
+        resynchronized = _recover_probe_console(vm)
+        return None, {
+            "reason": "executor_timeout", "phase": phase,
+            "timeout_seconds": timeout, "console_resynchronized": resynchronized,
+        }
+    except pexpect.EOF:
+        resynchronized = _recover_probe_console(vm)
+        return None, {
+            "reason": "executor_eof", "phase": phase,
+            "console_resynchronized": resynchronized,
+        }
+    except Exception as error:
+        return None, {
+            "reason": "executor_error", "phase": phase,
+            "error_type": type(error).__name__,
+            "console_resynchronized": _recover_probe_console(vm),
+        }
+
+
 def wait_route_ping(vm: GuestVM, target: str, device: str, timeout: int = 30):
-    route = guest(vm, f"ip route get {shlex.quote(target)}", timeout=15)
-    route_ok = probes.route_uses_device(route, device)
+    """Wait within one finite deadline for one exact ICMP/TUN probe to succeed.
+
+    The guest loop is bounded by elapsed wall-clock time (not a fixed iteration
+    count), and the host deadline and serial timeout have separate, finite
+    failure outcomes. A timeout, routing error, executor failure or missing
+    exit code is always a structured failure; it is never accepted as success.
+    """
+    started = time.monotonic()
+    budget = max(1, int(timeout))
+    deadline = started + budget
+    route_timeout = max(1, min(15, int(deadline - time.monotonic())))
+    route_cmd = f"ip route get {shlex.quote(target)}"
+    route_res, route_failure = _probe_guest_command(vm, route_cmd, route_timeout, "route")
+    if route_failure is not None:
+        route_failure["elapsed_seconds"] = round(time.monotonic() - started, 3)
+        return {
+            "ok": False, "route_ok": False, "route": "", "device": device,
+            "ping_ok": False, "ping_rc": None, "summary": None,
+            "detail": route_failure, "output": "", "attempts": 0,
+            "deadline_reached": False,
+            "elapsed_seconds": route_failure["elapsed_seconds"],
+        }
+    route_plain = probes.strip_ansi(route_res.get("output", "")).strip()
+    if route_res.get("rc") != 0:
+        return {
+            "ok": False, "route_ok": False, "route": route_plain, "device": device,
+            "ping_ok": False, "ping_rc": None, "summary": None,
+            "detail": {"reason": "route_command_failed", "route_rc": route_res.get("rc"),
+                       "phase": "route"},
+            "output": route_plain[-400:], "attempts": 0, "deadline_reached": False,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+    route_ok = probes.route_uses_device(route_res.get("output", ""), device)
     if not route_ok:
-        return {"ok": False, "route_ok": False, "route": probes.strip_ansi(route).strip(),
-                "device": device, "ping_ok": False, "ping_rc": None, "summary": None,
-                "detail": {"reason": "route_device_mismatch"}, "output": ""}
-    command = f"""for n in $(seq 1 {timeout}); do
+        return {
+            "ok": False, "route_ok": False, "route": route_plain,
+            "device": device, "ping_ok": False, "ping_rc": None, "summary": None,
+            "detail": {"reason": "route_device_mismatch"}, "output": "",
+            "attempts": 0, "deadline_reached": False,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+    remaining = max(1, int(deadline - time.monotonic()))
+    command = f"""deadline=$(( $(date +%s) + {remaining} ))
+attempts=0
+timed_out=0
+rc=1
+while :; do
+  attempts=$((attempts + 1))
   if ping -I {shlex.quote(device)} -c 1 -W 2 {shlex.quote(target)} >/tmp/etm-ping-probe.log 2>&1; then rc=0; else rc=$?; fi
   if [ "$rc" = 0 ]; then break; fi
+  now=$(date +%s)
+  if [ "$now" -ge "$deadline" ]; then timed_out=1; break; fi
   sleep 1
 done
+if [ "$rc" -ne 0 ] && [ "$(date +%s)" -ge "$deadline" ]; then timed_out=1; fi
 cat /tmp/etm-ping-probe.log
 echo ping_rc=$rc
+echo ping_attempts=$attempts
+echo ping_deadline_reached=$timed_out
 """
-    output = guest(vm, command, timeout=timeout + 15)
+    guest_timeout = remaining + 10
+    ping_res, ping_failure = _probe_guest_command(vm, command, guest_timeout, "ping")
+    if ping_failure is not None:
+        ping_failure["elapsed_seconds"] = round(time.monotonic() - started, 3)
+        return {
+            "ok": False, "route_ok": route_ok, "route": route_plain,
+            "device": device, "ping_ok": False, "ping_rc": None, "summary": None,
+            "detail": ping_failure, "output": "", "attempts": None,
+            "deadline_reached": False,
+            "elapsed_seconds": ping_failure["elapsed_seconds"],
+        }
+    output = ping_res.get("output", "")
+    attempts_match = re.search(r"ping_attempts=([0-9]+)", probes.strip_ansi(output))
+    attempts = int(attempts_match.group(1)) if attempts_match else None
+    deadline_reached = re.search(r"ping_deadline_reached=1(?:\s|$)", probes.strip_ansi(output)) is not None
     rc = probes.parse_ping_rc(output)
+    summary = probes.parse_ping(output)
+    elapsed = round(time.monotonic() - started, 3)
+    if ping_res.get("rc") != 0:
+        return {
+            "ok": False, "route_ok": route_ok, "route": route_plain,
+            "device": device, "ping_ok": False, "ping_rc": rc, "summary": summary,
+            "detail": {"reason": "ping_command_failed", "guest_rc": ping_res.get("rc"),
+                       "phase": "ping"},
+            "output": probes.strip_ansi(output)[-400:], "attempts": attempts,
+            "deadline_reached": deadline_reached, "elapsed_seconds": elapsed,
+        }
     ping_ok, detail = probes.ping_outcome(output, rc, 1, True)
+    if not ping_ok and deadline_reached:
+        outcome_reason = detail.get("reason")
+        detail = {"reason": "probe_deadline_exceeded",
+                  "outcome_reason": outcome_reason,
+                  "rc": detail.get("rc"), "summary": detail.get("summary")}
     return {
         "ok": route_ok and ping_ok,
         "route_ok": route_ok,
-        "route": probes.strip_ansi(route).strip(),
+        "route": route_plain,
         "device": device,
         "ping_ok": ping_ok,
         "ping_rc": rc,
-        "summary": probes.parse_ping(output),
+        "summary": summary,
         "detail": detail,
         "output": probes.strip_ansi(output)[-400:],
+        "attempts": attempts,
+        "deadline_reached": deadline_reached,
+        "elapsed_seconds": elapsed,
     }
-
 
 def make_managed_source(network_id: str, hostname: str, name: str, secret: str, ipv4: str,
                         device: str, listen_port: int, rpc_port: int, peer_uris: list[str],
@@ -792,6 +906,99 @@ def browser_enable_network(browser: AdminBrowser, network_id: str):
     return json_result(raw)
 
 
+
+def browser_network_cell_geometry(browser: AdminBrowser):
+    js = r"""async page => {
+  const widths = [390, 768, 1440];
+  const results = {};
+  const url = 'http://192.168.5.1/cgi-bin/luci/admin/vpn/easytier-manager';
+  for (const width of widths) {
+    await page.setViewportSize({width, height: width === 390 ? 844 : 900});
+    await page.goto(url, {waitUntil:'networkidle'});
+    await page.locator('#etm-overview-table').waitFor({timeout:20000});
+    await page.waitForTimeout(150);
+    results[width] = await page.evaluate(() => {
+      const table = document.querySelector('#etm-overview-table');
+      const scroll = table ? table.closest('.etm-diag-table-scroll') : null;
+      const rect = el => {
+        if (!el) return null;
+        const b = el.getBoundingClientRect();
+        return {left:b.left, right:b.right, top:b.top, bottom:b.bottom, width:b.width, height:b.height};
+      };
+      const within = (child, parent) => !!child && !!parent &&
+        child.left >= parent.left - 1 && child.right <= parent.right + 1 &&
+        child.top >= parent.top - 1 && child.bottom <= parent.bottom + 1;
+      const visible = el => {
+        if (!el) return false;
+        const cs = getComputedStyle(el);
+        const b = el.getBoundingClientRect();
+        return cs.display !== 'none' && cs.visibility !== 'hidden' &&
+          parseFloat(cs.opacity || '1') > 0 && b.width > 0 && b.height > 0;
+      };
+      const clips = el => {
+        if (!el) return true;
+        const cs = getComputedStyle(el);
+        return cs.overflowX === 'hidden' || cs.overflowX === 'clip' ||
+          cs.overflowY === 'hidden' || cs.overflowY === 'clip';
+      };
+      const tableR = rect(table);
+      const scrollR = rect(scroll);
+      const rows = Array.from(document.querySelectorAll('#etm-overview-table tbody tr')).map(tr => {
+        const td = tr.querySelector('td.etm-col-network');
+        if (!td) return null;
+        const cell = td.querySelector('.etm-net-cell');
+        const name = td.querySelector('.etm-net-name');
+        const meta = td.querySelector('.etm-net-meta');
+        const tdR = rect(td), cellR = rect(cell), nameR = rect(name), metaR = rect(meta);
+        const metaText = meta ? meta.innerText.trim() : '';
+        const nameText = name ? name.innerText.trim() : '';
+        return {
+          id: metaText.split(/\s/)[0] || '',
+          nameText, metaText,
+          hasId: /^[a-z][a-z0-9_]{0,23}$/.test(metaText.split(/\s/)[0] || ''),
+          hasRevision: /· r[0-9]+\b/.test(metaText),
+          hasPort: /· :[0-9]{4,5}$/.test(metaText),
+          tdClientWidth: td.clientWidth,
+          tdScrollWidth: td.scrollWidth,
+          tdScrollLE: td.scrollWidth <= td.clientWidth + 1,
+          cellScrollLE: !!cell && cell.scrollWidth <= cell.clientWidth + 1,
+          nameScrollLE: !!name && name.scrollWidth <= name.clientWidth + 1,
+          metaScrollLE: !!meta && meta.scrollWidth <= meta.clientWidth + 1,
+          cellWithinTd: within(cellR, tdR),
+          nameWithinTd: within(nameR, tdR),
+          metaWithinTd: within(metaR, tdR),
+          tdWithinTable: within(tdR, tableR),
+          contentWithinScroll: within(nameR, scrollR) && within(metaR, scrollR),
+          nameVisible: visible(name),
+          metaVisible: visible(meta),
+          tdNotHidden: !clips(td),
+          cellNotHidden: !clips(cell),
+          nameNotHidden: !clips(name),
+          metaNotHidden: !clips(meta)
+        };
+      }).filter(Boolean);
+      return {
+        viewportWidth: window.innerWidth,
+        docWidth: document.documentElement.scrollWidth,
+        docFits: document.documentElement.scrollWidth <= window.innerWidth + 1,
+        tableClientWidth: table ? table.clientWidth : 0,
+        tableScrollWidth: table ? table.scrollWidth : 0,
+        tableFits: !!table && table.scrollWidth <= table.clientWidth + 1,
+        scrollClientWidth: scroll ? scroll.clientWidth : 0,
+        scrollScrollWidth: scroll ? scroll.scrollWidth : 0,
+        scrollFits: !!scroll && scroll.scrollWidth <= scroll.clientWidth + 1,
+        rows
+      };
+    });
+  }
+  await page.setViewportSize({width:1280, height:900});
+  await page.goto(url, {waitUntil:'networkidle'});
+  await page.locator('#etm-overview-table').waitFor({timeout:20000});
+  return JSON.stringify(results);
+}"""
+    return json_result(browser.code(js, "network-cell-geometry.js", timeout=70))
+
+
 def browser_async_regressions(browser: AdminBrowser):
     script = """async page => {
   async function delayRpc(method, id) {
@@ -877,6 +1084,287 @@ def browser_async_regressions(browser: AdminBrowser):
     applyCalls, intercepted:sourceRequest.includes('net_a')});
 }"""
     return json_result(browser.code(script, "async-regressions.js", timeout=100))
+
+
+
+def _f2_js(template: str, **values) -> str:
+    for key, value in values.items():
+        template = template.replace("__" + key + "__", json.dumps(value))
+    return template
+
+
+def browser_f2_start_stale_editor(browser: AdminBrowser, network_id: str, old_secret: str, comment: str):
+    js = _f2_js(r"""async page => {
+  await page.locator('[data-edit=__ID__]').click();
+  await page.locator('#etm-tab-toml').click();
+  const ta = page.locator('#etm-toml-source');
+  await ta.waitFor({timeout:30000});
+  const original = await ta.inputValue();
+  await ta.fill(original + '\n' + __COMMENT__ + '\n');
+  return JSON.stringify({
+    loaded: original.length > 0,
+    hasOldSecret: original.includes(__SECRET__),
+    hasLocalEdit: (await ta.inputValue()).includes(__COMMENT__),
+    header: (await page.locator('.etm-workspace-title strong').innerText()).trim()
+  });
+}""", ID=network_id, COMMENT=comment, SECRET=old_secret)
+    return json_result(browser.code(js, f"f2-start-{network_id}.js", timeout=60))
+
+
+def browser_f2_click_save_conflict(browser: AdminBrowser, expected_phrase: str, local_comment: str):
+    js = _f2_js(r"""async page => {
+  await page.locator('#etm-editor-save').click();
+  await page.waitForFunction(({phrase}) => {
+    const panel = document.querySelector('.etm-conflict-panel');
+    const banners = Array.from(document.querySelectorAll('.etm-banner-error')).map(n => n.textContent).join(' ');
+    const status = document.querySelector('#etm-status');
+    return !!panel && panel.textContent.includes('Reload latest') &&
+      (banners.includes(phrase) || panel.textContent.includes(phrase) ||
+       (status && status.textContent.includes(phrase)));
+  }, {phrase: __PHRASE__}, {timeout:60000}).catch(() => {});
+  await page.waitForFunction(() => {
+    const save = document.querySelector('#etm-editor-save');
+    return save && !save.disabled;
+  }, null, {timeout:30000}).catch(() => {});
+  await page.waitForTimeout(200);
+  const panel = page.locator('.etm-conflict-panel');
+  return JSON.stringify({
+    conflictPanel: await panel.isVisible().catch(() => false),
+    panelText: await panel.innerText().catch(() => ''),
+    bannerText: await page.locator('.etm-banner-error').first().innerText().catch(() => ''),
+    status: await page.locator('#etm-status').innerText().catch(() => ''),
+    statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
+    editorOpen: await page.locator('#etm-editor-save').count() > 0,
+    saveEnabled: !(await page.locator('#etm-editor-save').isDisabled().catch(() => true)),
+    sourceStillLocal: (await page.locator('#etm-toml-source').inputValue().catch(() => '')).includes(__COMMENT__)
+  });
+}""", PHRASE=expected_phrase, COMMENT=local_comment)
+    return json_result(browser.code(js, "f2-save-conflict.js", timeout=70))
+
+
+def browser_f2_append_local_edit(browser: AdminBrowser, comment: str):
+    js = _f2_js(r"""async page => {
+  await page.locator('#etm-tab-toml').click();
+  const ta = page.locator('#etm-toml-source');
+  await ta.waitFor({timeout:30000});
+  await ta.fill((await ta.inputValue()) + '\n' + __COMMENT__ + '\n');
+  return JSON.stringify({localEditApplied: (await ta.inputValue()).includes(__COMMENT__)});
+}""", COMMENT=comment)
+    return json_result(browser.code(js, "f2-append-edit.js", timeout=30))
+
+
+def browser_f2_reload_list_failure_and_cancel(browser: AdminBrowser):
+    js = r"""async page => {
+  const matcher = '**/*';
+  let aborted = 0;
+  const handler = async route => {
+    const body = route.request().postData() || '';
+    if (aborted === 0 && body.includes('luci.easytier-manager') &&
+        body.includes('list') && !body.includes('get_source')) {
+      aborted += 1;
+      await route.abort('failed');
+      return;
+    }
+    await route.continue();
+  };
+  await page.route(matcher, handler);
+  const reloadBtn = page.locator('.etm-conflict-panel button').filter({hasText:'Reload latest'}).first();
+  await reloadBtn.click();
+  await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active') &&
+    !!document.querySelector('#etm-confirm-ok'), null, {timeout:15000});
+  await page.locator('#etm-confirm-ok').click();
+  await page.waitForFunction(() => {
+    const panel = document.querySelector('.etm-conflict-panel');
+    const buttons = panel ? Array.from(panel.querySelectorAll('button')) : [];
+    const reload = buttons.find(b => b.textContent.includes('Reload latest'));
+    const status = document.querySelector('#etm-status');
+    const banner = document.querySelector('.etm-banner-error');
+    return !!panel && !!reload && !reload.disabled &&
+      ((status && status.classList.contains('alert-message-error')) || !!banner);
+  }, null, {timeout:30000}).catch(() => {});
+  await page.waitForTimeout(200);
+  const failure = {
+    panelVisible: await page.locator('.etm-conflict-panel').isVisible().catch(() => false),
+    reloadEnabled: !(await page.locator('.etm-conflict-panel button').filter({hasText:'Reload latest'}).first().isDisabled().catch(() => true)),
+    statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
+    status: await page.locator('#etm-status').innerText().catch(() => ''),
+    banner: await page.locator('.etm-banner-error').first().innerText().catch(() => ''),
+    sourceStillLocal: (await page.locator('#etm-toml-source').inputValue().catch(() => '')).includes('# stale local edit')
+  };
+  await page.unroute(matcher, handler);
+  await reloadBtn.click();
+  await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active') &&
+    !!document.querySelector('#etm-confirm-ok'), null, {timeout:15000});
+  await page.locator('#etm-confirm-cancel').click();
+  await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {timeout:15000});
+  await page.waitForTimeout(200);
+  const cancel = {
+    overwriteModalClosed: !(await page.evaluate(() => document.body.classList.contains('modal-overlay-active'))),
+    editorStillOpen: await page.locator('#etm-editor-save').count() > 0,
+    conflictPanelVisible: await page.locator('.etm-conflict-panel').isVisible().catch(() => false),
+    sourceStillLocal: (await page.locator('#etm-toml-source').inputValue().catch(() => '')).includes('# stale local edit')
+  };
+  return JSON.stringify({abortedListRequests: aborted, failure, cancel});
+}"""
+    return json_result(browser.code(js, "f2-reload-failure-cancel.js", timeout=70))
+
+
+def browser_f2_reload_after_concurrent_change(browser: AdminBrowser):
+    js = r"""async page => {
+  const matcher = '**/*';
+  let held = 0;
+  const handler = async route => {
+    const body = route.request().postData() || '';
+    if (body.includes('get_source') && body.includes('list')) {
+      // get_source request may carry only the method and id; match method alone.
+    }
+    if (body.includes('get_source')) {
+      held += 1;
+      await new Promise(resolve => setTimeout(resolve, 8000));
+    }
+    await route.continue();
+  };
+  const rpcMethods = [];
+  const onRequest = request => {
+    const body = request.postData() || '';
+    if (!body.includes('luci.easytier-manager')) return;
+    let parsed;
+    try { parsed = JSON.parse(body); } catch (e) { return; }
+    const calls = Array.isArray(parsed) ? parsed : [parsed];
+    for (const call of calls) {
+      const params = call && Array.isArray(call.params) ? call.params : [];
+      for (let i = 0; i + 1 < params.length; i++) {
+        if (params[i] === 'luci.easytier-manager' && typeof params[i + 1] === 'string' &&
+            !rpcMethods.includes(params[i + 1])) rpcMethods.push(params[i + 1]);
+      }
+    }
+  };
+  page.on('request', onRequest);
+  await page.route(matcher, handler);
+  await page.locator('.etm-conflict-panel button').filter({hasText:'Reload latest'}).first().click();
+  await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active') &&
+    !!document.querySelector('#etm-confirm-ok'), null, {timeout:15000});
+  await page.locator('#etm-confirm-ok').click();
+  await page.waitForFunction(() => {
+    const panel = document.querySelector('.etm-conflict-panel');
+    const buttons = panel ? Array.from(panel.querySelectorAll('button')) : [];
+    const reload = buttons.find(b => b.textContent.includes('Reload latest'));
+    const banners = Array.from(document.querySelectorAll('.etm-banner-error')).map(n => n.textContent).join(' ');
+    return !!panel && !!reload && !reload.disabled && banners.includes('changed again');
+  }, null, {timeout:35000}).catch(() => {});
+  await page.waitForTimeout(200);
+  await page.unroute(matcher, handler);
+  page.off('request', onRequest);
+  const result = {
+    heldGetSourceRequests: held,
+    conflictPanelVisible: await page.locator('.etm-conflict-panel').isVisible().catch(() => false),
+    bannerText: await page.locator('.etm-banner-error').first().innerText().catch(() => ''),
+    reloadEnabled: !(await page.locator('.etm-conflict-panel button').filter({hasText:'Reload latest'}).first().isDisabled().catch(() => true)),
+    rpcMethods,
+    sourceStillLocal: (await page.locator('#etm-toml-source').inputValue().catch(() => '')).includes('# stale local edit'),
+    sourceHasReplacement: (await page.locator('#etm-toml-source').inputValue().catch(() => '')).includes('accept-f2-new')
+  };
+  return JSON.stringify(result);
+}"""
+    return json_result(browser.code(js, "f2-reload-third-change.js", timeout=85))
+
+
+def browser_f2_reload_success(browser: AdminBrowser, network_id: str, expected_label: str,
+                              expected_secret: str, stale_comment: str):
+    js = _f2_js(r"""async page => {
+  const rpcMethods = [];
+  const onRequest = request => {
+    const body = request.postData() || '';
+    if (!body.includes('luci.easytier-manager')) return;
+    let parsed;
+    try { parsed = JSON.parse(body); } catch (e) { return; }
+    const calls = Array.isArray(parsed) ? parsed : [parsed];
+    for (const call of calls) {
+      const params = call && Array.isArray(call.params) ? call.params : [];
+      for (let i = 0; i + 1 < params.length; i++) {
+        if (params[i] === 'luci.easytier-manager' && typeof params[i + 1] === 'string' &&
+            !rpcMethods.includes(params[i + 1])) rpcMethods.push(params[i + 1]);
+      }
+    }
+  };
+  page.on('request', onRequest);
+  await page.locator('.etm-conflict-panel button').filter({hasText:'Reload latest'}).first().click();
+  await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active') &&
+    !!document.querySelector('#etm-confirm-ok'), null, {timeout:15000});
+  await page.locator('#etm-confirm-ok').click();
+  await page.waitForFunction(({label, secret, id}) => {
+    const ta = document.querySelector('#etm-toml-source');
+    const title = document.querySelector('.etm-workspace-title strong');
+    const meta = document.querySelector('.etm-workspace-title span.etm-muted');
+    return !document.querySelector('.etm-conflict-panel') && !!ta && ta.value.includes(secret) &&
+      !!title && title.textContent.includes(label) && !!meta && meta.textContent.includes(id);
+  }, {label: __LABEL__, secret: __SECRET__, id: __ID__}, {timeout:60000}).catch(() => {});
+  await page.waitForFunction(() => {
+    const save = document.querySelector('#etm-editor-save');
+    return save && !save.disabled;
+  }, null, {timeout:30000}).catch(() => {});
+  await page.waitForTimeout(200);
+  page.off('request', onRequest);
+  const value = await page.locator('#etm-toml-source').inputValue().catch(() => '');
+  const result = {
+    conflictGone: await page.locator('.etm-conflict-panel').count() === 0,
+    sourceHasNewSecret: value.includes(__SECRET__),
+    sourceHasStaleComment: value.includes(__STALE__),
+    sourceLength: value.length,
+    headerLabel: (await page.locator('.etm-workspace-title strong').innerText().catch(() => '')).trim(),
+    headerMeta: (await page.locator('.etm-workspace-title span.etm-muted').innerText().catch(() => '')).trim(),
+    bannerErrors: await page.locator('.etm-banner-error').count(),
+    status: await page.locator('#etm-status').innerText().catch(() => ''),
+    statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
+    rpcMethods
+  };
+  return JSON.stringify(result);
+}""", LABEL=expected_label, SECRET=expected_secret, ID=network_id, STALE=stale_comment)
+    return json_result(browser.code(js, "f2-reload-success.js", timeout=80))
+
+
+def browser_f2_back_and_delete(browser: AdminBrowser, network_id: str, expected_label: str):
+    js = _f2_js(r"""async page => {
+  await page.locator('#etm-back-overview').click();
+  await page.waitForFunction(({id, label}) => {
+    const edit = document.querySelector('[data-edit="' + id + '"]');
+    const row = edit ? edit.closest('tr') : null;
+    return !document.querySelector('#etm-back-overview') && !!row &&
+      row.textContent.includes(label) && !document.body.classList.contains('modal-overlay-active');
+  }, {id: __ID__, label: __LABEL__}, {timeout:15000}).catch(() => {});
+  await page.waitForTimeout(200);
+  const row = page.locator('tr').filter({has: page.locator('[data-edit="' + __ID__ + '"]')}).first();
+  const rowText = await row.innerText().catch(() => '');
+  const metadata = await row.locator('.etm-net-meta').innerText().catch(() => '');
+  await page.locator('[data-menu="' + __ID__ + '"]').click();
+  await page.locator('.etm-dropdown-menu button').filter({hasText:'Delete'}).last().click();
+  await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active') &&
+    !!document.querySelector('#etm-confirm-ok'), null, {timeout:15000});
+  await page.locator('#etm-status').evaluate(el => { el.textContent = ''; el.classList.remove('alert-message-error'); });
+  await page.locator('#etm-confirm-ok').click();
+  await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {timeout:15000});
+  let failed = false;
+  let rowGone = false;
+  for (let attempt = 0; attempt < 120; attempt++) {
+    failed = await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false);
+    rowGone = (await page.locator('[data-edit="' + __ID__ + '"]').count()) === 0 &&
+      (await page.locator('[data-menu="' + __ID__ + '"]').count()) === 0;
+    if (failed || rowGone) break;
+    await page.waitForTimeout(250);
+  }
+  await page.waitForTimeout(200);
+  return JSON.stringify({
+    rowText, metadata,
+    deleteCompleted: !failed && rowGone,
+    deleteFailed: failed,
+    deleteRowGone: rowGone,
+    deleteStatus: await page.locator('#etm-status').innerText().catch(() => ''),
+    persistentModalCount: await page.locator('.modal').count(),
+    overlayOpen: await page.evaluate(() => document.body.classList.contains('modal-overlay-active')),
+    backButtonPresent: await page.locator('#etm-back-overview').count() > 0
+  });
+}""", ID=network_id, LABEL=expected_label)
+    return json_result(browser.code(js, f"f2-back-delete-{network_id}.js", timeout=80))
 
 
 def browser_chain_action(browser: AdminBrowser, id: str, index: int, action: int):
@@ -989,6 +1477,8 @@ def main():
     secret_a = "synthetic-only-a-" + secrets.token_hex(12)
     secret_b = "synthetic-only-b-" + secrets.token_hex(12)
     secret_c = "synthetic-only-c-" + secrets.token_hex(12)
+    secret_f2_old = "synthetic-only-f2-old-" + secrets.token_hex(12)
+    secret_f2_new = "synthetic-only-f2-new-" + secrets.token_hex(12)
     raw = WORK / "disks/candidate.raw"
     router_disk, peer_disk = WORK / "disks/router.qcow2", WORK / "disks/peer.qcow2"
     router_vars, peer_vars = WORK / "disks/router-vars.fd", WORK / "disks/peer-vars.fd"
@@ -1542,7 +2032,7 @@ uci commit firewall
         ping_a = ping_probe(router, "10.144.0.2", "et_net_a", 3, True)
         record("A reaches its synthetic peer over the exact EasyTier device", ping_a["ok"], ping_a)
 
-        b_created = browser_create(browser, {"id":"net_b","label":"Synthetic B","name":"accept-b","secret":secret_b,
+        b_created = browser_create(browser, {"id":"net_b","label":"Synthetic B with a deliberately long display label","name":"accept-b","secret":secret_b,
             "address":"10.145.0.1/24","device":"et_net_b","rpc_port":15902,"listen_port":11020,
             "peer":"tcp://198.51.100.20:11020\nudp://198.51.100.20:11020"})
         b_created["stun"] = browser_disable_stun(browser, "net_b")
@@ -1551,12 +2041,186 @@ uci commit firewall
                not b_created["failed"] and b_created["selected"] and
                any(row["id"] == "net_b" and row["rpc_port"] == 15902 for row in b_rows),
                {"browser": b_created, "backend": b_rows})
+        geometry = browser_network_cell_geometry(browser)
+        geometry_rows = [row for width in ("390", "768", "1440") for row in geometry.get(width, {}).get("rows", [])]
+        geometry_ok = (
+            all(geometry.get(width, {}).get("viewportWidth") == int(width) for width in ("390", "768", "1440")) and
+            all(geometry.get(width, {}).get("docFits") and geometry.get(width, {}).get("tableFits") and
+                geometry.get(width, {}).get("scrollFits") for width in ("390", "768", "1440")) and
+            len(geometry_rows) == 6 and
+            {row.get("id") for row in geometry_rows} == {"net_a", "net_b"} and
+            any("deliberately long" in row.get("nameText", "") for row in geometry_rows) and
+            all(row.get("hasId") and row.get("hasRevision") and row.get("hasPort") and
+                row.get("tdScrollLE") and row.get("cellScrollLE") and row.get("nameScrollLE") and
+                row.get("metaScrollLE") and row.get("cellWithinTd") and row.get("nameWithinTd") and
+                row.get("metaWithinTd") and row.get("tdWithinTable") and row.get("contentWithinScroll") and
+                row.get("nameVisible") and row.get("metaVisible") and
+                row.get("tdNotHidden") and row.get("cellNotHidden") and row.get("nameNotHidden") and
+                row.get("metaNotHidden") for row in geometry_rows))
+        record("real browser overview Network cell geometry and metadata stay visible at 390, 768 and 1440",
+               geometry_ok, geometry)
         async_cases = browser_async_regressions(browser)
         record("real browser discards cross-network and privacy-mode late responses",
                async_cases["lateSourceDiscarded"] and async_cases["privacySourceDiscarded"] and
                async_cases["staleDiagnosisDiscarded"] and async_cases["intercepted"], async_cases)
         record("real browser serializes apply while a request is pending",
                async_cases["controlsLocked"] and async_cases["applyCalls"] == 1, async_cases)
+
+        # F2 regression: two authenticated admins, same-ID delete/recreate, stale editor
+        # conflict, list failure retry, cancel, a third concurrent change during reload,
+        # revision conflict, synced row, and immediate overview delete without Refresh.
+        f2_id = "net_recreated"
+        f2_old_label = "Old F2 label"
+        f2_new_label = "Recreated F2"
+        f2_third_label = "Third concurrent label"
+        f2_final_label = "Final F2 label"
+        f2_local_comment = "# stale local edit"
+        f2_second_comment = "# second stale local edit"
+        other_tokens_before = {nid: rpc_tokens(router, nid) for nid in ("net_a", "net_b")}
+        other_hashes_before = guest(router, "sha256sum /etc/easytier-manager/active/net_a.toml /etc/easytier-manager/active/net_b.toml /etc/easytier-manager/last_good/net_a.toml /etc/easytier-manager/last_good/net_b.toml")
+        f2_old_created = browser_create(browser, {
+            "id": f2_id, "label": f2_old_label, "name": "accept-f2-old",
+            "secret": secret_f2_old, "address": "10.163.0.1/24", "device": "et_f2_old",
+            "rpc_port": 15941, "listen_port": 11061, "peer": ""})
+        f2_open = browser_f2_start_stale_editor(browser, f2_id, secret_f2_old, f2_local_comment)
+        f2_admin2 = AdminBrowser("easytier-manager-f2-admin2-" + secrets.token_hex(4))
+        f2_admin2.open("http://192.168.5.1/cgi-bin/luci/")
+        f2_login2 = browser_login(f2_admin2, password)
+        f2_delete_old = browser_delete_network(f2_admin2, f2_id)
+        f2_new_created = browser_create(f2_admin2, {
+            "id": f2_id, "label": f2_new_label, "name": "accept-f2-new",
+            "secret": secret_f2_new, "address": "10.164.0.1/24", "device": "et_f2_new",
+            "rpc_port": 15942, "listen_port": 11062, "peer": ""})
+        f2_admin2.close()
+        f2_gen_before, f2_rev_before = rpc_tokens(router, f2_id)
+        f2_active_hash_before = guest(router, "sha256sum /etc/easytier-manager/active/net_recreated.toml | awk '{print $1}'").strip()
+        f2_save1 = browser_f2_click_save_conflict(browser, "deleted and recreated", "# stale local edit")
+        f2_gen_after_save, f2_rev_after_save = rpc_tokens(router, f2_id)
+        f2_active_hash_after_save = guest(router, "sha256sum /etc/easytier-manager/active/net_recreated.toml | awk '{print $1}'").strip()
+        f2_save1_text = " ".join((f2_save1.get("panelText", ""), f2_save1.get("bannerText", ""), f2_save1.get("status", "")))
+        f2_save1_ok = (
+            f2_old_created.get("selected") and not f2_old_created.get("failed") and
+            f2_open.get("loaded") and f2_open.get("hasOldSecret") and f2_open.get("hasLocalEdit") and
+            "admin/vpn/easytier-manager" in f2_login2.get("url", "") and not f2_login2.get("errors") and
+            f2_delete_old.get("completed") and not f2_delete_old.get("failed") and
+            f2_new_created.get("selected") and not f2_new_created.get("failed") and
+            re.fullmatch(r"[0-9a-f]{16}", f2_gen_before or "") is not None and f2_rev_before == 1 and
+            f2_save1.get("conflictPanel") is True and f2_save1.get("editorOpen") is True and
+            f2_save1.get("saveEnabled") is True and f2_save1.get("sourceStillLocal") is True and
+            "deleted and recreated" in f2_save1_text.lower() and
+            f2_gen_after_save == f2_gen_before and f2_rev_after_save == f2_rev_before and
+            f2_active_hash_after_save == f2_active_hash_before)
+        record("real dual-admin same-ID delete/recreate rejects stale editor save without mutating the new network",
+               f2_save1_ok, {"open": f2_open, "deleteOld": f2_delete_old, "newCreate": f2_new_created,
+                             "saveConflict": f2_save1, "newGenerationKept": f2_gen_after_save == f2_gen_before,
+                             "newRevisionKept": f2_rev_after_save == f2_rev_before,
+                             "activeFileKept": f2_active_hash_after_save == f2_active_hash_before})
+
+        f2_list_fail = browser_f2_reload_list_failure_and_cancel(browser)
+        third_payload = {"id": f2_id, "label": f2_third_label,
+                         "expected_generation": f2_gen_before, "expected_revision": f2_rev_before}
+        third_cmd = "ubus call luci.easytier-manager set_label " + shlex.quote(json.dumps(third_payload))
+        third_launcher = f"""cat > /tmp/f2-third-change.sh <<'EOF'
+#!/bin/sh
+sleep 4
+{third_cmd} > /tmp/f2-third-change.json 2>&1
+EOF
+chmod 0755 /tmp/f2-third-change.sh
+rm -f /tmp/f2-third-change.json /tmp/f2-third-change.pid
+start-stop-daemon -S -b -m -p /tmp/f2-third-change.pid -x /bin/sh -- /tmp/f2-third-change.sh
+"""
+        guest(router, third_launcher)
+        f2_third = browser_f2_reload_after_concurrent_change(browser)
+        third_raw = guest(router, "for n in $(seq 1 40); do test -s /tmp/f2-third-change.json && break; sleep 0.25; done; cat /tmp/f2-third-change.json 2>/dev/null || true")
+        try:
+            third_reply = json.loads(third_raw)
+        except Exception:
+            third_reply = {}
+        f2_gen_third, f2_rev_third = rpc_tokens(router, f2_id)
+        f2_active_hash_third = guest(router, "sha256sum /etc/easytier-manager/active/net_recreated.toml | awk '{print $1}'").strip()
+        f2_reload_third = browser_f2_reload_success(browser, f2_id, f2_third_label, secret_f2_new, "# stale local edit")
+        f2_append = browser_f2_append_local_edit(browser, f2_second_comment)
+        final_payload = {"id": f2_id, "label": f2_final_label,
+                         "expected_generation": f2_gen_before, "expected_revision": f2_rev_third}
+        f2_final_rpc = json.loads(guest(router, "ubus call luci.easytier-manager set_label " + shlex.quote(json.dumps(final_payload)), timeout=30))
+        f2_gen_final, f2_rev_final = rpc_tokens(router, f2_id)
+        f2_active_hash_final = guest(router, "sha256sum /etc/easytier-manager/active/net_recreated.toml | awk '{print $1}'").strip()
+        f2_save2 = browser_f2_click_save_conflict(browser, "modified by another administrator", "# second stale local edit")
+        f2_gen_after_save2, f2_rev_after_save2 = rpc_tokens(router, f2_id)
+        f2_active_hash_after_save2 = guest(router, "sha256sum /etc/easytier-manager/active/net_recreated.toml | awk '{print $1}'").strip()
+        f2_save2_text = " ".join((f2_save2.get("panelText", ""), f2_save2.get("bannerText", ""), f2_save2.get("status", "")))
+        f2_reload_final = browser_f2_reload_success(browser, f2_id, f2_final_label, secret_f2_new, "# second stale local edit")
+        f2_reload_final["delete"] = browser_f2_back_and_delete(browser, f2_id, f2_final_label)
+        f2_rows_after = json.loads(guest(router, "ubus call luci.easytier-manager list '{}'"))["instances"]
+        f2_absent = not any(row["id"] == f2_id for row in f2_rows_after)
+        f2_files_absent = guest(router, """test ! -e /etc/easytier-manager/active/net_recreated.toml &&
+test ! -e /etc/easytier-manager/last_good/net_recreated.toml && ! uci -q get easytier_manager.net_recreated >/dev/null &&
+test ! -e /etc/easytier-manager/pending/net_recreated && echo f2-clean""")
+        other_tokens_after = {nid: rpc_tokens(router, nid) for nid in ("net_a", "net_b")}
+        other_hashes_after = guest(router, "sha256sum /etc/easytier-manager/active/net_a.toml /etc/easytier-manager/active/net_b.toml /etc/easytier-manager/last_good/net_a.toml /etc/easytier-manager/last_good/net_b.toml")
+        read_only_methods = {"list", "get_source"}
+        third_methods = set(f2_third.get("rpcMethods", []))
+        reload_third_methods = set(f2_reload_third.get("rpcMethods", []))
+        reload_final_methods = set(f2_reload_final.get("rpcMethods", []))
+        f2_recovery_ok = (
+            f2_list_fail.get("abortedListRequests") == 1 and
+            f2_list_fail.get("failure", {}).get("panelVisible") is True and
+            f2_list_fail.get("failure", {}).get("reloadEnabled") is True and
+            f2_list_fail.get("failure", {}).get("statusError") is True and
+            f2_list_fail.get("failure", {}).get("sourceStillLocal") is True and
+            bool(f2_list_fail.get("failure", {}).get("status", "").strip() or f2_list_fail.get("failure", {}).get("banner", "").strip()) and
+            f2_list_fail.get("cancel", {}).get("overwriteModalClosed") is True and
+            f2_list_fail.get("cancel", {}).get("editorStillOpen") is True and
+            f2_list_fail.get("cancel", {}).get("conflictPanelVisible") is True and
+            f2_list_fail.get("cancel", {}).get("sourceStillLocal") is True and
+            f2_third.get("heldGetSourceRequests") == 1 and
+            f2_third.get("conflictPanelVisible") is True and
+            "changed again" in f2_third.get("bannerText", "") and
+            f2_third.get("reloadEnabled") is True and
+            third_methods <= read_only_methods and
+            f2_third.get("sourceStillLocal") is True and f2_third.get("sourceHasReplacement") is False and
+            third_reply.get("ok") is True and third_reply.get("label") == f2_third_label and
+            third_reply.get("revision") == f2_rev_before + 1 and
+            f2_rev_third == f2_rev_before + 1 and
+            f2_active_hash_third == f2_active_hash_before and
+            f2_reload_third.get("conflictGone") is True and
+            f2_reload_third.get("sourceHasNewSecret") is True and
+            f2_reload_third.get("sourceHasStaleComment") is False and
+            f2_reload_third.get("headerLabel") == f2_third_label and
+            ("r" + str(f2_rev_third)) in f2_reload_third.get("headerMeta", "") and
+            f2_reload_third.get("bannerErrors") == 0 and f2_reload_third.get("statusError") is False and
+            reload_third_methods <= read_only_methods and
+            f2_append.get("localEditApplied") is True and
+            f2_final_rpc.get("ok") is True and f2_final_rpc.get("revision") == f2_rev_third + 1 and
+            f2_rev_final == f2_rev_third + 1 and
+            f2_active_hash_final == f2_active_hash_before and
+            f2_save2.get("conflictPanel") is True and f2_save2.get("sourceStillLocal") is True and
+            f2_save2.get("saveEnabled") is True and
+            "modified by another administrator" in f2_save2_text.lower() and
+            f2_gen_after_save2 == f2_gen_before and f2_rev_after_save2 == f2_rev_final and
+            f2_active_hash_after_save2 == f2_active_hash_before and
+            f2_reload_final.get("conflictGone") is True and
+            f2_reload_final.get("sourceHasNewSecret") is True and
+            f2_reload_final.get("sourceHasStaleComment") is False and
+            f2_reload_final.get("headerLabel") == f2_final_label and
+            ("r" + str(f2_rev_final)) in f2_reload_final.get("headerMeta", "") and
+            reload_final_methods <= read_only_methods and
+            f2_reload_final.get("delete", {}).get("deleteCompleted") is True and
+            f2_reload_final.get("delete", {}).get("deleteFailed") is False and
+            f2_reload_final.get("delete", {}).get("deleteRowGone") is True and
+            f2_reload_final.get("delete", {}).get("backButtonPresent") is False and
+            f2_final_label in f2_reload_final.get("delete", {}).get("rowText", "") and
+            "15942" in f2_reload_final.get("delete", {}).get("metadata", "") and
+            f2_absent and "f2-clean" in f2_files_absent and
+            other_tokens_after == other_tokens_before and other_hashes_after == other_hashes_before)
+        record("real browser reload-latest failure retry, cancel, concurrent change, revision conflict and immediate overview delete succeed",
+               f2_recovery_ok,
+               {"listFailureCancel": f2_list_fail, "thirdChange": f2_third, "thirdReplyOk": third_reply.get("ok"),
+                "thirdRevision": third_reply.get("revision"), "reloadThird": f2_reload_third,
+                "revisionConflictSave": f2_save2, "reloadFinal": f2_reload_final,
+                "backendAbsent": f2_absent, "filesClean": f2_files_absent,
+                "otherNetworksUnchanged": other_tokens_after == other_tokens_before and other_hashes_after == other_hashes_before})
+
         b_acl_source = browser_chain_action(browser, "net_b", 0, 1)
         b_acl_apply = browser_apply(browser, True)
         _gen_b0, _rev_b0 = rpc_tokens(router, "net_b")

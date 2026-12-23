@@ -1026,3 +1026,11 @@ msgstr "不存在 [network_identity] 段，无密钥可移除。"
 #: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:2338
 msgid "Running instance diagnostics..."
 msgstr "正在运行实例诊断…"
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:950
+msgid "The network changed again while reloading the latest configuration. Reload latest and try again."
+msgstr "重新加载最新配置期间网络再次发生变化。请再次点击“重新加载最新配置”并重试。"
+
+#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:950
+msgid "The network list is out of date. Refresh network status before trying again."
+msgstr "网络列表已过期。请先刷新网络状态再重试。"

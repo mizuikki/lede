@@ -129,6 +129,7 @@
   font-weight: 600;
   color: var(--text-color-highest, inherit);
   overflow-wrap: anywhere;
+  white-space: normal;
   max-width: 300px;
 }
 
@@ -138,6 +139,7 @@
   color: var(--text-color-medium, inherit);
   margin-top: 2px;
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .etm-mono {
@@ -255,10 +257,22 @@
   gap: 6px;
 }
 
+.etm-col-network {
+  min-width: 0;
+}
+
 .etm-net-cell {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.etm-net-cell .etm-net-name,
+.etm-net-cell .etm-net-meta {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .etm-diag-table-scroll {
@@ -1016,6 +1030,28 @@
     justify-content: flex-start;
     flex-wrap: wrap;
   }
+  table.etm-responsive-table tbody td.etm-col-network {
+    align-items: flex-start;
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: nowrap;
+    white-space: normal;
+  }
+
+  table.etm-responsive-table tbody td.etm-col-network > .etm-net-cell {
+    flex: 1 1 0;
+    align-items: flex-end;
+    min-width: 0;
+    max-width: 100%;
+    text-align: right;
+  }
+
+  table.etm-responsive-table tbody td.etm-col-network .etm-net-name,
+  table.etm-responsive-table tbody td.etm-col-network .etm-net-meta {
+    min-width: 0;
+    max-width: 100%;
+  }
+
   .etm-net-cell {
     align-items: flex-end;
     text-align: right;
