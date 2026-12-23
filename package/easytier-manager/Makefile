@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=easytier-manager
-PKG_VERSION:=2.0.1
+PKG_VERSION:=2.0.2
 PKG_RELEASE:=1
 PKG_LICENSE:=Proprietary MIT
 PKG_LICENSE_FILES:=src/LICENSE.tomlc17
@@ -13,7 +13,7 @@ define Package/easytier-manager
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Multi-instance EasyTier service and manager RPC backend
-  DEPENDS:=+easytier-noweb +ip-full +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-uci
+  DEPENDS:=+easytier-noweb +ip-full +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-uloop
 endef
 
 define Package/easytier-manager/description

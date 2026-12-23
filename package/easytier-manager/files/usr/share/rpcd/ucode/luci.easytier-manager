@@ -1,6 +1,7 @@
 "use strict";
 
 import * as fs from 'fs';
+import * as uloop from 'uloop';
 import { cursor } from 'uci';
 
 const cfg = 'easytier_manager';
@@ -14,6 +15,13 @@ const stale_lock_dir = lock_dir + '.stale';
 const tmp_parent = '/var/run/easytier-manager';
 const tmp_dir = tmp_parent + '/tmp';
 const max_source = 65536;
+const stun_timeout_seconds = 12;
+const stun_kill_after_seconds = 2;
+const stun_watchdog_ms = (stun_timeout_seconds + stun_kill_after_seconds + 1) * 1000;
+const stun_max_output = 65536;
+const stun_max_waiters = 16;
+
+let stun_probe = null;
 
 let core_version_cache = null;
 let core_version_cache_loaded = false;
@@ -273,6 +281,146 @@ function public_stun(value) {
 	return result;
 }
 
+function stun_failure(reason, message) {
+	return failure('stun_failed', message, { reason: reason, timeout_seconds: stun_timeout_seconds });
+}
+
+function finish_stun_probe(response) {
+	let probe = stun_probe;
+	if (!probe || probe.done) return;
+	probe.done = true;
+	stun_probe = null;
+	if (probe.timer) {
+		try { probe.timer.cancel(); } catch (e) {}
+		probe.timer = null;
+	}
+	if (probe.proc) {
+		try { probe.proc.delete(); } catch (e) {}
+		probe.proc = null;
+	}
+	if (probe.rfp) {
+		try { probe.rfp.close(); } catch (e) {}
+		probe.rfp = null;
+	}
+	for (let waiter in probe.waiters) {
+		try { waiter.reply(response); } catch (e) {}
+	}
+}
+
+function start_stun_probe(request) {
+	let deferred = request.defer();
+	if (stun_probe && !stun_probe.done) {
+		if (length(stun_probe.waiters) >= stun_max_waiters) {
+			request.reply(stun_failure('probe_busy', 'Another global STUN probe is already running. Try again shortly.'));
+			return null;
+		}
+		push(stun_probe.waiters, request);
+		return deferred;
+	}
+
+	let pipes = fs.pipe();
+	if (!pipes || length(pipes) != 2) {
+		request.reply(stun_failure('exec_failed', 'The global STUN probe could not start.'));
+		return null;
+	}
+	let rfp = pipes[0];
+	let wfp = pipes[1];
+	let probe = {
+		done: false,
+		waiters: [ request ],
+		rfp: rfp,
+		proc: null,
+		timer: null,
+		pid: null
+	};
+	stun_probe = probe;
+
+	let args = [
+		'-k', '' + stun_kill_after_seconds,
+		'' + stun_timeout_seconds,
+		'/usr/bin/easytier-cli', '-o', 'json', 'stun'
+	];
+
+	let proc = uloop.process('/usr/bin/timeout', args, null, function (exitcode) {
+		try {
+			if (probe.done) return;
+			let output = '';
+			if (probe.rfp) {
+				try { output = probe.rfp.read(stun_max_output + 1) || ''; }
+				catch (e) { output = ''; }
+			}
+			if (exitcode == 124 || exitcode == 137) {
+				finish_stun_probe(stun_failure('timeout', 'The global STUN probe timed out.'));
+				return;
+			}
+			if (exitcode != 0) {
+				finish_stun_probe(stun_failure('exec_failed', 'The global STUN probe failed to execute.'));
+				return;
+			}
+			if (length(output) > stun_max_output) {
+				finish_stun_probe(stun_failure('invalid_json', 'The global STUN probe returned invalid JSON.'));
+				return;
+			}
+			if (trim(output) == '') {
+				finish_stun_probe(stun_failure('empty_output', 'The global STUN probe returned no output.'));
+				return;
+			}
+			let parsed = null;
+			try { parsed = json(output); }
+			catch (e) { parsed = null; }
+			let result = public_stun(parsed);
+			if (!result) {
+				finish_stun_probe(stun_failure('invalid_json', 'The global STUN probe returned invalid JSON.'));
+				return;
+			}
+			finish_stun_probe({ ok: true, result: result });
+		}
+		catch (e) {
+			finish_stun_probe(stun_failure('exec_failed', 'The global STUN probe failed to execute.'));
+		}
+	}, function () {
+		try {
+			rfp.close();
+			fs.dup2(wfp.fileno(), 1);
+			wfp.close();
+			let devnull_in = fs.open('/dev/null', 'r');
+			if (devnull_in) {
+				fs.dup2(devnull_in.fileno(), 0);
+				devnull_in.close();
+			}
+			let devnull_err = fs.open('/dev/null', 'w');
+			if (devnull_err) {
+				fs.dup2(devnull_err.fileno(), 2);
+				devnull_err.close();
+			}
+		}
+		catch (e) {}
+	});
+
+	try { wfp.close(); } catch (e) {}
+
+	if (!proc) {
+		finish_stun_probe(stun_failure('exec_failed', 'The global STUN probe could not start.'));
+		return null;
+	}
+
+	probe.proc = proc;
+	try { probe.pid = proc.pid(); } catch (e) { probe.pid = null; }
+	probe.timer = uloop.timer(stun_watchdog_ms, function () {
+		try {
+			if (probe.done) return;
+			if (probe.pid && probe.pid > 1) {
+				let killer = fs.popen('/bin/kill -KILL ' + int(probe.pid) + ' 2>/dev/null', 'r');
+				if (killer) { killer.read('all'); killer.close(); }
+			}
+			finish_stun_probe(stun_failure('timeout', 'The global STUN probe timed out.'));
+		}
+		catch (e) {
+			finish_stun_probe(stun_failure('timeout', 'The global STUN probe timed out.'));
+		}
+	});
+	return deferred;
+}
 
 function safe_diagnostic(name, callback, fallback, errors, is_failure) {
 	let value = null;
@@ -1613,10 +1761,8 @@ const methods = {
 	},
 	stun: {
 		args: {},
-		call: function () {
-			let result = public_stun(read_json_command('/usr/bin/timeout 5 /usr/bin/easytier-cli -o json stun 2>/dev/null'));
-			return result ? { ok: true, result: result } :
-				failure('stun_failed', 'The global STUN probe timed out or the current network is unreachable.');
+		call: function (request) {
+			return start_stun_probe(request);
 		}
 	}
 };

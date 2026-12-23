@@ -329,15 +329,43 @@ class ManagerRegressionContracts(unittest.TestCase):
         self.assertIn("load_boot_network", init)
         self.assertIn("record_start_failure network_start_failed", init)
 
-    def test_release_versions_are_coordinated_at_2_0_1(self):
+    def test_release_versions_are_coordinated_at_2_0_2(self):
         manager = (ROOT / "package/easytier-manager/Makefile").read_text()
         luci = (ROOT / "package/luci-app-easytier-manager/Makefile").read_text()
-        self.assertIn("PKG_VERSION:=2.0.1", manager)
-        self.assertIn("PKG_VERSION:=2.0.1", luci)
-        self.assertIn("PKG_PO_VERSION:=2.0.1", luci)
+        self.assertIn("PKG_VERSION:=2.0.2", manager)
+        self.assertIn("PKG_VERSION:=2.0.2", luci)
+        self.assertIn("PKG_PO_VERSION:=2.0.2", luci)
         for rel in ("po/templates/easytier-manager.pot", "po/zh_Hans/easytier-manager.po"):
             text = (ROOT / "package/luci-app-easytier-manager" / rel).read_text()
-            self.assertIn("Project-Id-Version: luci-app-easytier-manager 2.0.1", text)
+            self.assertIn("Project-Id-Version: luci-app-easytier-manager 2.0.2", text)
+
+    def test_nonblocking_stun_contract_and_reason_mapping(self):
+        backend = self.BACKEND.read_text()
+        app = self.APP.read_text()
+        self.assertIn("import * as uloop from 'uloop';", backend)
+        self.assertIn("const stun_timeout_seconds = 12;", backend)
+        self.assertIn("const stun_max_waiters = 16;", backend)
+        self.assertIn("request.defer()", backend)
+        self.assertIn("fs.pipe()", backend)
+        self.assertIn("uloop.process('/usr/bin/timeout'", backend)
+        self.assertIn("uloop.timer(stun_watchdog_ms", backend)
+        self.assertIn("stun: call('stun', [], { nobatch: true })", app)
+        for reason in ("timeout", "exec_failed", "empty_output", "invalid_json", "probe_busy"):
+            self.assertIn(f"stun_failure('{reason}'", backend)
+            self.assertIn(f"{reason}:", app)
+
+    def test_mode_cards_update_in_place_with_decoupled_focus_styles(self):
+        app = self.APP.read_text()
+        css = self.CSS.read_text()
+        self.assertIn("id: 'etm-mode-join'", app)
+        self.assertIn("id: 'etm-mode-create'", app)
+        self.assertIn("id: 'etm-create-gen-secret'", app)
+        self.assertIn("function setMode(nextMode)", app)
+        self.assertNotIn("function rebuild()", app)
+        self.assertIn("genSecret.hidden = isJoin;", app)
+        self.assertIn(".etm-mode-grid .etm-mode-card.selected", css)
+        self.assertIn(".etm-mode-grid .etm-mode-card:focus-visible", css)
+        self.assertIn("var(--etm-accent)", css)
 
     def test_native_driver_has_no_known_false_positive_assertions(self):
         accept = self.accept_text()

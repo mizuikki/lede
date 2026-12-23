@@ -16,8 +16,8 @@ function iconNode(name) {
 	return holder;
 }
 
-function call(name, params) {
-	return rpc.declare({ object: 'luci.easytier-manager', method: name, params: params || [] });
+function call(name, params, options) {
+	return rpc.declare(Object.assign({ object: 'luci.easytier-manager', method: name, params: params || [] }, options || {}));
 }
 
 return view.extend({
@@ -25,7 +25,7 @@ return view.extend({
 		const TOML = await import('/luci-static/resources/easytier-manager/toml-patch.js');
 		const rpcApi = {
 			list: call('list'),
-			stun: call('stun'),
+			stun: call('stun', [], { nobatch: true }),
 			getSource: call('get_source', [ 'id' ]),
 			create: call('create', [ 'id', 'label', 'rpc_port', 'source' ]),
 			validate: call('validate', [ 'id', 'source', 'rpc_port', 'expected_generation', 'expected_revision' ]),
@@ -157,6 +157,19 @@ return view.extend({
 			const message = Object.prototype.hasOwnProperty.call(errorMessages, code) ?
 				errorMessages[code] : _('The operation failed. No further information is available.');
 			const details = (result && result.details) || {};
+			if (code === 'stun_failed' && typeof details.reason === 'string') {
+				const reasonMessages = {
+					timeout: Number.isInteger(details.timeout_seconds) ?
+						_('The global STUN probe timed out after %d seconds. This does not mean your EasyTier tunnels are offline; retry shortly.').replace('%d', '' + details.timeout_seconds) :
+						_('The global STUN probe timed out. This does not mean your EasyTier tunnels are offline; retry shortly.'),
+					exec_failed: _('The global STUN probe command failed to run. Local EasyTier tunnels may still be healthy.'),
+					empty_output: _('The global STUN probe returned no output. Local EasyTier tunnels may still be healthy.'),
+					invalid_json: _('The global STUN probe returned an unreadable response. Local EasyTier tunnels may still be healthy.'),
+					probe_busy: _('Another global STUN probe is already running. Wait for it to finish and retry.')
+				};
+				if (Object.prototype.hasOwnProperty.call(reasonMessages, details.reason))
+					return reasonMessages[details.reason];
+			}
 			let extra = '';
 			if (Number.isInteger(details.current_revision))
 				extra += ' ' + _('Current revision') + ': ' + details.current_revision + '.';
@@ -1676,7 +1689,7 @@ return view.extend({
 					els.secret.type = c.secretVisible ? 'text' : 'password';
 					ev.currentTarget.textContent = c.secretVisible ? _('Hide') : _('Show');
 				} }, c.secretVisible ? _('Hide') : _('Show'));
-				const genSecret = E('button', { class: 'btn cbi-button', type: 'button', click: () => {
+				const genSecret = E('button', { class: 'btn cbi-button', id: 'etm-create-gen-secret', type: 'button', hidden: c.mode !== 'create' ? true : undefined, click: () => {
 					try {
 						const bytes = crypto.getRandomValues(new Uint8Array(32));
 						c.secret = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -1726,14 +1739,25 @@ return view.extend({
 				els.rpc.addEventListener('input', () => { c.rpcPort = els.rpc.value; });
 				els.listen.addEventListener('input', () => { c.listenPort = els.listen.value; });
 
-				const modeJoin = E('button', { class: 'btn etm-mode-card' + (c.mode === 'join' ? ' selected' : ''), type: 'button', 'aria-pressed': c.mode === 'join' ? 'true' : 'false', click: () => { c.mode = 'join'; rebuild(); } }, [
+				const modeJoin = E('button', { id: 'etm-mode-join', class: 'btn etm-mode-card' + (c.mode === 'join' ? ' selected' : ''), type: 'button', 'aria-pressed': c.mode === 'join' ? 'true' : 'false', click: () => setMode('join') }, [
 					E('span', { class: 'etm-mode-title' }, _('Join existing network')),
 					E('span', { class: 'etm-mode-desc' }, _('Connect using an existing network name, network secret, and peer URI.'))
 				]);
-				const modeCreate = E('button', { class: 'btn etm-mode-card' + (c.mode === 'create' ? ' selected' : ''), type: 'button', 'aria-pressed': c.mode === 'create' ? 'true' : 'false', click: () => { c.mode = 'create'; rebuild(); } }, [
+				const modeCreate = E('button', { id: 'etm-mode-create', class: 'btn etm-mode-card' + (c.mode === 'create' ? ' selected' : ''), type: 'button', 'aria-pressed': c.mode === 'create' ? 'true' : 'false', click: () => setMode('create') }, [
 					E('span', { class: 'etm-mode-title' }, _('Create new network identity')),
 					E('span', { class: 'etm-mode-desc' }, _('Create an isolated network identity and generate a 256-bit secret to share with peers.'))
 				]);
+				function setMode(nextMode) {
+					if (nextMode !== 'join' && nextMode !== 'create') return;
+					if (c.mode === nextMode) return;
+					c.mode = nextMode;
+					const isJoin = nextMode === 'join';
+					modeJoin.classList.toggle('selected', isJoin);
+					modeJoin.setAttribute('aria-pressed', isJoin ? 'true' : 'false');
+					modeCreate.classList.toggle('selected', !isJoin);
+					modeCreate.setAttribute('aria-pressed', !isJoin ? 'true' : 'false');
+					genSecret.hidden = isJoin;
+				}
 				const errLabel = E('div', { class: 'etm-field-error', id: 'etm-create-label-error', role: 'alert', hidden: true });
 				const errId = E('div', { class: 'etm-field-error', id: 'etm-create-id-error', role: 'alert', hidden: true });
 				const errName = E('div', { class: 'etm-field-error', id: 'etm-create-name-error', role: 'alert', hidden: true });
@@ -1760,7 +1784,7 @@ return view.extend({
 					])
 				]);
 				adv.addEventListener('toggle', () => { c.advOpen = !!adv.open; });
-				const secretGroup = E('div', { class: 'etm-input-group' }, c.mode === 'create' ? [els.secret, showSecret, genSecret] : [els.secret, showSecret]);
+				const secretGroup = E('div', { class: 'etm-input-group' }, [els.secret, showSecret, genSecret]);
 				const body = E('div', { class: 'etm-modal-body-inner' }, [
 					E('div', { class: 'etm-mode-grid' }, [modeJoin, modeCreate]),
 					fieldRow(_('Display name'), els.label, { required: true, errorId: 'etm-create-label-error' }),
@@ -1791,20 +1815,6 @@ return view.extend({
 					if (node.id === 'etm-create-device-error') els.errors.device = node;
 				});
 				return body;
-			}
-			function rebuild() {
-				c.label = els.label ? els.label.value : c.label;
-				c.id = els.id ? els.id.value : c.id;
-				c.name = els.name ? els.name.value : c.name;
-				c.secret = els.secret ? els.secret.value : c.secret;
-				c.ipv4 = els.ipv4 ? els.ipv4.value : c.ipv4;
-				c.peersText = els.peers ? els.peers.value : c.peersText;
-				c.device = els.device ? els.device.value : c.device;
-				c.rpcPort = els.rpc ? els.rpc.value : c.rpcPort;
-				c.listenPort = els.listen ? els.listen.value : c.listenPort;
-				const keepFocus = document.activeElement && document.activeElement.id ? document.activeElement.id : null;
-				const dlg = openModal(_('Create or join EasyTier network'), build(), 'etm-modal-lg', triggerEl, { kind: 'create', onCancel: () => { c.secret = ''; closeModal(true); } });
-				if (keepFocus) { const n = dlg.querySelector('#' + keepFocus); if (n) n.focus(); }
 			}
 			function collect() {
 				c.label = els.label.value.trim(); c.id = els.id.value.trim(); c.name = els.name.value.trim();

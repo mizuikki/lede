@@ -42,7 +42,7 @@ class EasyTierPrivacyTests(unittest.TestCase):
         self.assertIn("vpn-portal", diagnosis)
         self.assertNotIn("node.config", diagnosis)
         self.assertIn("127.0.0.1:' + identity.rpc_port", backend)
-        self.assertIn("stun: call('stun')", app)
+        self.assertIn("stun: call('stun', [], { nobatch: true })", app)
         self.assertNotIn("console.log", app)
         self.assertNotIn("localStorage", app)
         self.assertNotIn("sessionStorage", app)
@@ -81,11 +81,15 @@ class EasyTierPrivacyTests(unittest.TestCase):
 
     def test_stun_is_global_without_instance_port(self):
         backend = BACKEND.read_text(encoding="utf-8")
+        stun_helper = backend[backend.index("function start_stun_probe"):backend.index("function safe_diagnostic")]
         stun = backend[backend.index("\tstun: {"):]
         self.assertIn("args: {}", stun)
-        self.assertIn("easytier-cli -o json stun", stun)
+        self.assertIn("start_stun_probe(request)", stun)
+        self.assertIn("const stun_timeout_seconds = 12;", backend)
+        self.assertIn("'/usr/bin/easytier-cli', '-o', 'json', 'stun'", stun_helper)
+        self.assertIn("uloop.process('/usr/bin/timeout'", stun_helper)
+        self.assertNotIn("identity.rpc_port", stun_helper)
         self.assertNotIn("identity.rpc_port", stun)
-        self.assertIn("/usr/bin/timeout 5 /usr/bin/easytier-cli -o json stun", backend)
 
     def test_core_cli_vpn_portal_null_sentinel_is_not_rendered(self):
         backend = BACKEND.read_text(encoding="utf-8")

@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-easytier-manager 2.0.1\n"
+"Project-Id-Version: luci-app-easytier-manager 2.0.2\n"
 "PO-Revision-Date: 2026-12-23 17:00+0800\n"
 "Last-Translator: OpenWrt contributor\n"
 "Language-Team: Simplified Chinese\n"
@@ -138,6 +138,24 @@ msgstr "无法保存网络状态。"
 
 msgid "The global STUN probe timed out or the current network is unreachable."
 msgstr "全局 STUN 探测超时或当前网络不可达。"
+
+msgid "The global STUN probe timed out after %d seconds. This does not mean your EasyTier tunnels are offline; retry shortly."
+msgstr "全局 STUN 探测在等待 %d 秒后超时。这并不代表 EasyTier 隧道已离线，请稍后重试。"
+
+msgid "The global STUN probe timed out. This does not mean your EasyTier tunnels are offline; retry shortly."
+msgstr "全局 STUN 探测超时。这并不代表 EasyTier 隧道已离线，请稍后重试。"
+
+msgid "The global STUN probe command failed to run. Local EasyTier tunnels may still be healthy."
+msgstr "全局 STUN 探测命令执行失败，本地 EasyTier 隧道可能仍正常工作。"
+
+msgid "The global STUN probe returned no output. Local EasyTier tunnels may still be healthy."
+msgstr "全局 STUN 探测未返回任何输出，本地 EasyTier 隧道可能仍正常工作。"
+
+msgid "The global STUN probe returned an unreadable response. Local EasyTier tunnels may still be healthy."
+msgstr "全局 STUN 探测返回了无法解析的响应，本地 EasyTier 隧道可能仍正常工作。"
+
+msgid "Another global STUN probe is already running. Wait for it to finish and retry."
+msgstr "另一项全局 STUN 探测正在进行中，请等待其完成后重试。"
 
 msgid "The temporary validation file could not be prepared."
 msgstr "无法准备临时校验文件。"

@@ -288,9 +288,12 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         self.assertIn("--rpc-portal-whitelist 127.0.0.1/32", init)
         self.assertNotIn("/etc/init.d/network", init)
         self.assertNotIn("/etc/init.d/firewall", init)
+        stun_helper = backend[backend.index("function start_stun_probe"):backend.index("function safe_diagnostic")]
         stun = backend[backend.index("\tstun: {"):]
         self.assertIn("args: {}", stun)
-        self.assertIn("easytier-cli -o json stun", stun)
+        self.assertIn("start_stun_probe(request)", stun)
+        self.assertIn("'/usr/bin/easytier-cli', '-o', 'json', 'stun'", stun_helper)
+        self.assertNotIn("identity.rpc_port", stun_helper)
         self.assertNotIn("identity.rpc_port", stun)
         self.assertIn(
             "if [ -d /etc/easytier-manager/drafts ] && [ ! -L /etc/easytier-manager/drafts ]; then\n"
@@ -304,7 +307,7 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         self.assertIn("+easytier-noweb", makefile)
         self.assertIn("+ucode-mod-fs", makefile)
         self.assertIn("+ucode-mod-uci", makefile)
-        self.assertNotIn("ucode-mod-uloop", makefile)
+        self.assertIn("+ucode-mod-uloop", makefile)
         self.assertIn("generation", recovery)
         self.assertIn("revision", recovery)
         self.assertNotIn("'draft'", recovery)

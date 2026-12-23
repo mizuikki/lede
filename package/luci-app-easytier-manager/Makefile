@@ -6,9 +6,9 @@ LUCI_DEPENDS:=+luci-base +rpcd-mod-ucode +easytier-manager
 LUCI_PKGARCH:=all
 
 PKG_NAME:=luci-app-easytier-manager
-PKG_VERSION:=2.0.1
+PKG_VERSION:=2.0.2
 PKG_RELEASE:=1
-PKG_PO_VERSION:=2.0.1
+PKG_PO_VERSION:=2.0.2
 PKG_LICENSE:=Proprietary MIT
 PKG_LICENSE_FILES:=files/LICENSE.toml-patch
 
