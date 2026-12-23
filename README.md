@@ -104,6 +104,10 @@ make V=s -j$(nproc)
 
 ## 使用场景（本 fork 增强）
 
+当前 x86_64 profile 内置自有 EasyTier Core、管理后端和 LuCI 管理页面。
+新建、编辑、启停和回滚说明见[EasyTier 多网络管理器](doc/easytier-manager.md)。
+个人网络代理示例仍由 `et-route-a` 单独提供；管理器不会改写防火墙或路由。
+
 ### 1) 全量同步依赖 + 使用 profile 固化配置
 
 默认同步所有启用 feeds，包括 Passwall 及其 Go 工具链依赖，避免新核心与旧工具链混用。

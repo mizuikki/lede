@@ -52,16 +52,18 @@ class ProfileKconfigTests(unittest.TestCase):
         ):
             self.assertNotIn(values.get(f"CONFIG_PACKAGE_{package}"), ("y", "m"), package)
         for package in (
-            "kmod-tun", "luci-compat", "procd-ujail", "ip-full", "libstdcpp", "libminiupnpc", "libnatpmp", "libatomic",
+            "kmod-tun", "procd-ujail", "ip-full", "libstdcpp", "libminiupnpc", "libnatpmp", "libatomic",
         ):
             self.assertEqual(values.get(f"CONFIG_PACKAGE_{package}"), "y", package)
         for package in (
             "luci-app-passwall", "luci-i18n-passwall-zh-cn", "shadowsocksr-libev-ssr-local",
-            "docker-fw4-bridge", "sing-box", "xray-core", "luci-app-easytier", "easytier-noweb", "et-route-a",
+            "docker-fw4-bridge", "sing-box", "xray-core", "easytier-noweb", "easytier-manager",
+            "luci-app-easytier-manager", "luci-i18n-easytier-manager-zh-cn", "et-route-a",
         ):
             self.assertEqual(values.get(f"CONFIG_PACKAGE_{package}"), "y", package)
         for package in (
-            "easytier", "easytier-next", "luci-app-easytier-next",
+            "easytier", "luci-app-easytier", "luci-i18n-easytier-zh-cn",
+            "easytier-next", "luci-app-easytier-next",
             "luci-i18n-easytier-next-zh-cn", "luci-i18n-easytier-next-zh-tw",
         ):
             self.assertNotIn(values.get(f"CONFIG_PACKAGE_{package}"), ("y", "m"), package)

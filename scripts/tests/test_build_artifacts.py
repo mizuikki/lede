@@ -63,7 +63,7 @@ class BuildArtifactTests(unittest.TestCase):
         self.assertTrue(result["success"], result["errors"])
 
     def test_firmware_manifest_with_disabled_application_or_language_package_fails(self):
-        for name in ("luci-app-ssr-plus", "luci-i18n-ssr-plus-ja"):
+        for name in ("luci-app-ssr-plus", "luci-i18n-ssr-plus-ja", "luci-i18n-easytier-en"):
             with self.subTest(package=name):
                 build = self.make_build_tree(extra_manifest=(name,))
                 result = CHECKER.validate_build_root(build, CHECKER.load_policy(ROOT / ".github/fork-contract.yml"))
@@ -72,7 +72,7 @@ class BuildArtifactTests(unittest.TestCase):
                                     for error in result["errors"]))
 
     def test_package_ipk_set_with_disabled_application_or_language_package_fails(self):
-        for name in ("luci-app-ssr-plus", "luci-i18n-ssr-plus-ja"):
+        for name in ("luci-app-ssr-plus", "luci-i18n-ssr-plus-ja", "luci-i18n-easytier-en"):
             with self.subTest(package=name):
                 build = self.make_build_tree(extra_ipks=(name,))
                 result = CHECKER.validate_build_root(build, CHECKER.load_policy(ROOT / ".github/fork-contract.yml"))
@@ -81,7 +81,11 @@ class BuildArtifactTests(unittest.TestCase):
                                     for error in result["errors"]))
 
     def test_missing_required_application_or_backend_fails_manifest_and_ipk_validation(self):
-        for package in ("docker-fw4-bridge", "luci-app-passwall", "xray-core", "luci-app-easytier", "easytier-noweb", "et-route-a"):
+        for package in (
+            "docker-fw4-bridge", "luci-app-passwall", "xray-core", "easytier-noweb",
+            "easytier-manager", "luci-app-easytier-manager",
+            "luci-i18n-easytier-manager-zh-cn", "et-route-a",
+        ):
             with self.subTest(package=package):
                 build = self.make_build_tree()
                 manifest = next((build / "targets").rglob("*.manifest"))

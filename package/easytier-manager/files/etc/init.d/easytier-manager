@@ -1,0 +1,171 @@
+#!/bin/sh /etc/rc.common
+
+USE_PROCD=1
+START=98
+
+manager_service=easytier-manager
+tomlcheck=/usr/bin/easytier-manager-tomlcheck
+ip=/sbin/ip
+failure_file=/var/run/easytier-manager/start-failure
+
+record_start_failure() {
+	local code="$1" directory temporary
+	directory="${failure_file%/*}"
+	mkdir -p "$directory" || return 1
+	chmod 0700 "$directory" || return 1
+	temporary="$failure_file.new"
+	rm -f "$temporary"
+	printf '%s\n' "$code" >"$temporary" || return 1
+	chmod 0600 "$temporary" || { rm -f "$temporary"; return 1; }
+	mv -f "$temporary" "$failure_file" || { rm -f "$temporary"; return 1; }
+}
+
+clear_start_failure() {
+	rm -f "$failure_file" "$failure_file.new"
+}
+
+valid_id() {
+	case "$1" in
+		''|*[!a-z0-9_]*|[!a-z]*) return 1 ;;
+	esac
+	[ "${#1}" -le 24 ]
+}
+
+ensure_persistent_tun() {
+	local id="$1" device existing marker owner alias
+	device="$("$tomlcheck" --device-active "$id" 2>/dev/null)" || return 1
+	case "$device" in
+		''|*[!a-zA-Z0-9_.-]*|.*) return 1 ;;
+	esac
+	[ "${#device}" -le 15 ] || return 1
+	mkdir -p /etc/easytier-manager/devices || return 1
+	chmod 0700 /etc/easytier-manager/devices || return 1
+	marker="/etc/easytier-manager/devices/$device"
+	alias="easytier-manager:$id"
+	if [ -e "$marker" ]; then
+		[ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+		owner="$(cat "$marker" 2>/dev/null)"
+		[ "$owner" = "$id" ] || return 1
+	else
+		[ ! -e "/sys/class/net/$device" ] || return 1
+		[ ! -e "$marker.new" ] || return 1
+		"$ip" tuntap add dev "$device" mode tun user root || return 1
+		"$ip" link set dev "$device" alias "$alias" || {
+			"$ip" tuntap del dev "$device" mode tun >/dev/null 2>&1 || true
+			return 1
+		}
+		printf '%s\n' "$id" > "$marker.new" || {
+			rm -f "$marker.new"
+			"$ip" tuntap del dev "$device" mode tun >/dev/null 2>&1 || true
+			return 1
+		}
+		chmod 0600 "$marker.new" || {
+			rm -f "$marker.new"
+			"$ip" tuntap del dev "$device" mode tun >/dev/null 2>&1 || true
+			return 1
+		}
+		mv "$marker.new" "$marker" || {
+			rm -f "$marker.new"
+			"$ip" tuntap del dev "$device" mode tun >/dev/null 2>&1 || true
+			return 1
+		}
+	fi
+	if [ ! -e "/sys/class/net/$device" ]; then
+		"$ip" tuntap add dev "$device" mode tun user root || return 1
+		"$ip" link set dev "$device" alias "$alias" || {
+			"$ip" tuntap del dev "$device" mode tun >/dev/null 2>&1 || true
+			return 1
+		}
+	fi
+	[ "$(cat "/sys/class/net/$device/type" 2>/dev/null)" = 65534 ] || return 1
+	[ "$(cat "/sys/class/net/$device/ifalias" 2>/dev/null)" = "$alias" ] || return 1
+	existing="$("$ip" tuntap show dev "$device" 2>/dev/null)" || return 1
+	printf '%s\n' "$existing" | grep -Eq '(^|[[:space:]])tun[[:space:]]+persist([[:space:]]|$)' || return 1
+}
+
+load_boot_network() {
+	local id="$1"
+	load_network "$id" || { record_start_failure network_start_failed; return 1; }
+}
+
+load_network() {
+	local id="$1" enabled port config
+	valid_id "$id" || return 1
+	config_get enabled "$id" enabled 0
+	[ "$enabled" = 1 ] || return 0
+	config_get port "$id" rpc_port
+	case "$port" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || return 1
+	config="/etc/easytier-manager/active/$id.toml"
+	[ -f "$config" ] && [ ! -L "$config" ] && [ -s "$config" ] || return 1
+	ensure_persistent_tun "$id" || return 1
+	procd_open_instance "$id"
+	procd_set_param command /usr/bin/easytier-core -c "$config" \
+		--rpc-portal "127.0.0.1:$port" --rpc-portal-whitelist 127.0.0.1/32 \
+		--console-log-level error
+	procd_set_param file "$config"
+	procd_set_param respawn 3600 5 5
+	procd_close_instance
+}
+
+start_service() {
+	clear_start_failure
+	mkdir -p /etc/easytier-manager/devices || { record_start_failure state_unavailable; return 1; }
+	chmod 0700 /etc/easytier-manager/devices || { record_start_failure state_unavailable; return 1; }
+	mkdir -p /var/run/easytier-manager/tmp || { record_start_failure state_unavailable; return 1; }
+	chmod 0700 /var/run/easytier-manager /var/run/easytier-manager/tmp || { record_start_failure state_unavailable; return 1; }
+	/usr/bin/ucode /usr/share/easytier-manager/recover.uc || { record_start_failure recovery_failed; return 1; }
+	config_load easytier_manager
+	config_foreach load_boot_network network
+}
+
+service_started() {
+	[ ! -e "$failure_file" ]
+}
+
+status_service() {
+	if [ -e "$failure_file" ]; then
+		printf 'degraded: %s\n' "$(cat "$failure_file" 2>/dev/null || echo state_unavailable)"
+		return 1
+	fi
+	_procd_status "$manager_service" "$1"
+}
+
+start_one() {
+	local id="$1"
+	valid_id "$id" || return 1
+	[ "$(uci -q get "easytier_manager.$id.enabled")" = 1 ] || return 1
+	config_load easytier_manager
+	procd_open_service "$manager_service" "$initscript"
+	load_network "$id" || { procd_close_service add; return 1; }
+	procd_close_service add
+}
+
+stop_one() {
+	local id="$1"
+	valid_id "$id" || return 1
+	ubus call service delete "{\"name\":\"$manager_service\",\"instance\":\"$id\"}"
+}
+
+deactivate_network() {
+	local id="$1" device marker
+	valid_id "$id" || return 0
+	device="$("$tomlcheck" --device-active "$id" 2>/dev/null)" || return 0
+	case "$device" in ''|*[!a-zA-Z0-9_.-]*|.*) return 0 ;; esac
+	[ "${#device}" -le 15 ] || return 0
+	marker="/etc/easytier-manager/devices/$device"
+	[ -f "$marker" ] && [ ! -L "$marker" ] || return 0
+	[ "$(cat "$marker" 2>/dev/null)" = "$id" ] || return 0
+	[ "$(cat "/sys/class/net/$device/type" 2>/dev/null)" = 65534 ] || return 0
+	[ "$(cat "/sys/class/net/$device/ifalias" 2>/dev/null)" = "easytier-manager:$id" ] || return 0
+	"$ip" addr flush dev "$device" >/dev/null 2>&1 || return 1
+	"$ip" link set dev "$device" down >/dev/null 2>&1
+}
+
+service_stopped() {
+	config_load easytier_manager
+	config_foreach deactivate_network network
+}
+
+extra_command "start_one" "Start or update one managed EasyTier network"
+extra_command "stop_one" "Stop one managed EasyTier network"

@@ -1,0 +1,39 @@
+# New EasyTier network template. Review firewall and route policy in LuCI before enabling.
+instance_name = "network-id"
+hostname = "openwrt"
+ipv4 = "10.250.0.1/24"
+dhcp = false
+listeners = ["tcp://0.0.0.0:11020", "udp://0.0.0.0:11020"]
+
+[network_identity]
+network_name = "replace-network-name"
+network_secret = "replace-with-a-long-random-secret"
+
+[[peer]]
+uri = "tcp://peer.example:11020"
+
+[flags]
+private_mode = true
+enable_ipv6 = false
+enable_encryption = true
+dev_name = "et_network"
+accept_dns = false
+disable_upnp = true
+
+[[acl.acl_v1.chains]]
+name = "inbound-default-deny"
+chain_type = 1
+enabled = true
+default_action = 2
+
+[[acl.acl_v1.chains]]
+name = "outbound-default-deny"
+chain_type = 2
+enabled = true
+default_action = 2
+
+[[acl.acl_v1.chains]]
+name = "forward-default-deny"
+chain_type = 3
+enabled = true
+default_action = 2

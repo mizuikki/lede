@@ -87,6 +87,12 @@ toolchain compatibility fixes.
 
 ## Use Cases (Fork Additions)
 
+The x86_64 profile includes the local EasyTier Core package, manager backend,
+and LuCI page, which follows the global LuCI language in English or Simplified
+Chinese. The operator guide is in [`doc/easytier-manager.md`](doc/easytier-manager.md).
+The `et-route-a` package continues to provide separate household proxy
+examples; the manager does not change firewall or routing configuration.
+
 ### 1) Track Passwall upstream + build with a pinned profile
 
 Use this when you want to keep your build configuration reusable while still

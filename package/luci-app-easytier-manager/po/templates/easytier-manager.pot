@@ -1,0 +1,1119 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-easytier-manager 2.0.2\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "EasyTier multi-network manager"
+msgstr ""
+
+msgid "The active configuration could not be validated."
+msgstr ""
+
+msgid "No active configuration exists. Create or apply a network configuration first."
+msgstr ""
+
+msgid "Could not write the active configuration."
+msgstr ""
+
+msgid "Could not delete the configuration files. Network recovery was attempted."
+msgstr ""
+
+msgid "The configuration file is unavailable or exceeds the size limit."
+msgstr ""
+
+msgid "EasyTier Core rejected the configuration."
+msgstr ""
+
+msgid "Could not create the network."
+msgstr ""
+
+msgid "A diagnostic query failed."
+msgstr ""
+
+msgid "Could not save the display name."
+msgstr ""
+
+msgid "Could not create a version token for this network."
+msgstr ""
+
+msgid "This network was deleted and recreated by another administrator."
+msgstr ""
+
+msgid "The configuration violates manager policy."
+msgstr ""
+
+msgid "The display name is invalid."
+msgstr ""
+
+msgid "The network or enabled state is invalid."
+msgstr ""
+
+msgid "The expected generation is invalid."
+msgstr ""
+
+msgid "The network ID is invalid."
+msgstr ""
+
+msgid "The network ID or display name is invalid."
+msgstr ""
+
+msgid "The requested operation is invalid."
+msgstr ""
+
+msgid "The expected revision is invalid."
+msgstr ""
+
+msgid "The local RPC port must be between 1024 and 65535."
+msgstr ""
+
+msgid "The configuration source is invalid or exceeds the 64 KiB limit."
+msgstr ""
+
+msgid "The TOML document is not valid."
+msgstr ""
+
+msgid "The last known good configuration does not exist."
+msgstr ""
+
+msgid "Could not update the last known good configuration."
+msgstr ""
+
+msgid "An EasyTier listener port is already used by another network."
+msgstr ""
+
+msgid "The management lock could not be released. Check the network diagnostics before retrying."
+msgstr ""
+
+msgid "Another EasyTier management operation is in progress."
+msgstr ""
+
+msgid "A network with this ID already exists."
+msgstr ""
+
+msgid "Could not delete the network metadata."
+msgstr ""
+
+msgid "Could not save the network metadata."
+msgstr ""
+
+msgid "The network does not exist."
+msgstr ""
+
+msgid "The management operation failed."
+msgstr ""
+
+msgid "An interrupted configuration transaction could not be recovered. Its recovery record was kept; restart the manager service."
+msgstr ""
+
+msgid "The previous configuration could not be restored."
+msgstr ""
+
+msgid "The last known good configuration could not be validated."
+msgstr ""
+
+msgid "This network was modified by another administrator."
+msgstr ""
+
+msgid "The RPC port is already used by another network."
+msgstr ""
+
+msgid "The network did not become ready."
+msgstr ""
+
+msgid "The network could not be started."
+msgstr ""
+
+msgid "The network could not be stopped."
+msgstr ""
+
+msgid "Could not save the network state."
+msgstr ""
+
+msgid "The global STUN probe timed out or the current network is unreachable."
+msgstr ""
+
+msgid "The global STUN probe timed out after %d seconds. This does not mean your EasyTier tunnels are offline; retry shortly."
+msgstr ""
+
+msgid "The global STUN probe timed out. This does not mean your EasyTier tunnels are offline; retry shortly."
+msgstr ""
+
+msgid "The global STUN probe command failed to run. Local EasyTier tunnels may still be healthy."
+msgstr ""
+
+msgid "The global STUN probe returned no output. Local EasyTier tunnels may still be healthy."
+msgstr ""
+
+msgid "The global STUN probe returned an unreadable response. Local EasyTier tunnels may still be healthy."
+msgstr ""
+
+msgid "Another global STUN probe is already running. Wait for it to finish and retry."
+msgstr ""
+
+msgid "The temporary validation file could not be prepared."
+msgstr ""
+
+msgid "The configuration changed, but its recovery record could not be removed."
+msgstr ""
+
+msgid "The operation could not be finalized."
+msgstr ""
+
+msgid "Could not persist the recovery record."
+msgstr ""
+
+msgid "Could not clean up the manager-owned TUN."
+msgstr ""
+
+msgid "The TUN device name is already used by another network."
+msgstr ""
+
+msgid "The TUN IPv4 address is already used by another network."
+msgstr ""
+
+msgid "The configuration could not be validated."
+msgstr ""
+
+msgid "The configuration validator could not complete the request."
+msgstr ""
+
+msgid "The active configuration is unavailable."
+msgstr ""
+
+msgid "The Core process or its owned RPC listener is not ready."
+msgstr ""
+
+msgid "The Core process identity could not be confirmed."
+msgstr ""
+
+msgid "The network is disabled."
+msgstr ""
+
+msgid "The Core process changed during the readiness check."
+msgstr ""
+
+msgid "The Core process start time is unavailable."
+msgstr ""
+
+msgid "The Core process state changed during the check."
+msgstr ""
+
+msgid "The network is ready."
+msgstr ""
+
+msgid "The network readiness could not be confirmed."
+msgstr ""
+
+msgid "The Core process does not own its RPC listener."
+msgstr ""
+
+msgid "The TUN IPv4 address is not ready."
+msgstr ""
+
+msgid "The operation failed. No further information is available."
+msgstr ""
+
+msgid "Current revision"
+msgstr ""
+
+msgid "The previous state was restored."
+msgstr ""
+
+msgid "Automatic recovery is incomplete."
+msgstr ""
+
+msgid "TOML syntax error on line %d."
+msgstr ""
+
+msgid "Error"
+msgstr ""
+
+msgid "Success"
+msgstr ""
+
+msgid "The request could not be completed."
+msgstr ""
+
+msgid "Unavailable"
+msgstr ""
+
+msgid "Unknown NAT type"
+msgstr ""
+
+msgid "Open Internet"
+msgstr ""
+
+msgid "Public IP, no PAT"
+msgstr ""
+
+msgid "Full cone NAT"
+msgstr ""
+
+msgid "Address-restricted cone NAT"
+msgstr ""
+
+msgid "Port-restricted cone NAT"
+msgstr ""
+
+msgid "Symmetric NAT"
+msgstr ""
+
+msgid "Symmetric UDP firewall"
+msgstr ""
+
+msgid "Symmetric NAT (incremental ports)"
+msgstr ""
+
+msgid "Symmetric NAT (decremental ports)"
+msgstr ""
+
+msgid "Could not copy to clipboard. Check browser clipboard permissions."
+msgstr ""
+
+msgid "Stopped"
+msgstr ""
+
+msgid "Disabled by setting"
+msgstr ""
+
+msgid "Running · Local ready"
+msgstr ""
+
+msgid "Local process and TUN ready only"
+msgstr ""
+
+msgid "Enabled · Not running"
+msgstr ""
+
+msgid "Enabled · Not ready"
+msgstr ""
+
+msgid "Hidden"
+msgstr ""
+
+msgid "RX"
+msgstr ""
+
+msgid "TX"
+msgstr ""
+
+msgid "EasyTier Manager only creates and maintains each enabled network's persistent TUN device and Core process. It never modifies OpenWrt network interfaces, firewall zones, routing policy, or Passwall configuration."
+msgstr ""
+
+msgid "To bind a TUN device to an unmanaged interface, assign a firewall zone, or configure policy routing, update those settings manually in LuCI."
+msgstr ""
+
+msgid "Open Network → Interfaces"
+msgstr ""
+
+msgid "Open Network → Firewall"
+msgstr ""
+
+msgid "Network interface & firewall notes"
+msgstr ""
+
+msgid "The network list is out of date. Refresh network status before trying again."
+msgstr ""
+
+msgid "Restore last good"
+msgstr ""
+
+msgid "Delete"
+msgstr ""
+
+msgid "More actions"
+msgstr ""
+
+msgid "New / Join network"
+msgstr ""
+
+msgid "Refresh"
+msgstr ""
+
+msgid "Global STUN probe"
+msgstr ""
+
+msgid "Copy status"
+msgstr ""
+
+msgid "Privacy mode: On"
+msgstr ""
+
+msgid "Privacy mode: Off"
+msgstr ""
+
+msgid "Read-only access: changes and secret access are disabled."
+msgstr ""
+
+msgid "Privacy mode is on: names, IDs, addresses, devices, ports, traffic and diagnostics are hidden, and edits are disabled."
+msgstr ""
+
+msgid "Could not load network status."
+msgstr ""
+
+msgid "Retry"
+msgstr ""
+
+msgid "Loading network status..."
+msgstr ""
+
+msgid "No EasyTier networks configured"
+msgstr ""
+
+msgid "Each network runs in its own isolated EasyTier Core process. New networks are saved disabled, with all ACL chains set to deny by default. Review ACL and firewall rules before enabling."
+msgstr ""
+
+msgid "Join hidden network"
+msgstr ""
+
+msgid "Join existing network"
+msgstr ""
+
+msgid "Create new hidden network"
+msgstr ""
+
+msgid "Create new identity"
+msgstr ""
+
+msgid "Network"
+msgstr ""
+
+msgid "Status"
+msgstr ""
+
+msgid "TUN / IPv4"
+msgstr ""
+
+msgid "Traffic (RX / TX)"
+msgstr ""
+
+msgid "Actions"
+msgstr ""
+
+msgid "RPC %s"
+msgstr ""
+
+msgid "Edit hidden network"
+msgstr ""
+
+msgid "Edit"
+msgstr ""
+
+msgid "Disable hidden network"
+msgstr ""
+
+msgid "Disable"
+msgstr ""
+
+msgid "Enable hidden network"
+msgstr ""
+
+msgid "Enable"
+msgstr ""
+
+msgid "Diagnose"
+msgstr ""
+
+msgid "More actions for hidden network"
+msgstr ""
+
+msgid "More actions for %s"
+msgstr ""
+
+msgid "More"
+msgstr ""
+
+msgid "Could not refresh network status. Previous data is still displayed."
+msgstr ""
+
+msgid "Network status refreshed."
+msgstr ""
+
+msgid "Privacy-safe status summary copied to clipboard."
+msgstr ""
+
+msgid "Privacy mode is off."
+msgstr ""
+
+msgid "Network enabled."
+msgstr ""
+
+msgid "Network disabled."
+msgstr ""
+
+msgid "Cancel"
+msgstr ""
+
+msgid "Disable network"
+msgstr ""
+
+msgid "Disabling \"%s\" stops this instance, clears its TUN IPv4 address, and brings the interface down. Saved configuration and the TUN device are kept. OpenWrt network interfaces, firewall zones, and Passwall are not modified."
+msgstr ""
+
+msgid "Restore previous configuration"
+msgstr ""
+
+msgid "Restoring \"%s\" swaps the current and previous saved configurations (restoring again swaps them back) and increments the revision. If this network is enabled, only this instance will restart. OpenWrt network interfaces, firewall zones, and Passwall are not modified."
+msgstr ""
+
+msgid "Previous configuration restored."
+msgstr ""
+
+msgid "Delete network permanently"
+msgstr ""
+
+msgid "This action cannot be undone. Deleting \"%s\" (%s) stops the instance and removes its TUN device and saved configuration. Existing sysupgrade backups may still contain old network secrets. OpenWrt network interfaces and firewall zones are not modified automatically."
+msgstr ""
+
+msgid "Delete permanently"
+msgstr ""
+
+msgid "Network permanently deleted. Separate sysupgrade backups may still retain old secrets."
+msgstr ""
+
+msgid "e.g. Personal network"
+msgstr ""
+
+msgid "e.g. personal"
+msgstr ""
+
+msgid "tcp://198.51.100.10:11010"
+msgstr ""
+
+msgid "Hide"
+msgstr ""
+
+msgid "Show"
+msgstr ""
+
+msgid "Could not generate a random secret in this browser."
+msgstr ""
+
+msgid "Generate random secret"
+msgstr ""
+
+msgid "Use suggested"
+msgstr ""
+
+msgid "Connect using an existing network name, network secret, and peer URI."
+msgstr ""
+
+msgid "Create new network identity"
+msgstr ""
+
+msgid "Create an isolated network identity and generate a 256-bit secret to share with peers."
+msgstr ""
+
+msgid "Validate configuration"
+msgstr ""
+
+msgid "Save (keep disabled)"
+msgstr ""
+
+msgid "Advanced options (TUN device, local RPC port and listener port)"
+msgstr ""
+
+msgid "TUN device"
+msgstr ""
+
+msgid "Unique interface name (up to 15 ASCII characters). Suggested automatically until edited."
+msgstr ""
+
+msgid "Local RPC port"
+msgstr ""
+
+msgid "Local loopback RPC port (1024-65535). Cannot be changed after creation."
+msgstr ""
+
+msgid "Listener port"
+msgstr ""
+
+msgid "Configures TCP and UDP listeners on this port."
+msgstr ""
+
+msgid "Display name"
+msgstr ""
+
+msgid "Local ID"
+msgstr ""
+
+msgid "Lowercase letter first; only lowercase letters, digits and underscores; up to 24 characters."
+msgstr ""
+
+msgid "EasyTier network name"
+msgstr ""
+
+msgid "Network secret"
+msgstr ""
+
+msgid "TUN IPv4 / prefix"
+msgstr ""
+
+msgid "Peer URI (one per line)"
+msgstr ""
+
+msgid "Optional. Leave empty to wait for incoming peer connections."
+msgstr ""
+
+msgid "New networks are saved disabled, with all ACL chains set to deny by default. Review ACL and firewall rules before enabling."
+msgstr ""
+
+msgid "Create or join EasyTier network"
+msgstr ""
+
+msgid "Display name is required (up to 60 characters, no control characters)."
+msgstr ""
+
+msgid "Local ID must match ^[a-z][a-z0-9_]{0,23}$."
+msgstr ""
+
+msgid "EasyTier network name is required."
+msgstr ""
+
+msgid "Network secret is required and cannot be blank."
+msgstr ""
+
+msgid "Enter a valid IPv4/prefix (e.g. 10.250.4.1/24)."
+msgstr ""
+
+msgid "Invalid peer URI. Use scheme://host:port (e.g. tcp://198.51.100.10:11010)."
+msgstr ""
+
+msgid "TUN device is required (1-15 characters)."
+msgstr ""
+
+msgid "Local RPC port must be an integer between 1024 and 65535."
+msgstr ""
+
+msgid "Listener port must be an integer between 1024 and 65535."
+msgstr ""
+
+msgid "Please fix the highlighted fields."
+msgstr ""
+
+msgid "TOML document exceeds the 65,536-byte UTF-8 limit."
+msgstr ""
+
+msgid "Validation passed. No saved configuration was changed."
+msgstr ""
+
+msgid "Network saved and kept disabled (revision r1). Review ACL and firewall rules before enabling."
+msgstr ""
+
+msgid "Discard unsaved changes"
+msgstr ""
+
+msgid "Unsaved changes in browser memory will be lost immediately."
+msgstr ""
+
+msgid "Discard changes"
+msgstr ""
+
+msgid "Unsaved changes"
+msgstr ""
+
+msgid "Back to overview"
+msgstr ""
+
+msgid "Validated (unsaved)"
+msgstr ""
+
+msgid "This network was changed by another administrator. Reload the latest configuration or copy your TOML before retrying."
+msgstr ""
+
+msgid "Reload latest"
+msgstr ""
+
+msgid "Copy my TOML"
+msgstr ""
+
+msgid "TOML syntax error. Fix syntax before switching tabs."
+msgstr ""
+
+msgid "General"
+msgstr ""
+
+msgid "Peers (%d)"
+msgstr ""
+
+msgid "ACL policy"
+msgstr ""
+
+msgid "Advanced TOML"
+msgstr ""
+
+msgid "Editor sections"
+msgstr ""
+
+msgid "This network is enabled. Saving restarts only this instance when the configuration changes; renaming alone does not restart."
+msgstr ""
+
+msgid "This network is disabled. Saving updates the saved configuration without starting EasyTier Core."
+msgstr ""
+
+msgid "Validating..."
+msgstr ""
+
+msgid "Save and apply"
+msgstr ""
+
+msgid "Save configuration"
+msgstr ""
+
+msgid "Invalid listener URI. Use scheme://host:port (e.g. tcp://0.0.0.0:11010)."
+msgstr ""
+
+msgid "No [network_identity] section exists; there is no secret to remove."
+msgstr ""
+
+msgid "Keep current secret"
+msgstr ""
+
+msgid "Replace secret"
+msgstr ""
+
+msgid "Remove secret"
+msgstr ""
+
+msgid "New network secret"
+msgstr ""
+
+msgid "Saving will remove [network_identity].network_secret from the active TOML configuration."
+msgstr ""
+
+msgid "Hostname"
+msgstr ""
+
+msgid "Network secret policy"
+msgstr ""
+
+msgid "Listening URIs (one per line)"
+msgstr ""
+
+msgid "Unknown"
+msgstr ""
+
+msgid "Configured peers (%d)"
+msgstr ""
+
+msgid "Bulk paste mode"
+msgstr ""
+
+msgid "List mode"
+msgstr ""
+
+msgid "Add peer"
+msgstr ""
+
+msgid "Enter one peer URI per line. Matching URIs automatically preserve extra peer fields and comments."
+msgstr ""
+
+msgid "Switch to list mode"
+msgstr ""
+
+msgid "No peers configured. Add a peer URI or leave empty for listen-only mode."
+msgstr ""
+
+msgid "Peer URI %d"
+msgstr ""
+
+msgid "Extra fields preserved"
+msgstr ""
+
+msgid "Move peer up"
+msgstr ""
+
+msgid "Move peer down"
+msgstr ""
+
+msgid "Remove peer"
+msgstr ""
+
+msgid "Manage enabled state and default action for each ACL chain. Detailed rules are shown read-only; edit them in the Advanced TOML tab."
+msgstr ""
+
+msgid "Edit rules in Advanced TOML"
+msgstr ""
+
+msgid "No ACL chains are configured in this TOML document. Add [[acl.acl_v1.chains]] in Advanced TOML."
+msgstr ""
+
+msgid "Inbound chain (type 1, %s)"
+msgstr ""
+
+msgid "Outbound chain (type 2, %s)"
+msgstr ""
+
+msgid "Forward chain (type 3, %s)"
+msgstr ""
+
+msgid "Allow (1)"
+msgstr ""
+
+msgid "Deny (2)"
+msgstr ""
+
+msgid "Keep unknown value (%s)"
+msgstr ""
+
+msgid "No explicit rules: default action applies to all traffic."
+msgstr ""
+
+msgid "Rule name"
+msgstr ""
+
+msgid "Priority"
+msgstr ""
+
+msgid "Protocol"
+msgstr ""
+
+msgid "Ports"
+msgstr ""
+
+msgid "Action"
+msgstr ""
+
+msgid "Enable chain"
+msgstr ""
+
+msgid "Default action"
+msgstr ""
+
+msgid "Security notice: this editor contains plaintext network secrets. Leaving the page, closing the editor, saving, or turning on privacy mode clears browser memory."
+msgstr ""
+
+msgid "Size: %s / 65,536 bytes"
+msgstr ""
+
+msgid "Exit fullscreen"
+msgstr ""
+
+msgid "Expand fullscreen"
+msgstr ""
+
+msgid "No changes detected. Revision was not incremented and the instance was not restarted."
+msgstr ""
+
+msgid "Configuration saved and applied."
+msgstr ""
+
+msgid "Configuration saved."
+msgstr ""
+
+msgid "Apply failed: the new configuration did not become ready. The previous configuration and running state were restored, and your edits were kept."
+msgstr ""
+
+msgid "Reload latest configuration"
+msgstr ""
+
+msgid "Reloading the latest configuration from the router will discard your unsaved local edits."
+msgstr ""
+
+msgid "The network changed again while reloading the latest configuration. Reload latest and try again."
+msgstr ""
+
+msgid "Loaded latest configuration."
+msgstr ""
+
+msgid "Copy TOML with plaintext secrets"
+msgstr ""
+
+msgid "The copied TOML contains plaintext network secrets. Only copy it to a trusted location and clear your clipboard afterward."
+msgstr ""
+
+msgid "Current TOML copied to clipboard."
+msgstr ""
+
+msgid "1. Local instance & interface"
+msgstr ""
+
+msgid "Readiness"
+msgstr ""
+
+msgid "Enabled"
+msgstr ""
+
+msgid "Yes"
+msgstr ""
+
+msgid "No"
+msgstr ""
+
+msgid "Running"
+msgstr ""
+
+msgid "Locally ready"
+msgstr ""
+
+msgid "Process ID"
+msgstr ""
+
+msgid "Process start time"
+msgstr ""
+
+msgid "Core version"
+msgstr ""
+
+msgid "Revision"
+msgstr ""
+
+msgid "RPC listener owned by Core"
+msgstr ""
+
+msgid "TUN IPv4 address"
+msgstr ""
+
+msgid "RX bytes"
+msgstr ""
+
+msgid "RX packets"
+msgstr ""
+
+msgid "TX bytes"
+msgstr ""
+
+msgid "TX packets"
+msgstr ""
+
+msgid "2. Node"
+msgstr ""
+
+msgid "Peer ID"
+msgstr ""
+
+msgid "Node IPv4"
+msgstr ""
+
+msgid "Version"
+msgstr ""
+
+msgid "Listeners"
+msgstr ""
+
+msgid "Node information is unavailable."
+msgstr ""
+
+msgid "3. Peers"
+msgstr ""
+
+msgid "IPv4"
+msgstr ""
+
+msgid "CIDR"
+msgstr ""
+
+msgid "Tunnel protocol"
+msgstr ""
+
+msgid "NAT type"
+msgstr ""
+
+msgid "Cost"
+msgstr ""
+
+msgid "Latency (ms)"
+msgstr ""
+
+msgid "Loss rate"
+msgstr ""
+
+msgid "No peers reported."
+msgstr ""
+
+msgid "4. Routes"
+msgstr ""
+
+msgid "Proxy CIDRs"
+msgstr ""
+
+msgid "Next hop IPv4"
+msgstr ""
+
+msgid "Next hop hostname"
+msgstr ""
+
+msgid "Next hop latency"
+msgstr ""
+
+msgid "Path length"
+msgstr ""
+
+msgid "Path latency"
+msgstr ""
+
+msgid "No routes reported."
+msgstr ""
+
+msgid "Connectors"
+msgstr ""
+
+msgid "URL"
+msgstr ""
+
+msgid "No connectors configured."
+msgstr ""
+
+msgid "Mapped listeners"
+msgstr ""
+
+msgid "Port"
+msgstr ""
+
+msgid "No mapped listeners reported."
+msgstr ""
+
+msgid "5. Connectors & mapped listeners"
+msgstr ""
+
+msgid "6. Peer center"
+msgstr ""
+
+msgid "Node ID"
+msgstr ""
+
+msgid "No peer center entries reported."
+msgstr ""
+
+msgid "7. VPN Portal"
+msgstr ""
+
+msgid "VPN type"
+msgstr ""
+
+msgid "Connected clients"
+msgstr ""
+
+msgid "VPN Portal is not active or unavailable."
+msgstr ""
+
+msgid "8. Proxy"
+msgstr ""
+
+msgid "Source"
+msgstr ""
+
+msgid "Destination"
+msgstr ""
+
+msgid "Start time"
+msgstr ""
+
+msgid "State"
+msgstr ""
+
+msgid "Transport type"
+msgstr ""
+
+msgid "No proxy sessions reported (or node unavailable)."
+msgstr ""
+
+msgid "9. ACL statistics"
+msgstr ""
+
+msgid "Cache size"
+msgstr ""
+
+msgid "Cache max size"
+msgstr ""
+
+msgid "No ACL cache statistics reported."
+msgstr ""
+
+msgid "Metric"
+msgstr ""
+
+msgid "Value"
+msgstr ""
+
+msgid "No numeric metrics reported."
+msgstr ""
+
+msgid "10. Traffic & metrics"
+msgstr ""
+
+msgid "Some diagnostic queries failed; remaining results are shown. (%s)"
+msgstr ""
+
+msgid "Instance changed during sampling; stale diagnostic data was discarded. Please resample."
+msgstr ""
+
+msgid "Privacy-safe diagnostics copied to clipboard."
+msgstr ""
+
+msgid "Copy diagnostics"
+msgstr ""
+
+msgid "Resample"
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "Observability boundary: local readiness (process, RPC ownership and TUN address) does not prove remote peer reachability or firewall forwarding for application traffic."
+msgstr ""
+
+msgid "Privacy mode is active: only privacy-safe readiness and query-status fields are shown or copied."
+msgstr ""
+
+msgid "Running instance diagnostics..."
+msgstr ""
+
+msgid "Diagnostic sampling failed or timed out. Retry to query the instance again."
+msgstr ""
+
+msgid "None"
+msgstr ""
+
+msgid "Privacy mode"
+msgstr ""
+
+msgid "On"
+msgstr ""
+
+msgid "Failed diagnostic queries"
+msgstr ""
+
+msgid "Instance diagnostics — %s"
+msgstr ""
+
+msgid "This probe runs a router-wide STUN check (easytier-cli stun). It is not bound to any EasyTier network RPC port and does not prove peer reachability."
+msgstr ""
+
+msgid "Running router-wide STUN probe..."
+msgstr ""
+
+msgid "Global NAT / STUN probe"
+msgstr ""
+
+msgid "Global STUN probe failed. The router may have no outbound STUN connectivity or the probe timed out."
+msgstr ""
+
+msgid "UDP NAT type"
+msgstr ""
+
+msgid "TCP NAT type"
+msgstr ""
+
+msgid "Public IPv4"
+msgstr ""
+
+msgid "Public IPv6"
+msgstr ""
+
+msgid "Observed mapped port range"
+msgstr ""
+
+msgid "Probe command"
+msgstr ""
+
+msgid "Privacy mode is active: public IP addresses are hidden and omitted when copying."
+msgstr ""
+
+msgid "Privacy-safe STUN result copied to clipboard."
+msgstr ""
+
+msgid "Copy result"
+msgstr ""

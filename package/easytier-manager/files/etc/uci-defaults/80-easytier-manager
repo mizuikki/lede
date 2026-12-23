@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+mkdir -p /etc/easytier-manager/active \
+	/etc/easytier-manager/last_good /etc/easytier-manager/pending \
+	/etc/easytier-manager/devices
+/etc/init.d/easytier-manager enable
+chmod 0700 /etc/easytier-manager /etc/easytier-manager/active \
+	/etc/easytier-manager/last_good \
+	/etc/easytier-manager/pending /etc/easytier-manager/devices
+# Legacy drafts are never created, read, imported, or removed by this manager.
+# If a preserved-config upgrade restored that old directory, keep it root-only.
+if [ -d /etc/easytier-manager/drafts ] && [ ! -L /etc/easytier-manager/drafts ]; then
+	chmod 0700 /etc/easytier-manager/drafts
+fi
+exit 0

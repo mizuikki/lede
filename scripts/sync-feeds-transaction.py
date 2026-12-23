@@ -59,8 +59,6 @@ def check_existing(root: Path) -> None:
     perl_ok = None
     docker = "utils/dockerd/patches/999-openwrt-skip-host-nested-binaries.patch"
     source = root / lock_api.DOCKER_PATCH
-    easytier_patch = None
-    easytier_patch_paths: set[str] = set()
     for path in sorted(feeds.iterdir()):
         if not path.is_dir() or path.name.endswith(".tmp"):
             continue
@@ -92,26 +90,6 @@ def check_existing(root: Path) -> None:
             elif path.name == "packages" and relative == docker:
                 target = path / relative
                 managed = target.is_file() and not target.is_symlink() and source.is_file() and target.read_bytes() == source.read_bytes()
-            elif path.name == lock_api.EASYTIER_FEED:
-                if easytier_patch is None:
-                    try:
-                        current_lock = lock_api.load_lock(root / ".github/feed-lock.json")
-                        easytier_patch = lock_api.easytier_patch_spec(current_lock)
-                        if easytier_patch:
-                            patch_path = root / easytier_patch["path"]
-                            patch_valid = (
-                                patch_path.is_file()
-                                and hashlib.sha256(patch_path.read_bytes()).hexdigest() == easytier_patch["sha256"]
-                            )
-                            if patch_valid:
-                                easytier_patch_paths = lock_api.easytier_patch_paths(patch_path)
-                            else:
-                                easytier_patch = None
-                    except (Error, OSError, KeyError, TypeError):
-                        easytier_patch = None
-                if easytier_patch:
-                    patch_path = root / easytier_patch["path"]
-                    managed = relative in easytier_patch_paths and lock_api.easytier_patch_matches(path, patch_path)
             if not managed:
                 raise Error(f"feed {path.name} contains an unrecognized modification: {relative}; "
                             "back it up and resolve it before synchronization (no force reset was performed)")
@@ -164,8 +142,6 @@ def prepare(root: Path, stage: Path, lock: dict) -> None:
     command(stage, "./scripts/feeds", "update", "-a")
     command(stage, "./scripts/sync-official-perl.sh", "--locked")
     command(stage, "./scripts/stage-dockerd-build-patch.sh", "--locked")
-    if any(feed["name"] == lock_api.EASYTIER_FEED for feed in lock["feeds"]):
-        command(stage, "python3", "scripts/stage-easytier-patch.py")
     # Both sources are checked against the feed's PKG_HASH; requirements never
     # come from a mutable go.mod URL or an old build_dir checkout.
     actual_requirements = inputs.collect_requirements(stage, root / "dl")

@@ -94,28 +94,35 @@ class Contract:
                     provider_errors.append(f"{package} is not installed from {provider}")
             self.record("installed_passwall_providers", not provider_errors, "; ".join(provider_errors))
 
-    def check_easytier_provider(self) -> None:
-        spec = self.features["easytier_provider"]
+    def check_easytier_packages(self) -> None:
+        spec = self.features["easytier_packages"]
         active = [line.split("#", 1)[0].strip()
                   for line in self.path_text("feeds.conf.default").splitlines()]
         active = [line for line in active if line.startswith("src-git ")]
-        names = [line.split()[1] for line in active]
-        expected = f"src-git {spec['feed']} {spec['url']};{spec['branch']}"
-        feed_ok = bool(names and names[-1] == spec["feed"] and active[-1] == expected)
-        self.record("easytier_feed_order", feed_ok,
-                    f"{spec['feed']} must be the final configured feed at {spec['branch']}")
+        configured = [line.split()[1] for line in active]
+        no_upstream_provider = "easytier_official" not in configured
+        self.record("easytier_feed_removed", no_upstream_provider,
+                    "EasyTier manager packages are maintained in package/ and have no upstream app overlay")
+
+        missing = [f"{package}: {path}" for package, path in spec["local_packages"].items()
+                   if not self.source_path_exists(path)]
+        self.record("easytier_local_package_sources", not missing,
+                    "; ".join(missing) or "all three EasyTier package Makefiles are present in package/")
 
         if self.mode == "build":
-            failures = []
-            for package, provider in spec["package_providers"].items():
-                link = self.root / "package/feeds" / provider / package
-                target = link.resolve(strict=False)
-                expected_feed = (self.root / "feeds" / provider).resolve(strict=False)
-                if (not link.is_symlink() or not target.exists() or target.name != package
-                        or expected_feed not in target.parents):
-                    failures.append(f"{package} is not installed from {provider}")
-            self.record("installed_easytier_providers", not failures,
-                        "; ".join(failures) or "EasyTier packages retain their intended feed providers")
+            stale = []
+            for package in spec["local_packages"]:
+                if not (self.root / spec["local_packages"][package]).is_file():
+                    stale.append(f"missing local package {package}")
+                for link in (self.root / "package/feeds").glob(f"*/{package}"):
+                    if link.exists() or link.is_symlink():
+                        stale.append(f"duplicate feed package link remains: {link.relative_to(self.root)}")
+            for package in spec.get("forbidden_feed_package_links", []):
+                for link in (self.root / "package/feeds").glob(f"*/{package}"):
+                    if link.exists() or link.is_symlink():
+                        stale.append(f"forbidden legacy EasyTier feed link remains: {link.relative_to(self.root)}")
+            self.record("installed_easytier_local_packages", not stale,
+                        "; ".join(stale) or "local package sources are selected without duplicate feed links")
 
     @staticmethod
     def parse_config_text(text: str) -> dict[str, str]:
@@ -402,7 +409,7 @@ class Contract:
 
     def run(self) -> dict:
         self.check_passwall()
-        self.check_easytier_provider()
+        self.check_easytier_packages()
         self.check_profile()
         self.check_network_defaults()
         self.check_perl_and_docker()
