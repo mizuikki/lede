@@ -329,15 +329,15 @@ class ManagerRegressionContracts(unittest.TestCase):
         self.assertIn("load_boot_network", init)
         self.assertIn("record_start_failure network_start_failed", init)
 
-    def test_release_versions_are_coordinated_at_2_0_2(self):
+    def test_release_versions_are_coordinated_at_2_0_3(self):
         manager = (ROOT / "package/easytier-manager/Makefile").read_text()
         luci = (ROOT / "package/luci-app-easytier-manager/Makefile").read_text()
-        self.assertIn("PKG_VERSION:=2.0.2", manager)
-        self.assertIn("PKG_VERSION:=2.0.2", luci)
-        self.assertIn("PKG_PO_VERSION:=2.0.2", luci)
+        self.assertIn("PKG_VERSION:=2.0.3", manager)
+        self.assertIn("PKG_VERSION:=2.0.3", luci)
+        self.assertIn("PKG_PO_VERSION:=2.0.3", luci)
         for rel in ("po/templates/easytier-manager.pot", "po/zh_Hans/easytier-manager.po"):
             text = (ROOT / "package/luci-app-easytier-manager" / rel).read_text()
-            self.assertIn("Project-Id-Version: luci-app-easytier-manager 2.0.2", text)
+            self.assertIn("Project-Id-Version: luci-app-easytier-manager 2.0.3", text)
 
     def test_nonblocking_stun_contract_and_reason_mapping(self):
         backend = self.BACKEND.read_text()
