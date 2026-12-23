@@ -1,7 +1,7 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-easytier-manager 2.0.0\n"
-"PO-Revision-Date: 2026-12-21 00:00+0000\n"
+"Project-Id-Version: luci-app-easytier-manager 2.0.1\n"
+"PO-Revision-Date: 2026-12-23 17:00+0800\n"
 "Last-Translator: OpenWrt contributor\n"
 "Language-Team: Simplified Chinese\n"
 "Language: zh_Hans\n"
@@ -9,6 +9,9 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "EasyTier multi-network manager"
+msgstr "EasyTier 多网络管理器"
 
 msgid "The active configuration could not be validated."
 msgstr "活动配置无法校验。"
@@ -37,8 +40,8 @@ msgstr "诊断查询失败。"
 msgid "Could not save the display name."
 msgstr "无法保存显示名称。"
 
-msgid "The network generation could not be generated."
-msgstr "无法生成网络代数。"
+msgid "Could not create a version token for this network."
+msgstr "无法为该网络生成版本标识。"
 
 msgid "This network was deleted and recreated by another administrator."
 msgstr "此网络已被另一位管理员删除并重建。"
@@ -53,7 +56,7 @@ msgid "The network or enabled state is invalid."
 msgstr "网络或启用状态无效。"
 
 msgid "The expected generation is invalid."
-msgstr "期望的代数无效。"
+msgstr "预期的网络版本标识无效。"
 
 msgid "The network ID is invalid."
 msgstr "网络 ID 无效。"
@@ -65,7 +68,7 @@ msgid "The requested operation is invalid."
 msgstr "请求的操作无效。"
 
 msgid "The expected revision is invalid."
-msgstr "期望的修订号无效。"
+msgstr "预期的修订号无效。"
 
 msgid "The local RPC port must be between 1024 and 65535."
 msgstr "本地 RPC 端口必须在 1024 到 65535 之间。"
@@ -173,7 +176,7 @@ msgid "The Core process identity could not be confirmed."
 msgstr "无法确认 Core 进程身份。"
 
 msgid "The network is disabled."
-msgstr "网络已禁用。"
+msgstr "网络已停用。"
 
 msgid "The Core process changed during the readiness check."
 msgstr "就绪检查期间 Core 进程发生变化。"
@@ -220,14 +223,47 @@ msgstr "成功"
 msgid "The request could not be completed."
 msgstr "请求无法完成。"
 
+msgid "Unavailable"
+msgstr "不可用"
+
+msgid "Unknown NAT type"
+msgstr "未知 (Unknown)"
+
+msgid "Open Internet"
+msgstr "开放网络 (OpenInternet)"
+
+msgid "Public IP, no PAT"
+msgstr "公网直连无端口转换 (NoPAT)"
+
+msgid "Full cone NAT"
+msgstr "完全圆锥型 (FullCone)"
+
+msgid "Address-restricted cone NAT"
+msgstr "地址受限圆锥型 (Restricted)"
+
+msgid "Port-restricted cone NAT"
+msgstr "端口受限圆锥型 (PortRestricted)"
+
+msgid "Symmetric NAT"
+msgstr "对称型 (Symmetric)"
+
+msgid "Symmetric UDP firewall"
+msgstr "对称 UDP 防火墙 (SymUdpFirewall)"
+
+msgid "Symmetric NAT (incremental ports)"
+msgstr "对称型 · 端口递增 (SymmetricEasyInc)"
+
+msgid "Symmetric NAT (decremental ports)"
+msgstr "对称型 · 端口递减 (SymmetricEasyDec)"
+
 msgid "Could not copy to clipboard. Check browser clipboard permissions."
 msgstr "无法写入剪贴板，请检查浏览器权限。"
 
 msgid "Stopped"
 msgstr "已停止"
 
-msgid "Desired: disabled"
-msgstr "意图：已禁用"
+msgid "Disabled by setting"
+msgstr "已设为停用"
 
 msgid "Running · Local ready"
 msgstr "运行中 · 本地就绪"
@@ -241,14 +277,41 @@ msgstr "已启用 · 未运行"
 msgid "Enabled · Not ready"
 msgstr "已启用 · 未就绪"
 
-msgid "Unavailable"
-msgstr "不可用"
-
 msgid "Hidden"
 msgstr "已隐藏"
 
-msgid "EasyTier multi-network manager"
-msgstr "EasyTier 多网络管理器"
+msgid "RX"
+msgstr "收"
+
+msgid "TX"
+msgstr "发"
+
+msgid "EasyTier Manager only creates and maintains each enabled network's persistent TUN device and Core process. It never modifies OpenWrt network interfaces, firewall zones, routing policy, or Passwall configuration."
+msgstr "本管理器仅创建并维护已启用网络对应的持久化 TUN 设备与 Core 进程，不会自动修改 OpenWrt 网络接口、防火墙区域、路由策略或 Passwall 配置。"
+
+msgid "To bind a TUN device to an unmanaged interface, assign a firewall zone, or configure policy routing, update those settings manually in LuCI."
+msgstr "如需将 TUN 设备接入非托管接口、分配防火墙区域或配置策略路由，请在 LuCI 中手动设置。"
+
+msgid "Open Network → Interfaces"
+msgstr "打开 网络 → 接口"
+
+msgid "Open Network → Firewall"
+msgstr "打开 网络 → 防火墙"
+
+msgid "Network interface & firewall notes"
+msgstr "网络接口与防火墙配置说明"
+
+msgid "The network list is out of date. Refresh network status before trying again."
+msgstr "网络列表已过期。请先刷新网络状态再重试。"
+
+msgid "Restore last good"
+msgstr "恢复上一可用配置"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "More actions"
+msgstr "更多操作"
 
 msgid "New / Join network"
 msgstr "新建 / 加入网络"
@@ -268,20 +331,35 @@ msgstr "隐私模式：开"
 msgid "Privacy mode: Off"
 msgstr "隐私模式：关"
 
-msgid "Read-only access: changes and secret access are disabled in this view and by the manager service."
-msgstr "只读权限：当前视图与管理器服务均已禁用配置修改与密钥读取。"
+msgid "Read-only access: changes and secret access are disabled."
+msgstr "只读权限：当前无法修改配置或读取密钥。"
 
-msgid "Privacy mode is on: names, IDs, addresses, devices, ports, traffic and diagnostic details are hidden. New and edit actions are disabled."
-msgstr "隐私模式已开启：名称、ID、地址、设备、端口、流量与诊断详情均已隐藏。新建与编辑操作已禁用。"
+msgid "Privacy mode is on: names, IDs, addresses, devices, ports, traffic and diagnostics are hidden, and edits are disabled."
+msgstr "隐私模式已开启：已隐藏名称、ID、地址、设备、端口、流量与诊断详情，且已禁止编辑。"
+
+msgid "Could not load network status."
+msgstr "无法加载网络状态。"
+
+msgid "Retry"
+msgstr "重试"
+
+msgid "Loading network status..."
+msgstr "正在加载网络状态…"
 
 msgid "No EasyTier networks configured"
 msgstr "尚未配置任何 EasyTier 网络"
 
-msgid "Each network runs in its own isolated EasyTier Core process. New networks are saved with validated configuration in active and last_good, disabled by default, with default-deny ACL chains."
-msgstr "每个网络在独立的 EasyTier Core 进程中隔离运行。新建网络将经过完整校验后写入 active 与 last_good，默认保持禁用，且 ACL 三链默认拒绝流量。"
+msgid "Each network runs in its own isolated EasyTier Core process. New networks are saved disabled, with all ACL chains set to deny by default. Review ACL and firewall rules before enabling."
+msgstr "每个网络在独立的 EasyTier Core 进程中运行。保存后网络保持停用，且入站、出站和转发 ACL 默认拒绝流量。启用前，请检查访问控制和防火墙规则。"
+
+msgid "Join hidden network"
+msgstr "加入隐藏网络"
 
 msgid "Join existing network"
 msgstr "加入现有网络"
+
+msgid "Create new hidden network"
+msgstr "新建隐藏网络"
 
 msgid "Create new identity"
 msgstr "创建新网络身份"
@@ -301,11 +379,23 @@ msgstr "流量（收 / 发）"
 msgid "Actions"
 msgstr "操作"
 
+msgid "RPC %s"
+msgstr "RPC 端口 %s"
+
+msgid "Edit hidden network"
+msgstr "编辑隐藏网络"
+
 msgid "Edit"
 msgstr "编辑"
 
+msgid "Disable hidden network"
+msgstr "停用隐藏网络"
+
 msgid "Disable"
-msgstr "禁用"
+msgstr "停用"
+
+msgid "Enable hidden network"
+msgstr "启用隐藏网络"
 
 msgid "Enable"
 msgstr "启用"
@@ -313,35 +403,26 @@ msgstr "启用"
 msgid "Diagnose"
 msgstr "诊断"
 
+msgid "More actions for hidden network"
+msgstr "隐藏网络的更多操作"
+
+msgid "More actions for %s"
+msgstr "%s 的更多操作"
+
 msgid "More"
 msgstr "更多"
-
-msgid "Restore last good"
-msgstr "恢复上一可用配置"
-
-msgid "Delete"
-msgstr "删除"
-
-msgid "Network boundary: this manager does not modify OpenWrt network interfaces, firewall zones or Passwall configuration."
-msgstr "网络边界：本管理器不修改 OpenWrt 网络接口、防火墙区域或 Passwall 配置。"
-
-msgid "Enabling a network creates and maintains only that instance's manager-owned persistent TUN device. Configure unmanaged interfaces, firewall zones, and routing manually under native LuCI Network → Interfaces and Network → Firewall."
-msgstr "启用网络后，管理器仅创建并维护该实例私有的持久化 TUN 设备。如需将 TUN 纳入接口、防火墙区域或策略路由，请在原生 LuCI 的「网络 → 接口」与「网络 → 防火墙」中手动配置。"
 
 msgid "Could not refresh network status. Previous data is still displayed."
 msgstr "刷新网络状态失败，当前仍显示上次缓存结果。"
 
 msgid "Network status refreshed."
-msgstr "已刷新所有网络状态。"
+msgstr "网络状态已刷新。"
 
 msgid "Privacy-safe status summary copied to clipboard."
 msgstr "已将隐私安全的状态摘要复制到剪贴板。"
 
-msgid "Privacy mode enabled. Open dialogs, editor memory, and previous notifications have been cleared."
-msgstr "隐私模式已开启，已关闭所有弹窗并清空编辑器内存与历史通知。"
-
-msgid "Privacy mode disabled. Overview refreshed."
-msgstr "隐私模式已关闭，已刷新概览数据。"
+msgid "Privacy mode is off."
+msgstr "隐私模式已关闭。"
 
 msgid "Network enabled."
 msgstr "网络已启用。"
@@ -353,31 +434,40 @@ msgid "Cancel"
 msgstr "取消"
 
 msgid "Disable network"
-msgstr "禁用网络"
+msgstr "停用网络"
 
-msgid "Disabling \"%s\" stops this instance, flushes its TUN IPv4 address, and sets the interface DOWN. Active configuration, last_good, persistent TUN device ownership, and metadata are preserved. OpenWrt network interfaces, firewall zones, and Passwall are not modified."
-msgstr "禁用「%s」将停止该实例、清空其 TUN IPv4 地址并置接口为 DOWN，但会保留 active、last_good、持久化 TUN 设备标记与配置。不会修改 OpenWrt 网络接口、防火墙或 Passwall 配置。"
+msgid "Disabling \"%s\" stops this instance, clears its TUN IPv4 address, and brings the interface down. Saved configuration and the TUN device are kept. OpenWrt network interfaces, firewall zones, and Passwall are not modified."
+msgstr "停用「%s」将停止该实例、清除其 TUN IPv4 地址并关闭接口，同时保留已保存的配置与 TUN 设备。OpenWrt 网络接口、防火墙区域和 Passwall 不会被修改。"
 
-msgid "Restore last good configuration"
-msgstr "确认恢复上一可用配置"
+msgid "Restore previous configuration"
+msgstr "恢复上一可用配置"
 
-msgid "Restoring \"%s\" swaps active and last_good (restoring again reverses the swap) and increments revision by 1. If the network is enabled, this instance will stop, write, restart, and wait for local readiness. No data is deleted, and OpenWrt network/firewall/Passwall are not modified."
-msgstr "恢复「%s」将交换当前 active 与 last_good（再次恢复可回退），并将修订号加 1。若网络处于已启用状态，将停止、写入、重启并等待本地就绪。不会删除任何数据，也不修改 OpenWrt 网络或防火墙。"
+msgid "Restoring \"%s\" swaps the current and previous saved configurations (restoring again swaps them back) and increments the revision. If this network is enabled, only this instance will restart. OpenWrt network interfaces, firewall zones, and Passwall are not modified."
+msgstr "恢复「%s」将交换当前配置与上一可用配置（再次恢复可换回），并递增修订号。若该网络已启用，仅会重启此实例。OpenWrt 网络接口、防火墙区域和 Passwall 不会被修改。"
 
-msgid "Restored last_good."
-msgstr "已恢复 last_good。"
+msgid "Previous configuration restored."
+msgstr "已恢复上一可用配置。"
 
 msgid "Delete network permanently"
 msgstr "确认永久删除网络"
 
-msgid "This action cannot be undone. Deleting \"%s\" (%s) stops the instance, removes its manager-owned persistent TUN device, and deletes active, last_good, and UCI metadata. Existing sysupgrade backups may still contain old network secrets. OpenWrt network interfaces and firewall zones are not modified automatically."
-msgstr "此操作不可撤销。删除「%s」(%s) 将停止该实例、移除其私有持久化 TUN 设备，并删除 active、last_good 与 UCI 元数据。注意：既有 sysupgrade 备份可能仍包含旧密钥；OpenWrt 网络接口与防火墙不会被自动修改。"
+msgid "This action cannot be undone. Deleting \"%s\" (%s) stops the instance and removes its TUN device and saved configuration. Existing sysupgrade backups may still contain old network secrets. OpenWrt network interfaces and firewall zones are not modified automatically."
+msgstr "此操作不可撤销。删除「%s」（%s）将停止该实例，并移除其 TUN 设备与已保存配置。注意：既有 sysupgrade 备份可能仍包含旧密钥；OpenWrt 网络接口与防火墙区域不会被自动修改。"
 
 msgid "Delete permanently"
 msgstr "永久删除"
 
 msgid "Network permanently deleted. Separate sysupgrade backups may still retain old secrets."
 msgstr "网络已永久删除。单独的 sysupgrade 备份可能仍保留旧密钥。"
+
+msgid "e.g. Personal network"
+msgstr "例如：Personal network"
+
+msgid "e.g. personal"
+msgstr "例如：personal"
+
+msgid "tcp://198.51.100.10:11010"
+msgstr "tcp://198.51.100.10:11010"
 
 msgid "Hide"
 msgstr "隐藏"
@@ -391,20 +481,23 @@ msgstr "无法在浏览器中生成随机密钥。"
 msgid "Generate random secret"
 msgstr "生成随机密钥"
 
+msgid "Use suggested"
+msgstr "恢复自动建议"
+
 msgid "Connect using an existing network name, network secret, and peer URI."
 msgstr "使用已有组网的网络名、网络密钥与对端 Peer URI 接入。"
 
 msgid "Create new network identity"
 msgstr "创建新网络身份"
 
-msgid "Create a new isolated network identity and explicitly generate a 256-bit random secret."
-msgstr "创建独立的新网络身份，并显式生成 256 位随机密钥分发给其他节点。"
+msgid "Create an isolated network identity and generate a 256-bit secret to share with peers."
+msgstr "创建独立的网络身份，并手动生成 256 位随机密钥分发给其他节点。"
 
 msgid "Validate configuration"
 msgstr "校验配置"
 
-msgid "Save (disabled)"
-msgstr "保存（保持禁用）"
+msgid "Save (keep disabled)"
+msgstr "保存（保持停用）"
 
 msgid "Advanced options (TUN device, local RPC port and listener port)"
 msgstr "高级选项（TUN 设备、本地 RPC 端口与监听端口）"
@@ -412,8 +505,8 @@ msgstr "高级选项（TUN 设备、本地 RPC 端口与监听端口）"
 msgid "TUN device"
 msgstr "TUN 设备名"
 
-msgid "Written to [flags].dev_name in TOML. Must be unique across networks."
-msgstr "写入 TOML 的 [flags].dev_name，须与其他网络不冲突。"
+msgid "Unique interface name (up to 15 ASCII characters). Suggested automatically until edited."
+msgstr "唯一接口名称（最多 15 个 ASCII 字符）。手动修改前会自动建议。"
 
 msgid "Local RPC port"
 msgstr "本地 RPC 端口"
@@ -424,8 +517,8 @@ msgstr "本机回环 RPC 端口（1024-65535），创建后不可编辑。"
 msgid "Listener port"
 msgstr "监听端口"
 
-msgid "Generates tcp://0.0.0.0:<port> and udp://0.0.0.0:<port> listeners."
-msgstr "自动生成 tcp://0.0.0.0:<端口> 与 udp://0.0.0.0:<端口> 监听。"
+msgid "Configures TCP and UDP listeners on this port."
+msgstr "将在该端口同时配置 TCP 与 UDP 监听。"
 
 msgid "Display name"
 msgstr "显示名称"
@@ -448,8 +541,11 @@ msgstr "TUN IPv4 / 前缀"
 msgid "Peer URI (one per line)"
 msgstr "Peer URI（每行一条）"
 
-msgid "New networks are saved with validated configuration in active and last_good, disabled by default, with default-deny ACL chains. EasyTier Core is not started."
-msgstr "新建网络会保存经过完整校验的正式配置至 active 与 last_good，默认禁用，且 ACL 三链默认拒绝流量，不会启动 EasyTier Core。"
+msgid "Optional. Leave empty to wait for incoming peer connections."
+msgstr "可选。留空表示仅等待对端主动连入。"
+
+msgid "New networks are saved disabled, with all ACL chains set to deny by default. Review ACL and firewall rules before enabling."
+msgstr "保存后网络保持停用，且入站、出站和转发 ACL 默认拒绝流量。启用前，请检查访问控制和防火墙规则。"
 
 msgid "Create or join EasyTier network"
 msgstr "创建或加入 EasyTier 网络"
@@ -458,7 +554,7 @@ msgid "Display name is required (up to 60 characters, no control characters)."
 msgstr "显示名称必填，最多 60 个字符且不能包含控制字符。"
 
 msgid "Local ID must match ^[a-z][a-z0-9_]{0,23}$."
-msgstr "本地 ID 必须符合 ^[a-z][a-z0-9_]{0,23}$。"
+msgstr "本地 ID 须以小写字母开头，仅含小写字母、数字和下划线（最多 24 位）。"
 
 msgid "EasyTier network name is required."
 msgstr "EasyTier 网络名必填。"
@@ -470,16 +566,16 @@ msgid "Enter a valid IPv4/prefix (e.g. 10.250.4.1/24)."
 msgstr "请输入合法的 IPv4/前缀（例如 10.250.4.1/24）。"
 
 msgid "Invalid peer URI. Use scheme://host:port (e.g. tcp://198.51.100.10:11010)."
-msgstr "Peer URI 格式非法，请使用 scheme://host:port（例如 tcp://198.51.100.10:11010）。"
+msgstr "Peer URI 格式无效，请使用 scheme://host:port（例如 tcp://198.51.100.10:11010）。"
 
 msgid "TUN device is required (1-15 characters)."
-msgstr "TUN 设备必填（1-15 个字符）。"
+msgstr "TUN 设备名必填（1–15 个字符）。"
 
 msgid "Local RPC port must be an integer between 1024 and 65535."
-msgstr "本地 RPC 端口必须为 1024-65535 之间的整数。"
+msgstr "本地 RPC 端口须为 1024–65535 的整数。"
 
 msgid "Listener port must be an integer between 1024 and 65535."
-msgstr "监听端口必须为 1024-65535 之间的整数。"
+msgstr "监听端口须为 1024–65535 的整数。"
 
 msgid "Please fix the highlighted fields."
 msgstr "请修复高亮字段。"
@@ -487,11 +583,11 @@ msgstr "请修复高亮字段。"
 msgid "TOML document exceeds the 65,536-byte UTF-8 limit."
 msgstr "TOML 大小超过 65,536 字节 UTF-8 上限。"
 
-msgid "Configuration passed ephemeral tmpfs validation. No persistent configuration was modified."
-msgstr "配置已通过 tmpfs 临时只读校验，未写入持久配置，未改变运行状态。"
+msgid "Validation passed. No saved configuration was changed."
+msgstr "校验通过，未修改已保存的配置。"
 
-msgid "Network validated and saved to active and last_good (disabled by default, revision r1). EasyTier Core was not started."
-msgstr "网络已校验并保存到 active 与 last_good（默认禁用，修订号 r1）。EasyTier Core 未启动。"
+msgid "Network saved and kept disabled (revision r1). Review ACL and firewall rules before enabling."
+msgstr "网络已保存并保持停用（修订号 r1）。启用前，请检查访问控制和防火墙规则。"
 
 msgid "Discard unsaved changes"
 msgstr "放弃未保存的修改"
@@ -535,20 +631,29 @@ msgstr "ACL 策略"
 msgid "Advanced TOML"
 msgstr "高级 TOML"
 
-msgid "This network is enabled. Save and apply will keep it enabled and restart only this instance if the TOML changed; label-only or unchanged saves do not restart."
-msgstr "当前网络已启用：保存并应用将保持启用状态，仅在 TOML 实际变化时重启本实例；仅修改名称或无变化时不重启。"
+msgid "Editor sections"
+msgstr "编辑器分区"
 
-msgid "This network is disabled. Saving stores a validated configuration in active and last_good without starting EasyTier Core."
-msgstr "当前网络已禁用：保存仅将校验后的配置写入 active 与 last_good，不会启动 EasyTier Core。"
+msgid "This network is enabled. Saving restarts only this instance when the configuration changes; renaming alone does not restart."
+msgstr "当前网络已启用：仅在配置内容变化时重启本实例；仅修改显示名称不会重启。"
+
+msgid "This network is disabled. Saving updates the saved configuration without starting EasyTier Core."
+msgstr "当前网络已停用：保存仅更新配置，不会启动 EasyTier Core。"
 
 msgid "Validating..."
-msgstr "校验中..."
+msgstr "正在校验…"
 
 msgid "Save and apply"
 msgstr "保存并应用"
 
 msgid "Save configuration"
 msgstr "保存配置"
+
+msgid "Invalid listener URI. Use scheme://host:port (e.g. tcp://0.0.0.0:11010)."
+msgstr "监听 URI 格式无效，请使用 scheme://host:port（例如 tcp://0.0.0.0:11010）。"
+
+msgid "No [network_identity] section exists; there is no secret to remove."
+msgstr "不存在 [network_identity] 段，无密钥可移除。"
 
 msgid "Keep current secret"
 msgstr "保持当前密钥不变"
@@ -564,9 +669,6 @@ msgstr "新网络密钥"
 
 msgid "Saving will remove [network_identity].network_secret from the active TOML configuration."
 msgstr "保存后将从当前活动 TOML 中移除 [network_identity].network_secret 字段。"
-
-msgid "Invalid listener URI. Use scheme://host:port (e.g. tcp://0.0.0.0:11010)."
-msgstr "监听 URI 格式非法，请使用 scheme://host:port（例如 tcp://0.0.0.0:11010）。"
 
 msgid "Hostname"
 msgstr "本地节点名 (hostname)"
@@ -680,7 +782,7 @@ msgid "Expand fullscreen"
 msgstr "全屏展开"
 
 msgid "No changes detected. Revision was not incremented and the instance was not restarted."
-msgstr "配置与显示名称均无变化，修订号未递增，未重启实例。"
+msgstr "未检测到变更，修订号保持不变，未重启实例。"
 
 msgid "Configuration saved and applied."
 msgstr "配置已保存并应用。"
@@ -688,14 +790,17 @@ msgstr "配置已保存并应用。"
 msgid "Configuration saved."
 msgstr "配置已保存。"
 
-msgid "Apply failed: new configuration did not reach local readiness. Previous configuration and runtime state were rolled back (rollback_completed: true). Your edits are preserved."
-msgstr "应用失败：新配置未能通过本地就绪检查，事务已自动回滚至旧配置与原运行状态（rollback_completed: true），当前编辑内容已保留。"
+msgid "Apply failed: the new configuration did not become ready. The previous configuration and running state were restored, and your edits were kept."
+msgstr "应用失败：新配置未能就绪，已恢复原配置与运行状态，并保留你的当前编辑内容。"
 
 msgid "Reload latest configuration"
 msgstr "重新加载最新配置"
 
 msgid "Reloading the latest configuration from the router will discard your unsaved local edits."
 msgstr "从路由器重新加载最新配置将丢弃当前本地未保存的修改。"
+
+msgid "The network changed again while reloading the latest configuration. Reload latest and try again."
+msgstr "重新加载最新配置期间网络再次发生变化。请再次点击“重新加载最新配置”并重试。"
 
 msgid "Loaded latest configuration."
 msgstr "已加载最新配置。"
@@ -709,8 +814,8 @@ msgstr "即将复制的 TOML 内容包含明文网络密钥。请仅在可信环
 msgid "Current TOML copied to clipboard."
 msgstr "已将当前 TOML 复制到剪贴板。"
 
-msgid "1. Local instance & kernel interface"
-msgstr "1. 本地实例与内核接口"
+msgid "1. Local instance & interface"
+msgstr "1. 本地实例与接口"
 
 msgid "Readiness"
 msgstr "就绪状态"
@@ -760,8 +865,8 @@ msgstr "发送字节"
 msgid "TX packets"
 msgstr "发送数据包"
 
-msgid "2. Node (node)"
-msgstr "2. 节点 (node)"
+msgid "2. Node"
+msgstr "2. 节点"
 
 msgid "Peer ID"
 msgstr "Peer ID"
@@ -775,11 +880,11 @@ msgstr "版本"
 msgid "Listeners"
 msgstr "监听地址"
 
-msgid "Node information is unavailable (node=null)."
-msgstr "节点信息不可用 (node=null)。"
+msgid "Node information is unavailable."
+msgstr "节点信息不可用。"
 
-msgid "3. Peers (peers[])"
-msgstr "3. Peer 节点 (peers[])"
+msgid "3. Peers"
+msgstr "3. Peer 节点"
 
 msgid "IPv4"
 msgstr "IPv4"
@@ -805,8 +910,8 @@ msgstr "丢包率"
 msgid "No peers reported."
 msgstr "暂无 Peer 节点。"
 
-msgid "4. Routes (routes[])"
-msgstr "4. 路由表 (routes[])"
+msgid "4. Routes"
+msgstr "4. 路由表"
 
 msgid "Proxy CIDRs"
 msgstr "代理 CIDR"
@@ -850,8 +955,8 @@ msgstr "暂无映射监听记录。"
 msgid "5. Connectors & mapped listeners"
 msgstr "5. 连接器与映射监听"
 
-msgid "6. Peer center (peer_center[])"
-msgstr "6. 节点中心 (peer_center[])"
+msgid "6. Peer center"
+msgstr "6. 节点中心"
 
 msgid "Node ID"
 msgstr "节点 ID"
@@ -859,8 +964,8 @@ msgstr "节点 ID"
 msgid "No peer center entries reported."
 msgstr "暂无节点中心记录。"
 
-msgid "7. VPN Portal (vpn_portal)"
-msgstr "7. VPN Portal (vpn_portal)"
+msgid "7. VPN Portal"
+msgstr "7. VPN Portal"
 
 msgid "VPN type"
 msgstr "VPN 类型"
@@ -871,8 +976,8 @@ msgstr "已连接客户端"
 msgid "VPN Portal is not active or unavailable."
 msgstr "VPN Portal 未启用或不可用。"
 
-msgid "8. Proxy (proxy[])"
-msgstr "8. 代理 (proxy[])"
+msgid "8. Proxy"
+msgstr "8. 代理"
 
 msgid "Source"
 msgstr "源地址"
@@ -892,8 +997,8 @@ msgstr "传输类型"
 msgid "No proxy sessions reported (or node unavailable)."
 msgstr "暂无代理会话（或节点不可用）。"
 
-msgid "9. ACL stats (acl_stats)"
-msgstr "9. ACL 统计 (acl_stats)"
+msgid "9. ACL statistics"
+msgstr "9. ACL 统计"
 
 msgid "Cache size"
 msgstr "缓存容量"
@@ -913,8 +1018,8 @@ msgstr "数值"
 msgid "No numeric metrics reported."
 msgstr "暂无指标数据。"
 
-msgid "10. Traffic & metrics (stats[])"
-msgstr "10. 流量与指标 (stats[])"
+msgid "10. Traffic & metrics"
+msgstr "10. 流量与指标"
 
 msgid "Some diagnostic queries failed; remaining results are shown. (%s)"
 msgstr "部分诊断子查询失败，已展示其余可用结果。(%s)"
@@ -940,6 +1045,9 @@ msgstr "可观测性边界：本地就绪（进程、RPC 归属与 TUN 地址）
 msgid "Privacy mode is active: only privacy-safe readiness and query-status fields are shown or copied."
 msgstr "隐私模式已开启：仅展示和复制隐私安全的就绪状态与查询状态字段。"
 
+msgid "Running instance diagnostics..."
+msgstr "正在运行实例诊断…"
+
 msgid "Diagnostic sampling failed or timed out. Retry to query the instance again."
 msgstr "诊断采样失败或超时，请点击重新采样重试。"
 
@@ -949,23 +1057,26 @@ msgstr "无"
 msgid "Privacy mode"
 msgstr "隐私模式"
 
+msgid "On"
+msgstr "已开启"
+
 msgid "Failed diagnostic queries"
 msgstr "失败的诊断查询"
 
 msgid "Instance diagnostics — %s"
 msgstr "实例诊断 — %s"
 
-msgid "This probe runs the router-wide easytier-cli stun command. It is not bound to any EasyTier network local RPC port and does not prove any peer is reachable."
-msgstr "此探测运行路由器级 easytier-cli stun 命令，不绑定任何 EasyTier 网络的本地 RPC 端口，也不能证明任何 Peer 可达。"
+msgid "This probe runs a router-wide STUN check (easytier-cli stun). It is not bound to any EasyTier network RPC port and does not prove peer reachability."
+msgstr "此探测执行路由器级 STUN 检测（easytier-cli stun），不绑定任何网络的本地 RPC 端口，也不代表对端可达。"
 
-msgid "Running router-wide easytier-cli stun probe..."
-msgstr "正在执行路由器级 easytier-cli stun 探测..."
+msgid "Running router-wide STUN probe..."
+msgstr "正在执行路由器级 STUN 探测…"
 
 msgid "Global NAT / STUN probe"
 msgstr "全局 NAT / STUN 探测"
 
-msgid "Global STUN probe failed (stun_failed). The router may have no outbound STUN connectivity or the probe timed out."
-msgstr "全局 STUN 探测失败 (stun_failed)。路由器可能无法连通外部 STUN 服务或探测超时。"
+msgid "Global STUN probe failed. The router may have no outbound STUN connectivity or the probe timed out."
+msgstr "全局 STUN 探测失败。路由器可能无法访问外部 STUN 服务或探测超时。"
 
 msgid "UDP NAT type"
 msgstr "UDP NAT 类型"
@@ -973,64 +1084,23 @@ msgstr "UDP NAT 类型"
 msgid "TCP NAT type"
 msgstr "TCP NAT 类型"
 
-msgid "External IPv4"
+msgid "Public IPv4"
 msgstr "公网 IPv4"
 
-msgid "Min / Max port delta"
-msgstr "最小 / 最大端口增量"
+msgid "Public IPv6"
+msgstr "公网 IPv6"
+
+msgid "Observed mapped port range"
+msgstr "观测映射端口范围"
 
 msgid "Probe command"
 msgstr "探测命令"
 
-msgid "Retry"
-msgstr "重试"
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:624
-msgid "Could not load network status."
-msgstr "无法加载网络状态。"
+msgid "Privacy mode is active: public IP addresses are hidden and omitted when copying."
+msgstr "隐私模式已开启：公网 IP 地址已隐藏，复制时也不会包含。"
 
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:673
-msgid "Disable hidden network"
-msgstr "禁用隐藏网络"
+msgid "Privacy-safe STUN result copied to clipboard."
+msgstr "已将隐私安全的 STUN 结果复制到剪贴板。"
 
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:671
-msgid "Edit hidden network"
-msgstr "编辑隐藏网络"
-
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:1422
-msgid "Editor sections"
-msgstr "编辑器分区"
-
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:675
-msgid "Enable hidden network"
-msgstr "启用隐藏网络"
-
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:630
-msgid "Loading network status..."
-msgstr "正在加载网络状态…"
-
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:680
-msgid "More actions for hidden network"
-msgstr "隐藏网络的更多操作"
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:663
-msgid "Create new hidden network"
-msgstr "新建隐藏网络"
-
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:662
-msgid "Join hidden network"
-msgstr "加入隐藏网络"
-
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:1528
-msgid "No [network_identity] section exists; there is no secret to remove."
-msgstr "不存在 [network_identity] 段，无密钥可移除。"
-
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:2338
-msgid "Running instance diagnostics..."
-msgstr "正在运行实例诊断…"
-
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:950
-msgid "The network changed again while reloading the latest configuration. Reload latest and try again."
-msgstr "重新加载最新配置期间网络再次发生变化。请再次点击“重新加载最新配置”并重试。"
-
-#: package/luci-app-easytier-manager/htdocs/luci-static/resources/view/easytier-manager/overview.js:950
-msgid "The network list is out of date. Refresh network status before trying again."
-msgstr "网络列表已过期。请先刷新网络状态再重试。"
+msgid "Copy result"
+msgstr "复制结果"

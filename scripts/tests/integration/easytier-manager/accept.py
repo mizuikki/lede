@@ -11,6 +11,7 @@ import re
 import secrets
 import shlex
 import signal
+import sys
 import time
 
 REPO = Path(__file__).resolve().parents[4]
@@ -29,6 +30,8 @@ from common import (  # noqa: E402
     create_overlay_disk,
     prepare_raw_image,
     start_peer_bg,
+    stop_peer_bg,
+    wait_peer_http_ready,
 )
 
 
@@ -689,26 +692,42 @@ def browser_notification_recovery_test(browser: AdminBrowser):
       await route.continue();
     }
   };
-  const alertCount = () => page.evaluate(() =>
-    Array.from(document.querySelectorAll('.alert-message'))
-      .filter(node => !node.closest('#etm-root')).length);
-  results.initialAlerts = await alertCount();
+  const inspectNotices = () => page.evaluate(() => {
+    const items = Array.from(document.querySelectorAll('.alert-message'))
+      .filter(node => !node.closest('#etm-root'))
+      .map(node => ({
+        role: node.getAttribute('role') || '',
+        isError: node.classList.contains('error'),
+        isSuccess: node.classList.contains('success'),
+        text: (node.innerText || '').trim(),
+        visible: node.offsetParent !== null
+      }));
+    return {
+      total: items.length,
+      errorNotices: items.filter(n => n.isError),
+      successNotices: items.filter(n => n.isSuccess),
+      alertRoleNotices: items.filter(n => n.role === 'alert')
+    };
+  });
+  results.initial = await inspectNotices();
   await page.route('**/*', handler);
   await page.locator('#etm-status').evaluate(el => { el.textContent = ''; el.classList.remove('alert-message-error'); });
   await page.locator('#etm-refresh').click();
   await page.waitForFunction(() => document.querySelector('#etm-status')?.classList.contains('alert-message-error'), null, {timeout:15000});
   await page.waitForTimeout(200);
   results.firstError = {
-    alerts: await alertCount(),
+    notices: await inspectNotices(),
     status: await page.locator('#etm-status').innerText().catch(() => ''),
+    statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
     aborted
   };
   await page.locator('#etm-refresh').click();
   for (let i = 0; i < 40 && aborted < 2; i++) await page.waitForTimeout(100);
   await page.waitForTimeout(250);
   results.secondError = {
-    alerts: await alertCount(),
+    notices: await inspectNotices(),
     status: await page.locator('#etm-status').innerText().catch(() => ''),
+    statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
     aborted
   };
   for (let cycle = 0; cycle < 3; cycle++) {
@@ -717,10 +736,10 @@ def browser_notification_recovery_test(browser: AdminBrowser):
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), null, {timeout:10000});
   }
-  results.afterModalCycles = { alerts: await alertCount(), aborted };
+  results.afterModalCycles = { notices: await inspectNotices(), aborted };
   await page.waitForTimeout(11000);
   results.afterPollInterval = {
-    alerts: await alertCount(),
+    notices: await inspectNotices(),
     statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
     status: await page.locator('#etm-status').innerText().catch(() => ''),
     aborted
@@ -733,8 +752,7 @@ def browser_notification_recovery_test(browser: AdminBrowser):
   }, null, {timeout:20000});
   await page.waitForTimeout(250);
   results.afterRecovery = {
-    alerts: await alertCount(),
-    errorAlerts: await page.evaluate(() => Array.from(document.querySelectorAll('.alert-message-error')).length),
+    notices: await inspectNotices(),
     status: await page.locator('#etm-status').innerText().catch(() => ''),
     statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
     bannerErrors: await page.locator('#etm-root .etm-banner-error').count()
@@ -754,14 +772,29 @@ def browser_notification_recovery_test(browser: AdminBrowser):
   await page.waitForFunction(() => document.querySelector('#etm-status')?.classList.contains('alert-message-error'), null, {timeout:15000});
   await page.waitForTimeout(200);
   results.afterNewError = {
-    alerts: await alertCount(),
-    errorAlerts: await page.evaluate(() => Array.from(document.querySelectorAll('.alert-message-error')).length),
+    notices: await inspectNotices(),
+    status: await page.locator('#etm-status').innerText().catch(() => ''),
     statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false),
     aborted: laterAborted
   };
   await page.unroute('**/*', laterHandler).catch(() => {});
+  await page.locator('#etm-privacy-toggle').click();
+  await page.waitForTimeout(200);
+  results.afterPrivacyOn = {
+    notices: await inspectNotices(),
+    privacyBanners: await page.locator('#etm-root .etm-banner-privacy').count(),
+    status: await page.locator('#etm-status').innerText().catch(() => ''),
+    statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false)
+  };
+  await page.locator('#etm-privacy-toggle').click();
+  await page.waitForTimeout(300);
+  results.afterPrivacyOff = {
+    notices: await inspectNotices(),
+    privacyBanners: await page.locator('#etm-root .etm-banner-privacy').count(),
+    statusError: await page.locator('#etm-status').evaluate(el => el.classList.contains('alert-message-error')).catch(() => false)
+  };
   return JSON.stringify(results);
-}""", "notification-recovery.js", timeout=50)
+}""", "notification-recovery.js", timeout=60)
     return json_result(raw)
 
 
@@ -919,7 +952,7 @@ def browser_network_cell_geometry(browser: AdminBrowser):
     await page.waitForTimeout(150);
     results[width] = await page.evaluate(() => {
       const table = document.querySelector('#etm-overview-table');
-      const scroll = table ? table.closest('.etm-diag-table-scroll') : null;
+      const scroll = table ? table.closest('.etm-table-wrap, .etm-diag-table-scroll') : null;
       const rect = el => {
         if (!el) return null;
         const b = el.getBoundingClientRect();
@@ -957,7 +990,7 @@ def browser_network_cell_geometry(browser: AdminBrowser):
           nameText, metaText,
           hasId: /^[a-z][a-z0-9_]{0,23}$/.test(metaText.split(/\s/)[0] || ''),
           hasRevision: /· r[0-9]+\b/.test(metaText),
-          hasPort: /· :[0-9]{4,5}$/.test(metaText),
+          hasPort: /· RPC [0-9]{4,5}$/.test(metaText),
           tdClientWidth: td.clientWidth,
           tdScrollWidth: td.scrollWidth,
           tdScrollLE: td.scrollWidth <= td.clientWidth + 1,
@@ -1690,7 +1723,7 @@ rm -f /tmp/etm-init-start.out /tmp/etm-init-status.out /tmp/etm-init-recover.out
                invalid_en.get("error") == "Local ID must match ^[a-z][a-z0-9_]{0,23}$." and
                chinese.get("heading") == "EasyTier 多网络管理器" and
                chinese.get("menu") == "EasyTier 多网络管理器" and (chinese.get("privacy") or "").startswith("隐私模式") and
-               invalid_zh.get("error") == "本地 ID 必须符合 ^[a-z][a-z0-9_]{0,23}$。", languages)
+               invalid_zh.get("error") == "本地 ID 须以小写字母开头，仅含小写字母、数字和下划线（最多 24 位）。", languages)
         translation = guest(router, "find /usr/lib/lua/luci/i18n -maxdepth 1 -type f -name 'easytier-manager.zh-cn.lmo' -print").strip()
         record("Chinese EasyTier manager translation is installed", bool(translation), translation)
         guest(router, f"mv {shlex.quote(translation)} /tmp/easytier-manager.zh-cn.lmo.acceptance-disabled")
@@ -1860,25 +1893,55 @@ test -d /etc/easytier-manager/active && test "$(ls -ld /etc/easytier-manager/act
                modal_passed, modal_tests)
 
         notification_tests = browser_notification_recovery_test(browser)
-        baseline_alerts = notification_tests.get("initialAlerts", 0)
+        first_errors = notification_tests.get("firstError", {}).get("notices", {}).get("errorNotices", [])
+        second_errors = notification_tests.get("secondError", {}).get("notices", {}).get("errorNotices", [])
+        modal_errors = notification_tests.get("afterModalCycles", {}).get("notices", {}).get("errorNotices", [])
+        poll_notices = notification_tests.get("afterPollInterval", {}).get("notices", {})
+        poll_errors = poll_notices.get("errorNotices", [])
+        recovery_notices = notification_tests.get("afterRecovery", {}).get("notices", {})
+        new_notices = notification_tests.get("afterNewError", {}).get("notices", {})
+        new_errors = new_notices.get("errorNotices", [])
+        priv_on_notices = notification_tests.get("afterPrivacyOn", {}).get("notices", {})
+        priv_off_notices = notification_tests.get("afterPrivacyOff", {}).get("notices", {})
         notification_passed = (
-            notification_tests.get("firstError", {}).get("alerts") == baseline_alerts + 1 and
+            len(first_errors) == 1 and
+            first_errors[0].get("role") == "alert" and
+            first_errors[0].get("visible") is True and
+            bool(first_errors[0].get("text")) and
+            len(notification_tests.get("firstError", {}).get("notices", {}).get("alertRoleNotices", [])) == 1 and
             notification_tests.get("firstError", {}).get("aborted", 0) >= 1 and
-            bool(notification_tests.get("firstError", {}).get("status", "").strip()) and
+            notification_tests.get("firstError", {}).get("statusError") is True and
             notification_tests.get("secondError", {}).get("aborted", 0) >= 2 and
-            notification_tests.get("secondError", {}).get("alerts") == baseline_alerts + 1 and
-            notification_tests.get("afterModalCycles", {}).get("alerts") == baseline_alerts + 1 and
-            notification_tests.get("afterPollInterval", {}).get("alerts") == baseline_alerts + 1 and
+            len(second_errors) == 1 and
+            second_errors[0].get("text") == first_errors[0].get("text") and
+            len(modal_errors) == 1 and
+            len(poll_errors) == 1 and
+            poll_errors[0].get("role") == "alert" and
+            poll_errors[0].get("visible") is True and
+            poll_errors[0].get("text") == first_errors[0].get("text") and
+            len(poll_notices.get("alertRoleNotices", [])) == 1 and
             notification_tests.get("afterPollInterval", {}).get("statusError") is True and
-            notification_tests.get("afterRecovery", {}).get("alerts") == baseline_alerts + 1 and
-            notification_tests.get("afterRecovery", {}).get("errorAlerts") == 0 and
+            len(recovery_notices.get("errorNotices", [])) == 0 and
+            len(recovery_notices.get("alertRoleNotices", [])) == 0 and
+            len(recovery_notices.get("successNotices", [])) == 1 and
+            recovery_notices["successNotices"][0].get("role") == "presentation" and
             notification_tests.get("afterRecovery", {}).get("statusError") is False and
             bool(notification_tests.get("afterRecovery", {}).get("status", "").strip()) and
             notification_tests.get("afterRecovery", {}).get("bannerErrors") == 0 and
-            notification_tests.get("afterNewError", {}).get("alerts") == baseline_alerts + 2 and
-            notification_tests.get("afterNewError", {}).get("errorAlerts") == 1 and
+            len(new_errors) == 1 and
+            new_errors[0].get("role") == "alert" and
+            new_errors[0].get("visible") is True and
+            len(new_notices.get("alertRoleNotices", [])) == 1 and
             notification_tests.get("afterNewError", {}).get("statusError") is True and
-            notification_tests.get("afterNewError", {}).get("aborted", 0) >= 1
+            notification_tests.get("afterNewError", {}).get("aborted", 0) >= 1 and
+            len(priv_on_notices.get("errorNotices", [])) == 0 and
+            len(priv_on_notices.get("successNotices", [])) == 0 and
+            len(priv_on_notices.get("alertRoleNotices", [])) == 0 and
+            notification_tests.get("afterPrivacyOn", {}).get("privacyBanners") == 1 and
+            notification_tests.get("afterPrivacyOn", {}).get("status", "") == "" and
+            notification_tests.get("afterPrivacyOn", {}).get("statusError") is False and
+            notification_tests.get("afterPrivacyOff", {}).get("privacyBanners") == 0 and
+            len(priv_off_notices.get("errorNotices", [])) == 0
         )
         record("real browser dedupes polling failures, survives modal cycles, and clears error notices after recovery",
                notification_passed, notification_tests)
@@ -2532,8 +2595,8 @@ printf '\\ninvalid = [\\n' >> /etc/easytier-manager/last_good/net_b.toml
         toggled_b = guest(router, "sed -n '/^hostname =/p' /etc/easytier-manager/active/net_b.toml || true")
         record("restore confirmation explains the active/last_good swap and the next restore reverses it",
                not second_restore["failed"] and toggled_b.strip() == 'hostname = "accept-b-updated"' and
-               ("swaps active and last_good" in second_restore["confirmation"] or
-                "交换当前 active 与 last_good" in second_restore["confirmation"]),
+               ("swaps the current and previous saved configurations" in second_restore["confirmation"] or
+                "交换当前配置与上一可用配置" in second_restore["confirmation"]),
                {"status":second_restore["status"],"confirmation":second_restore["confirmation"],
                 "active_hostname":toggled_b.strip()})
 
@@ -2700,8 +2763,8 @@ printf '\\ninvalid = [\\n' >> /etc/easytier-manager/last_good/net_b.toml
                    for error in diagnostic_errors),
                diagnostic_errors)
         localized_diag = (
-            all(label in diag_status for label in ("Local instance & kernel interface", "Readiness", "Traffic & metrics")) or
-            all(label in diag_status for label in ("本地实例与内核接口", "就绪状态", "流量与指标"))
+            all(label in diag_status for label in ("Local instance & interface", "Readiness", "Traffic & metrics")) or
+            all(label in diag_status for label in ("本地实例与接口", "就绪状态", "流量与指标"))
         )
         record("browser diagnostics are rendered with global LuCI translations",
                localized_diag, diag_status[:3000])
@@ -2950,10 +3013,34 @@ rm -f /etc/easytier-manager/orphan-cleanup-active-net_c.toml /etc/easytier-manag
                 "previous_generation":before_restore_c.get("generation"),
                 "previous_revision":before_restore_c.get("revision")})
 
-        image_server = start_peer_bg("admin", ["python3", "-m", "http.server", "8080", "--bind", "192.168.5.91",
-            "--directory", str(common.CANDIDATE_IMG_GZ.parent)], WORK / "logs/firmware-http.log")
+        expected_img_size = common.CANDIDATE_IMG_GZ.stat().st_size
+        http_log = WORK / "logs/firmware-http.log"
+        image_server = start_peer_bg("admin", [sys.executable, "-m", "http.server", "8080", "--bind", "192.168.5.91",
+            "--directory", str(common.CANDIDATE_IMG_GZ.parent)], http_log)
         image_url = "http://192.168.5.91:8080/" + common.CANDIDATE_IMG_GZ.name
-        guest(router, f"wget -q -O /tmp/easytier-candidate.img.gz {image_url} && test -s /tmp/easytier-candidate.img.gz", timeout=90)
+        wait_peer_http_ready("admin", image_server, image_url, expected_size=expected_img_size, timeout=10.0)
+        dl_res = router.cmd(
+            "rm -f /tmp/easytier-candidate.img.gz /tmp/etm-wget.err; "
+            f"wget -q --tries=1 --timeout=20 -O /tmp/easytier-candidate.img.gz {shlex.quote(image_url)} 2>/tmp/etm-wget.err; "
+            "rc=$?; "
+            "if [ \"$rc\" -ne 0 ]; then "
+            "echo \"wget_rc=$rc\"; cat /tmp/etm-wget.err; "
+            "echo '---route---'; ip -4 route get 192.168.5.91 2>&1 || true; "
+            "echo '---df---'; df -k /tmp 2>&1 || true; "
+            "rm -f /tmp/etm-wget.err; exit $rc; fi; "
+            "rm -f /tmp/etm-wget.err; "
+            "sz=$(wc -c < /tmp/easytier-candidate.img.gz); "
+            f"test -s /tmp/easytier-candidate.img.gz && test \"$sz\" -eq {expected_img_size} || "
+            f"{{ echo \"size_mismatch got=$sz expected={expected_img_size}\"; exit 1; }}",
+            timeout=90,
+        )
+        if dl_res["rc"] != 0:
+            srv_rc = image_server.poll()
+            srv_log = http_log.read_text(errors="replace")[-1000:] if http_log.is_file() else ""
+            raise RuntimeError(
+                f"candidate image download failed (rc={dl_res['rc']}, server_poll={srv_rc}): "
+                f"{dl_res['output'][:800]}\n---firmware-http.log---\n{srv_log}"
+            )
         router.cmd("true")
         router.q.expect(r"root@[^#]+#", timeout=15)
         router.q.sendline("sysupgrade /tmp/easytier-candidate.img.gz")
@@ -2987,13 +3074,7 @@ rm -f /etc/easytier-manager/orphan-cleanup-active-net_c.toml /etc/easytier-manag
     finally:
         if browser:
             browser.close()
-        if image_server:
-            image_server.terminate()
-            try:
-                image_server.wait(timeout=5)
-            except Exception:
-                image_server.kill()
-                image_server.wait(timeout=5)
+        stop_peer_bg(image_server)
         peer.close()
         router.close()
 

@@ -280,7 +280,7 @@ class ManagerRegressionContracts(unittest.TestCase):
                     "etm-peer-uri", "etm-stun-modal", "etm-modal-footer"):
             self.assertIn("." + cls, css)
         self.assertRegex(css, r"\.etm-banner\[hidden\][^{]*\{[^}]*display:\s*none\s*!important")
-        grid = css[css.index(".etm-form-grid-row {"):]
+        grid = css[css.index("\n.etm-form-grid-row {"):]
         self.assertIn("display: grid;", grid[:300])
         body = css[css.index(".etm-modal-body-inner {"):]
         self.assertIn("padding: 16px 18px;", body[:200])
@@ -329,15 +329,15 @@ class ManagerRegressionContracts(unittest.TestCase):
         self.assertIn("load_boot_network", init)
         self.assertIn("record_start_failure network_start_failed", init)
 
-    def test_release_versions_are_coordinated_at_2_0_0(self):
+    def test_release_versions_are_coordinated_at_2_0_1(self):
         manager = (ROOT / "package/easytier-manager/Makefile").read_text()
         luci = (ROOT / "package/luci-app-easytier-manager/Makefile").read_text()
-        self.assertIn("PKG_VERSION:=2.0.0", manager)
-        self.assertIn("PKG_VERSION:=2.0.0", luci)
-        self.assertIn("PKG_PO_VERSION:=2.0.0", luci)
+        self.assertIn("PKG_VERSION:=2.0.1", manager)
+        self.assertIn("PKG_VERSION:=2.0.1", luci)
+        self.assertIn("PKG_PO_VERSION:=2.0.1", luci)
         for rel in ("po/templates/easytier-manager.pot", "po/zh_Hans/easytier-manager.po"):
             text = (ROOT / "package/luci-app-easytier-manager" / rel).read_text()
-            self.assertIn("Project-Id-Version: luci-app-easytier-manager 2.0.0", text)
+            self.assertIn("Project-Id-Version: luci-app-easytier-manager 2.0.1", text)
 
     def test_native_driver_has_no_known_false_positive_assertions(self):
         accept = self.accept_text()
@@ -376,6 +376,53 @@ class ManagerRegressionContracts(unittest.TestCase):
         self.assertIn("white-space: normal;", mobile)
         self.assertNotRegex(mobile, r"td\.etm-col-network[^}]*overflow:\s*hidden")
         self.assertNotRegex(mobile, r"td\.etm-col-network[^}]*font-size:\s*(?:[0-9]|1[01])px")
+
+    def test_ui_v2_0_1_fixes_contracts(self):
+        app, css, backend = self.app_text(), self.css_text(), self.backend_text()
+        # UI-01: floating menu mounted outside table overflow with top-layer popover & stale row checks
+        self.assertIn("document.body.appendChild(menuEl);", app)
+        self.assertIn("menuEl.setAttribute('popover', 'manual');", app)
+        self.assertIn("positionFloatingMenu", app)
+        self.assertIn("capturedGen", app)
+        self.assertIn("capturedRev", app)
+        self.assertIn(".etm-floating-menu", css)
+        # UI-02: strict repeated string public_ip allowlist via native ucode iptoarr/arrtoip + IPv4/IPv6 separation
+        self.assertIn("sanitize_public_ips", backend)
+        self.assertIn("iptoarr(item)", backend)
+        self.assertIn("arrtoip(bytes)", backend)
+        self.assertIn('index(item, "\\x00") >= 0', backend)
+        self.assertNotIn("valid_ipv4_literal", backend)
+        self.assertNotIn("valid_ipv6_literal", backend)
+        self.assertIn("classifyPublicIps", app)
+        self.assertIn("public_ipv4", app)
+        self.assertIn("public_ipv6", app)
+        self.assertIn("JSON.stringify(projectStun(", app)
+        # UI-03: observed mapped port range (no port delta)
+        self.assertIn("formatMappedPortRange", app)
+        self.assertIn("Observed mapped port range", app)
+        self.assertNotIn("port delta", app.lower())
+        # UI-04: screen-reader-only status region; privacy toggle does not duplicate toast
+        self.assertIn("etm-sr-only", app)
+        self.assertIn(".etm-sr-only", css)
+        # UI-05: vertical kv layout
+        kv_item = css[css.index(".etm-kv-item {"):css.index(".etm-kv-key {")]
+        self.assertIn("flex-direction: column;", kv_item)
+        # UI-07: independent idTouched and deviceTouched + auto-suggestion
+        self.assertIn("deviceTouched", app)
+        self.assertIn("suggestDeviceName", app)
+        self.assertIn("etm-create-device-reset", app)
+        # UI-08: adaptive traffic + explicit RPC port label
+        self.assertIn("formatByteCount", app)
+        self.assertIn("RPC %s", app)
+        # UI-09: NAT localization helper
+        self.assertIn("natTypeLabel", app)
+        self.assertIn("PortRestricted", app)
+        self.assertIn("SymmetricEasyInc", app)
+        # UI-11: boundary pinned via flex column + dynamic minHeight, preserving open state
+        self.assertIn("boundaryOpen", app)
+        self.assertIn("updateBoundaryLayout", app)
+        self.assertIn("margin-top: auto;", css)
+        self.assertNotIn("100vh", css)
 
     def test_reload_latest_syncs_list_row_tokens_before_allowing_actions(self):
         app = self.app_text()

@@ -217,14 +217,59 @@ function public_vpn_portal(value) {
 	return result;
 }
 
+function sanitize_public_ips(value) {
+	let items = [];
+	if (type(value) == 'array') items = value;
+	else if (type(value) == 'string') items = [ value ];
+	else return [];
+	let seen = {};
+	let v4 = [];
+	let v6 = [];
+	for (let item in items) {
+		if (type(item) != 'string' || length(item) == 0 || length(item) > 45) continue;
+		if (index(item, "\x00") >= 0) continue;
+		if (length(v4) + length(v6) >= 16) break;
+		if (trim(item) != item) continue;
+		let bytes = iptoarr(item);
+		if (bytes == null) continue;
+		let canonical = arrtoip(bytes);
+		if (!canonical || seen[canonical]) continue;
+		seen[canonical] = true;
+		if (length(bytes) == 4) push(v4, canonical);
+		else if (length(bytes) == 16) push(v6, canonical);
+	}
+	let result = [];
+	for (let ip in v4) push(result, ip);
+	for (let ip in v6) push(result, ip);
+	return result;
+}
+
+function sanitize_nat_type(value) {
+	if (type(value) == 'string' && match(value, /^[A-Za-z][A-Za-z0-9_]{0,63}$/))
+		return value;
+	if (type(value) == 'int' && value >= 0 && value <= 9)
+		return value;
+	return null;
+}
+
+function sanitize_stun_port(value) {
+	if (type(value) == 'int' && value >= 0 && value <= 65535)
+		return value;
+	return null;
+}
+
 function public_stun(value) {
 	if (type(value) != 'object') return null;
 	let result = {};
-	for (let key in [ 'udp_nat_type', 'tcp_nat_type', 'public_ip', 'min_port', 'max_port' ]) {
-		let item = value[key];
-		if ((type(item) == 'string' && length(item) <= 128) ||
-			type(item) == 'int' || type(item) == 'bool') result[key] = item;
-	}
+	let udp = sanitize_nat_type(value.udp_nat_type);
+	let tcp = sanitize_nat_type(value.tcp_nat_type);
+	if (udp != null) result.udp_nat_type = udp;
+	if (tcp != null) result.tcp_nat_type = tcp;
+	result.public_ip = sanitize_public_ips(value.public_ip);
+	let min_port = sanitize_stun_port(value.min_port);
+	let max_port = sanitize_stun_port(value.max_port);
+	if (min_port != null) result.min_port = min_port;
+	if (max_port != null) result.max_port = max_port;
 	return result;
 }
 

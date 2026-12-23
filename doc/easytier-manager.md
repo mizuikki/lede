@@ -1,18 +1,18 @@
 # EasyTier multi-network manager
 
-This guide covers the three local packages included in the current x86_64 firmware: `easytier-noweb` provides EasyTier Core and CLI 2.7.0, `easytier-manager` 2.0.0 provides the rpcd backend and one procd Core instance per network, and `luci-app-easytier-manager` 2.0.0 provides the LuCI interface and its Simplified Chinese translation (`luci-i18n-easytier-manager-zh-cn` 2.0.0). Installing the packages does not start a network. Earlier v1 firmware and the failed draft-era v2 preview both shipped manager/UI version 1.0.0; the 2.0.0 coordinated bump is the version boundary for the fixed transaction-safe backend and UI.
+This guide covers the three local packages included in the current x86_64 firmware: `easytier-noweb` provides EasyTier Core and CLI 2.7.0, `easytier-manager` 2.0.1 provides the rpcd backend and one procd Core instance per network, and `luci-app-easytier-manager` 2.0.1 provides the LuCI interface and its Simplified Chinese translation (`luci-i18n-easytier-manager-zh-cn` 2.0.1). Installing the packages does not start a network. Earlier v1 firmware and the failed draft-era v2 preview shipped 1.0.0; 2.0.0 established the transaction-safe backend and UI contract, and 2.0.1 delivers the UI, STUN projection, localization, and layout fixes.
 
 The page follows the language selected for LuCI. Its built-in translations cover English and Simplified Chinese; missing entries fall back to English.
 
 ## Overview
 
-The overview lists each network with its display name, ID, revision, RPC port, status badge, TUN device and IPv4 address, and receive/transmit traffic. Use **Refresh** to reload, **Global STUN probe** for the router-wide NAT probe, **Copy status** for a privacy-safe summary, and **Privacy mode** to hide names, IDs, addresses, devices, ports, traffic, and diagnostic details. Privacy mode also disables every write action and clears open dialogs, editor memory, and previous notifications. Read-only users see no create, edit, enable, disable, restore, or delete controls; the rpcd ACL enforces the same boundary on the server.
+The overview lists each network with its display name, ID, revision, RPC port, status badge, TUN device and IPv4 address (including prefix when configured in TOML), and receive/transmit traffic formatted adaptively in B/KiB/MiB/GiB (with exact byte counts in hover tooltip and raw counters preserved in backend data). Use **Refresh** to reload, **Global STUN probe** for the router-wide NAT probe, **Copy status** for a privacy-safe summary, and **Privacy mode** to hide names, IDs, addresses, devices, ports, traffic, and diagnostic details. Turning privacy mode on clears open dialogs, editor memory, and previous notifications, disables write actions, and displays a single concise in-page banner. Read-only users see no create, edit, enable, disable, restore, or delete controls; the rpcd ACL enforces the same boundary on the server.
 
-Each row offers **Edit**, **Enable** or **Disable**, **Diagnose**, and **More** (restore and delete). The page footer states the boundary: this manager does not modify OpenWrt network interfaces, firewall zones, or Passwall configuration.
+Each row offers **Edit**, **Enable** or **Disable**, **Diagnose**, and **More** (restore and delete in a viewport-aware top-layer menu that is never clipped by table containers). On short pages, the collapsible **Network interface & firewall notes** section sits cleanly above the LuCI footer without overlapping page content, and follows naturally below the last row on long lists.
 
-Read-only banner: Read-only access: changes and secret access are disabled in this view and by the manager service.
+Read-only banner: Read-only access: changes and secret access are disabled.
 
-Privacy banner: Privacy mode is on: names, IDs, addresses, devices, ports, traffic and diagnostic details are hidden. New and edit actions are disabled.
+Privacy banner: Privacy mode is on: names, IDs, addresses, devices, ports, traffic and diagnostics are hidden, and edits are disabled.
 
 ## Creating or joining a network
 
@@ -20,7 +20,7 @@ Privacy banner: Privacy mode is on: names, IDs, addresses, devices, ports, traff
 2. Choose **New / Join network**. Join mode uses an existing network name, secret, and peer URIs; create mode generates a new isolated identity and can generate a 256-bit random secret with **Generate random secret**.
 3. Enter a display name (up to 60 characters), a local ID (`^[a-z][a-z0-9_]{0,23}$`), the EasyTier network name, the network secret, a TUN IPv4/prefix, and optional peer URIs. Advanced options set the TUN device (`flags.dev_name`), the local loopback RPC port (1024–65535, immutable after creation), and the listener port, which generates TCP and UDP listeners.
 4. Choose **Validate configuration** to run an ephemeral check. The candidate TOML is staged in a root-only tmpfs file, checked by `easytier-manager-tomlcheck --check-file` and EasyTier Core 2.7.0, and deleted immediately. Validation writes no UCI, active, or last_good state.
-5. Choose **Save (disabled)**. A successful save validates again inside the manager transaction, then writes the same TOML to `active/<id>.toml` and `last_good/<id>.toml`, creates the UCI section with `enabled='0'`, a random 16-hex `generation`, and `revision='1'`. Core is not started and no TUN is created. Validation or save failure keeps every entered value, including the secret, in the dialog.
+5. Choose **Save (keep disabled)**. A successful save validates again inside the manager transaction, then writes the same TOML to `active/<id>.toml` and `last_good/<id>.toml`, creates the UCI section with `enabled='0'`, a random 16-hex `generation`, and `revision='1'`. Core is not started and no TUN is created. Validation or save failure keeps every entered value, including the secret, in the dialog. The TUN device name is suggested automatically from the local ID (unique and capped at 15 ASCII characters) until manually edited; **Use suggested** restores automatic suggestion.
 
 The ACL template denies inbound, outbound, and forwarded traffic by default. Add rules for the required traffic directions before enabling them. Manager validation accepts ACL priorities from 0 through 65535 and protocol selectors from 0 through 5. The local TOML checker accepts TOML 1.1 syntax, while EasyTier Core 2.7.0 is the final compatibility check.
 
@@ -52,7 +52,7 @@ Leaving the workspace, saving, turning on privacy mode, or leaving the page clea
 
 **Diagnose** samples one instance and shows ten sections: local instance and kernel interface, node, peers, routes, connectors and mapped listeners, peer center, VPN portal, proxy, ACL stats, and traffic and metrics. Partial failures appear as a warning listing the failed query names while the remaining sections still render. **Resample** keeps section open state, scroll position, and focus. **Copy diagnostics** copies the same privacy-safe projection that is rendered; it never copies raw CLI output, TOML, or secrets.
 
-Observability boundary: local readiness (process, RPC ownership and TUN address) does not prove remote peer reachability or firewall forwarding for application traffic. Global STUN is a separate router-wide probe (`easytier-cli -o json stun`, no instance RPC port) that reports NAT type and external IPv4; it does not prove any peer is reachable. Lists and diagnostics do not return Core configuration text, raw CLI JSON, or network secrets.
+Observability boundary: local readiness (process, RPC ownership and TUN address) does not prove remote peer reachability or firewall forwarding for application traffic. Global STUN is a separate router-wide probe (`easytier-cli -o json stun`, no instance RPC port, bounded at 5 seconds in rpcd so management operations stay responsive) that reports localized NAT types (with original enum names in Chinese for troubleshooting), sanitized public IPv4/IPv6 addresses from EasyTier v2.7.0 `repeated string public_ip`, and the observed mapped port range (`min_port`–`max_port`, shown once when equal and hidden as unavailable when unobserved). It also provides a privacy-safe **Copy result** action that omits public IP addresses when privacy mode is on. It does not prove any peer is reachable. Lists and diagnostics do not return Core configuration text, raw CLI JSON, or network secrets.
 
 ## Data and recovery
 
@@ -98,7 +98,7 @@ scripts/apply-profile.sh x86_64-passwall-docker --locked-feeds
 make -j"$(nproc)"
 ```
 
-Package definitions are in `package/easytier-noweb/`, `package/easytier-manager/`, and `package/luci-app-easytier-manager/`. The target profile installs these three packages and the `luci-i18n-easytier-manager-zh-cn` translation package; it does not install the upstream `luci-app-easytier` package or its translation. The Core archive uses the standard download flow and its fixed `PKG_HASH`. The two manager packages can be updated independently, so changing the UI does not require downloading EasyTier Core again. The manager, LuCI app, and i18n package use coordinated 2.0.0 versions; Core remains 2.7.0.
+Package definitions are in `package/easytier-noweb/`, `package/easytier-manager/`, and `package/luci-app-easytier-manager/`. The target profile installs these three packages and the `luci-i18n-easytier-manager-zh-cn` translation package; it does not install the upstream `luci-app-easytier` package or its translation. The Core archive uses the standard download flow and its fixed `PKG_HASH`. The two manager packages can be updated independently, so changing the UI does not require downloading EasyTier Core again. The manager, LuCI app, and i18n package use coordinated 2.0.1 versions; Core remains 2.7.0.
 
 Before a system upgrade, back up `/etc/config/easytier_manager` and `/etc/easytier-manager/` using the LuCI system backup or `sysupgrade -b`. The package `keep.d` rule preserves these paths, but check the generated upgrade list. Validate image upgrade and restore in an isolated VM first.
 

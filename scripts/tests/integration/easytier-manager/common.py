@@ -72,10 +72,80 @@ def start_peer_bg(name: str, argv: list[str], log_path: Path) -> subprocess.Pope
         "setpriv", f"--reuid={os.getuid()}", f"--regid={os.getgid()}", "--init-groups", "--no-new-privs",
         *argv,
     ]
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     log_f = log_path.open("w")
     proc = subprocess.Popen(cmd, stdout=log_f, stderr=subprocess.STDOUT)
     proc._log_f = log_f
+    proc._log_path = log_path
     return proc
+
+
+def stop_peer_bg(proc: subprocess.Popen | None) -> None:
+    if not proc:
+        return
+    try:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+            proc.wait(timeout=5)
+    finally:
+        log_f = getattr(proc, "_log_f", None)
+        if log_f:
+            try:
+                log_f.close()
+            except Exception:
+                pass
+            proc._log_f = None
+
+
+def wait_peer_http_ready(name: str, proc: subprocess.Popen, url: str, expected_size: int | None = None,
+                         timeout: float = 10.0, interval: float = 0.1) -> dict:
+    """Wait until an ephemeral HTTP server inside a peer netns serves url."""
+    deadline = time.monotonic() + timeout
+    log_path = getattr(proc, "_log_path", None)
+    probe_code = (
+        "import json, sys, urllib.request\n"
+        "req = urllib.request.Request(sys.argv[1], method='HEAD')\n"
+        "with urllib.request.urlopen(req, timeout=2) as resp:\n"
+        "    print(json.dumps({'status': resp.status, 'content_length': resp.headers.get('Content-Length')}))\n"
+    )
+    last_error = ""
+    while time.monotonic() < deadline:
+        rc = proc.poll()
+        if rc is not None:
+            log_tail = ""
+            if log_path and Path(log_path).is_file():
+                log_tail = Path(log_path).read_text(errors="replace")[-1000:]
+            raise RuntimeError(f"peer {name} HTTP server exited early (rc={rc}) for {url}: {log_tail}")
+        res = run_in_peer(name, ["python3", "-c", probe_code, url], timeout=5)
+        if res.returncode == 0:
+            try:
+                info = json.loads(res.stdout.strip())
+            except Exception:
+                info = {"status": 0, "raw": res.stdout.strip()}
+            status = info.get("status")
+            content_length = info.get("content_length")
+            if status == 200:
+                if expected_size is not None:
+                    if str(content_length) != str(expected_size):
+                        raise RuntimeError(
+                            f"peer {name} HTTP server Content-Length mismatch for {url}: "
+                            f"got {content_length!r}, expected {expected_size}"
+                        )
+                return info
+            last_error = f"unexpected HTTP status: {info!r}"
+        else:
+            last_error = (res.stderr or res.stdout).strip()
+        time.sleep(interval)
+    log_tail = ""
+    if log_path and Path(log_path).is_file():
+        log_tail = Path(log_path).read_text(errors="replace")[-1000:]
+    raise RuntimeError(
+        f"Timed out waiting for peer {name} HTTP server {url} after {timeout:.1f}s; "
+        f"last_error={last_error!r}; log={log_tail!r}"
+    )
 
 
 def prepare_raw_image(gz_path: Path, raw_path: Path):
