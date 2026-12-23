@@ -296,12 +296,20 @@ class LocalEasyTierPackageTests(unittest.TestCase):
         self.assertNotIn("identity.rpc_port", stun_helper)
         self.assertNotIn("identity.rpc_port", stun)
         self.assertIn(
-            "if [ -d /etc/easytier-manager/drafts ] && [ ! -L /etc/easytier-manager/drafts ]; then\n"
-            "\tchmod 0700 /etc/easytier-manager/drafts\n"
-            "fi",
+            "mkdir -p /etc/easytier-manager/active \\\n"
+            "\t/etc/easytier-manager/last_good /etc/easytier-manager/pending \\\n"
+            "\t/etc/easytier-manager/devices",
             defaults,
         )
-        self.assertNotIn("/etc/easytier-manager/drafts/", defaults)
+        self.assertIn(
+            "chmod 0700 /etc/easytier-manager /etc/easytier-manager/active \\\n"
+            "\t/etc/easytier-manager/last_good \\\n"
+            "\t/etc/easytier-manager/pending /etc/easytier-manager/devices",
+            defaults,
+        )
+        self.assertNotIn("drafts", defaults)
+        self.assertNotIn("rm ", defaults)
+        self.assertNotIn("rmdir", defaults)
         makefile = (ROOT / "package/easytier-manager/Makefile").read_text()
         self.assertNotIn("easytier-manager/drafts", makefile)
         self.assertIn("+easytier-noweb", makefile)

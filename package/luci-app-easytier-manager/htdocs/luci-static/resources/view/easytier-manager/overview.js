@@ -791,11 +791,6 @@ return view.extend({
 			closeModal(true);
 		}
 
-		function trapFocusIn(container) {
-			// Kept for compatibility; single global handler in ensureModalKeyHandler replaces per-open stacking.
-			ensureModalKeyHandler();
-		}
-
 		function openModal(title, children, sizeClass, triggerEl, opts) {
 			opts = opts || {};
 			saveFocus(triggerEl || document.activeElement, opts.fallbackFocus || null);
