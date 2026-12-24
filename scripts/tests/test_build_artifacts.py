@@ -82,8 +82,8 @@ class BuildArtifactTests(unittest.TestCase):
 
     def test_missing_required_application_or_backend_fails_manifest_and_ipk_validation(self):
         for package in (
-            "docker-fw4-bridge", "luci-app-passwall", "xray-core", "easytier-noweb",
-            "easytier-manager", "luci-app-easytier-manager",
+            "docker-fw4-bridge", "dri-render-permissions", "luci-app-passwall", "xray-core",
+            "easytier-noweb", "easytier-manager", "luci-app-easytier-manager",
             "luci-i18n-easytier-manager-zh-cn", "et-route-a",
         ):
             with self.subTest(package=package):

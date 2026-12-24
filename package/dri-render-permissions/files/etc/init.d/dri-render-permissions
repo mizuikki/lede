@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+
+START=98
+
+_load_dri_render_lib() {
+	. "${DRI_RENDER_LIB:-/lib/dri-render-permissions.sh}"
+}
+
+boot() {
+	_load_dri_render_lib || return 1
+	apply_all_render_permissions
+}
+
+start() {
+	_load_dri_render_lib || return 1
+	apply_all_render_permissions
+}
