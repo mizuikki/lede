@@ -1,0 +1,8 @@
+[ "$ACTION" = "add" ] || exit 0
+
+case "$DEVNAME" in
+	dri/renderD[0-9]*)
+		. "${DRI_RENDER_LIB:-/lib/dri-render-permissions.sh}"
+		apply_render_node_permissions "${DRI_RENDER_DEV_ROOT:-/dev}/$DEVNAME"
+		;;
+esac

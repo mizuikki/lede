@@ -52,6 +52,7 @@ fork_features:
         CONFIG_PACKAGE_docker-compose: y
         CONFIG_PACKAGE_dockerd: y
         CONFIG_PACKAGE_docker-fw4-bridge: y
+        CONFIG_PACKAGE_dri-render-permissions: y
         CONFIG_PACKAGE_runc: y
       firewall:
         CONFIG_PACKAGE_firewall4: y
@@ -111,6 +112,7 @@ fork_features:
   artifact_validation:
     required_packages:
       - docker-fw4-bridge
+      - dri-render-permissions
       - luci-app-passwall
       - luci-i18n-passwall-zh-cn
       - chinadns-ng
