@@ -1,13 +1,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=easytier-noweb
-PKG_VERSION:=2.7.0
+PKG_VERSION:=2.7.2
 PKG_RELEASE:=1
 PKG_LICENSE:=LGPL-3.0-only
 PKG_LICENSE_FILES:=LICENSE
 PKG_SOURCE:=easytier-linux-x86_64-v$(PKG_VERSION).zip
 PKG_SOURCE_URL:=https://github.com/EasyTier/EasyTier/releases/download/v$(PKG_VERSION)
-PKG_HASH:=442238912065537c280869089217303e3d2813e9c5d2a6b14deaf25667065aa2
+PKG_HASH:=5778924eea15fc83f5019cbc26f578bb7d20e9e597c9306244d3561304b1329f
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 PKG_SOURCE_FORMAT:=zip
 PKGARCH:=x86_64
@@ -24,7 +24,7 @@ define Package/easytier-noweb
 endef
 
 define Package/easytier-noweb/description
- EasyTier Core 2.7.0 and CLI for x86_64 OpenWrt systems. This package keeps
+ EasyTier Core 2.7.2 and CLI for x86_64 OpenWrt systems. This package keeps
  the official upstream executables and does not include the upstream web UI.
 endef
 
