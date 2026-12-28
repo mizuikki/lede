@@ -6,6 +6,126 @@ configured. As of 2026-12-11, deployment of the automation on GitHub and the
 production release workflow still require separate validation. Historical entries
 below do not describe the current feed lock or build state.
 
+## 2026-12-28 — Upstream Sync, Full Feed Refresh, and x86_64 Build Validation
+
+Local `master` (`192b2ca45`) was merged with upstream `coolsnowwolf/lede`
+`master` (`459a4afee`, 96 commits ahead of the previous baseline `d56e7fec3`;
+`1076 files changed, 407758 insertions(+), 13468 deletions(-)`). The two-parent
+merge commit is `f3f374f23`, followed by `4cc14a2d2` pinning
+`.github/upstream-state.json` to `upstream_sha=459a4afee815348081e923eef144f497245c17e4`
+and `fork_base_sha=192b2ca4578cfbd553a0315d39684b55ac509742`. No push was
+performed.
+
+### Merge Resolution
+
+- `.github/workflows/openwrt-ci.yml`: resolved the modify/delete conflict (deleted
+  upstream) by keeping the fork version (`--ours`), preserving `source_provenance`
+  requirements.
+- `.github/workflows/build-*.yml`: retained all 16 new upstream per-target
+  workflows untouched; YAML inspection confirmed all 16 define only manual
+  `workflow_dispatch` triggers.
+- Disjoint auto-merged overlapping files verified to retain both fork and
+  upstream changes:
+  - `include/image.mk`: fork `Image/pad-to` `iflag=fullblock` fix and upstream
+    `DEVICE_INITRD` support retained.
+  - `package/base-files/Makefile`: fork `192.168.5.1` / `192.168.5.255` defaults
+    and upstream `+(USE_APK||SIGNED_PACKAGES):openwrt-keyring` dependency retained.
+  - `package/base-files/image-config.in`: fork `192.168.5.1` / `192.168.5.255`
+    preinit defaults and upstream `VERSION_REPO` / `VERSION_NUMBER` layout
+    updates retained.
+  - `target/linux/airoha/image/an7581.mk`: upstream `wpad-openssl` update on EVB
+    profiles and fork `an7581-chainloader`, `gemtek_w1700k-ubi`, and
+    `nokia_xg-040g-md` definitions retained.
+
+### Feed Refresh and Component Versions
+
+`scripts/apply-profile.sh x86_64-passwall-docker --sync-all-feeds` ran
+transactionally and updated `.github/feed-lock.json` (committed as `0cc5bd63d`,
+installed lock digest
+`15e5685b7d3bd0a436d9dd59b10bad95f5bbdeec54ee96d192650f244121a4af`). The first
+invocation aborted cleanly during `sync-official-perl.sh` due to a transient DNS
+resolution error for `github.com` without modifying installed feeds; the retry
+succeeded after confirming reachability. Five of seven enabled feeds and the
+`official_perl` overlay advanced; `routing` and `telephony` were unchanged:
+
+| Feed / Overlay | Branch | Revision |
+| --- | --- | --- |
+| `passwall_packages` | `main` | `21737c8705fe` -> `d7933a0dec40` |
+| `passwall_luci` | `main` | `799bda609978` -> `7a5a287980a3` |
+| `packages` | `master` | `4b544593f6a2` -> `5329ac8f76e6` |
+| `luci` | `openwrt-25.12` | `5ffdc33cb359` -> `94affe49d2e6` |
+| `routing` | `main` | `2d0f967bd6bd` (unchanged) |
+| `telephony` | `master` | `d3bcb153813b` (unchanged) |
+| `helloworld` | `dev` | `82851899f9f6` -> `123cbb2d34d3` |
+| `official_perl` overlay | `openwrt-25.12` | `9e2f5d8e57f1` -> `8d895c05a769` |
+
+The `official_perl` tree remained `3f9c91c2df07263377010d5834640d26ce30a2e4`
+(`sha256: cef13e1754ce2e1ea904ac51f8bc48e08f830c0a57ab1f8bc1a887f0bb3923aa`),
+and the staged `dockerd` patch retained `sha256:
+324f61d01039d723085619229d592f4a6ce456e9556e873bdb3228c00b061325`. OpenWrt Go
+remained `1.27.4` (matching the existing host `go-cross` binary), so no Go host
+rebuild was required.
+
+The expanded `.config` retained `# CONFIG_USE_APK is not set`,
+`CONFIG_PACKAGE_opkg=y`, `CONFIG_LINUX_6_18=y`, `CONFIG_TARGET_ROOTFS_EXT4FS=y`,
+`CONFIG_TARGET_ROOTFS_PARTSIZE=4096`, `CONFIG_GCC_VERSION="13.3.0"`, and
+`CONFIG_VERSION_REPO="http://mirrors.pku.edu.cn/immortalwrt/releases/24.10.7"`.
+The upstream default `VERSION_NUMBER` in `include/version.mk` advanced to
+`25.12.7`. `include/target.mk` adds `luci-app-design-config` to default
+packages; in `feeds/luci`, `luci-theme-design` provides
+`luci-app-design-config` directly (`CONFIG_DEFAULT_luci-app-design-config=y`,
+`CONFIG_PACKAGE_luci-theme-design=y`). No forbidden packages (`zerotier`,
+`luci-app-ssr-plus`, legacy `easytier`, or `easytier-next`) were selected.
+
+Key versions recorded in `bin/targets/x86/64/openwrt-x86-64-generic.manifest`:
+
+- `kernel`: `6.18.71-1-7b4769203cf3bca884f7eea69c02e2ed`
+- `opkg`: `2025-11-05-80503d94-1`
+- `dropbear`: `2026.95-1`, `uhttpd`: `2026-11-05-93b05e0b-2`
+- `sing-box`: `1.14.11-1` (up from `1.14.9`)
+- `xray-core`: `26.12.22-1` (up from `26.11.9`)
+- `luci-app-passwall`: `26.12.26-r1` (up from `26.12.1`)
+- `dockerd` / `docker`: `29.6.1-1`, `docker-compose`: `5.5.0-1`
+- `easytier-noweb`: `2.7.0-1`, `easytier-manager`: `2.0.3-1`,
+  `luci-app-easytier-manager`: `2.0.3-r1`
+- `dri-render-permissions`: `0.1.0-1`
+- `luci-theme-design`: `7.2-r20261227` (provides `luci-app-design-config`)
+- `et-route-a`: `1`, `haproxy`: `3.2.16-1`
+
+### Validation Results
+
+- Source-mode fork contract (`scripts/verify-fork-contract.py --mode source`):
+  passed (`success: true`, 0 errors).
+- Unit test suite (`OPENWRT_KCONFIG_ROOT="$PWD" python3 -B -m unittest discover
+  -s scripts/tests -v`): 169 tests passed in 28.101s, 0 skipped.
+- Pre-build and post-build `verify-fork-contract.py --mode build --config
+  .config`, `check-build-inputs.py --goal world --config .config`, and
+  `feed-lock.py verify --root . --lock .github/feed-lock.json --feeds-conf
+  feeds.conf.default`: all passed.
+- Stale outputs under `bin/targets/x86/64` and `bin/packages` were cleared prior
+  to compiling so the fresh local OPKG index and artifact checks reflect only
+  this build.
+- Full 12-core build (`make -j"$(nproc)" download && make -j"$(nproc)"`)
+  succeeded cleanly in 54m51s (52s download, 53m59s compile).
+- `scripts/check-build-artifacts.py --root bin`: passed (`manifest_count: 1`,
+  `ipk_count: 478`, all required packages present, 0 forbidden packages).
+- Target firmware `bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined-efi.img.gz`:
+  `284589662` bytes, SHA-256
+  `bd81c924df178b11f6fca02b694812734d0c36199dcce292802d80cbe47672a8`; all
+  entries in `sha256sums` verified.
+- Read-only image inspection: whole-file `gzip -t` exited 2 due to the appended
+  516-byte `fwtool` signature trailer; `fwtool -s` extracted the signature (exit
+  0) and `gzip -t` passed on the stripped stream (exit 0). Partition 2 (4096 MiB
+  ext4 rootfs) passed `e2fsck -f -n` (exit 0; `5352/262144 files`,
+  `195640/1048576 blocks`) and matched the standalone
+  `openwrt-x86-64-generic-ext4-rootfs.img.gz` image byte for byte.
+- Unchanged inherited issue: `sfdisk` still reports a GPT PMBR size mismatch
+  (`8520224 != 8520254`) and a corrupt/missing backup GPT table at the end of
+  the combined image.
+- Unverified items: QEMU or physical UEFI boot/sysupgrade, live Passwall
+  forwarding, Docker egress, EasyTier peer connectivity, non-x86 targets, and
+  pushing `master` to `origin`.
+
 ## 2026-12-11 — Feed Refresh and x86_64 Firmware Acceptance
 
 `scripts/apply-profile.sh x86_64-passwall-docker --sync-all-feeds` synchronized
