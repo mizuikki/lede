@@ -1,2 +1,4 @@
 config manager 'main'
 	option enabled '1'
+	option log_level 'error'
+	option log_to_syslog '0'
