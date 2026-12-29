@@ -1181,6 +1181,62 @@ details[open] > summary .etm-disclosure-caret {
 }
 
 /* Diagnostics & STUN */
+.etm-peer-summary {
+  display: inline-block;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.etm-diag-top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.etm-diag-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.etm-diag-kpi {
+  padding: 8px 12px;
+  border-radius: 5px;
+  border: 1px solid var(--etm-border-subtle);
+  background: var(--etm-surface-muted);
+  min-width: 0;
+}
+
+.etm-diag-kpi-error {
+  border-color: var(--etm-danger);
+}
+
+.etm-diag-kpi-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--etm-text-muted);
+}
+
+.etm-diag-kpi-val {
+  margin-top: 2px;
+  font-family: var(--font-mono, monospace);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--etm-text);
+}
+
+.etm-diag-kpi-error .etm-diag-kpi-val {
+  color: var(--etm-danger);
+}
+
+.etm-diag-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .etm-diag-section {
   border: 1px solid var(--etm-border);
   border-radius: 6px;
@@ -1790,5 +1846,9 @@ details[open] > summary .etm-disclosure-caret {
 
   .etm-modal-footer {
     padding: 10px 12px;
+  }
+
+  .etm-diag-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

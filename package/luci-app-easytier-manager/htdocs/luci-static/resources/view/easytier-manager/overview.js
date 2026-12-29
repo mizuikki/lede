@@ -34,7 +34,8 @@ return view.extend({
 			setLabel: call('set_label', [ 'id', 'label', 'expected_generation', 'expected_revision' ]),
 			restore: call('restore', [ 'id', 'expected_generation', 'expected_revision' ]),
 			remove: call('delete', [ 'id', 'expected_generation', 'expected_revision' ]),
-			diagnose: call('diagnose', [ 'id' ])
+			peerSummary: call('peer_summary', [], { nobatch: true }),
+			diagnose: call('diagnose', [ 'id' ], { nobatch: true })
 		};
 		const canWriteServer = L.hasViewPermission() === true;
 		const state = {
@@ -43,6 +44,8 @@ return view.extend({
 			viewEpoch: 0,
 			requestSeq: 0,
 			networks: [],
+			peerSummaries: {},
+			peerSummarySeq: 0,
 			coreVersion: null,
 			editor: null,
 			busy: false,
@@ -300,6 +303,7 @@ return view.extend({
 				ipv4: row.ipv4,
 				listener_ports: row.listener_ports || [],
 				traffic: row.traffic || {},
+				peer_summary: state.peerSummaries[row.id] || null,
 				core_version: row.core_version
 			};
 		}
@@ -860,6 +864,38 @@ return view.extend({
 		const overviewEl = E('div', { class: 'etm-overview-wrap' });
 		const editorEl = E('div', { class: 'etm-editor-wrap', hidden: true });
 
+		function formatPeerSummary(summary) {
+			if (!summary || typeof summary !== 'object') return { text: '', title: null };
+			const total = Number(summary.peer_count);
+			if (!Number.isFinite(total) || total < 0) return { text: '', title: null };
+			const p2p = Number(summary.p2p_count) || 0;
+			const relay = Number(summary.relay_count) || 0;
+			let text;
+			if (total === 0) {
+				text = _('0 peers');
+			}
+			else if (p2p > 0 && relay > 0) {
+				text = p2p + '/' + total + ' ' + _('P2P') + ' · ' + relay + ' ' + _('Relay');
+			}
+			else if (p2p > 0) {
+				text = p2p + '/' + total + ' ' + _('P2P');
+			}
+			else if (relay > 0) {
+				text = relay + ' ' + _('Relay');
+			}
+			else {
+				text = total + ' ' + _('peers');
+			}
+			if (total > 0 && summary.best_lat_ms != null && Number.isFinite(Number(summary.best_lat_ms))) {
+				text += ' · ' + Number(summary.best_lat_ms).toFixed(1) + ' ms';
+			}
+			let title = null;
+			if (summary.max_loss_rate != null && Number.isFinite(Number(summary.max_loss_rate))) {
+				title = _('Max packet loss: %s%').replace('%s', Number(summary.max_loss_rate).toFixed(1));
+			}
+			return { text: text, title: title };
+		}
+
 		function statusBadge(row) {
 			const proj = projectOverviewRow(row);
 			let text, cls, sub;
@@ -878,10 +914,25 @@ return view.extend({
 			if (isUnavailableRow(row)) {
 				text = _('Unavailable'); cls = 'etm-badge-error'; sub = _('Unavailable');
 			}
-			return E('div', { class: 'etm-status-cell' }, [
+			const children = [
 				E('span', { class: 'etm-badge ' + cls }, [iconNode(cls === 'etm-badge-ready' ? 'check' : cls === 'etm-badge-error' ? 'error' : cls === 'etm-badge-stopped' ? 'stop' : 'warn'), E('span', {}, text)]),
 				E('span', { class: 'etm-muted' }, sub)
-			]);
+			];
+			if (!isUnavailableRow(row) && proj.enabled && proj.running && proj.local_ready) {
+				if (state.privacy) {
+					children.push(E('span', { class: 'etm-peer-summary etm-muted' }, _('Hidden')));
+				}
+				else {
+					const ps = formatPeerSummary(state.peerSummaries[row.id]);
+					children.push(E('span', {
+						class: 'etm-peer-summary etm-mono etm-muted',
+						'data-peer-summary': row.id,
+						title: ps.title || undefined,
+						hidden: ps.text ? undefined : true
+					}, ps.text));
+				}
+			}
+			return E('div', { class: 'etm-status-cell' }, children);
 		}
 
 		function formatByteCount(value) {
@@ -1373,8 +1424,35 @@ return view.extend({
 			}
 			applyListResult(result);
 			renderOverview();
+			if (!state.privacy && state.networks.some(n => n && n.enabled && n.running && n.local_ready)) {
+				refreshPeerSummary(epoch);
+			}
 			if (!quiet && !(opts && opts.silent)) notifySuccess(_('Network status refreshed.'));
 			return true;
+		}
+
+		function updatePeerSummaryDom() {
+			if (state.privacy || state.editor || state.modalOpen) return;
+			rootEl.querySelectorAll('[data-peer-summary]').forEach(el => {
+				const id = el.getAttribute('data-peer-summary');
+				const ps = formatPeerSummary(state.peerSummaries[id]);
+				el.textContent = ps.text;
+				if (ps.title) el.setAttribute('title', ps.title);
+				else el.removeAttribute('title');
+				el.hidden = !ps.text;
+			});
+		}
+
+		async function refreshPeerSummary(epoch) {
+			if (state.privacy || state.editor || state.modalOpen) return;
+			const seq = ++state.peerSummarySeq;
+			let result;
+			try { result = await rpcApi.peerSummary(); }
+			catch (e) { return; }
+			if (seq !== state.peerSummarySeq || epoch !== state.viewEpoch || state.privacy || state.editor || state.modalOpen) return;
+			if (!result || result.ok !== true || !result.summaries || typeof result.summaries !== 'object') return;
+			state.peerSummaries = result.summaries;
+			updatePeerSummaryDom();
 		}
 
 		function pollTick() {
@@ -1409,6 +1487,8 @@ return view.extend({
 				if (state.editor) clearEditorSession();
 				state.diag = null;
 				state.stunResult = null;
+				state.peerSummaries = {};
+				state.peerSummarySeq++;
 				if (state.modalOpen) closeActiveModalWithCancel();
 				clearModalDom();
 				clearNotifications();
@@ -3108,13 +3188,64 @@ return view.extend({
 		}
 
 		// ---- Diagnostics ----
+		function isLocalPeerCost(cost) {
+			if (cost == null || cost === '' || cost === 0 || cost === '0') return true;
+			return String(cost).trim().toLowerCase() === 'local';
+		}
+
+		function isP2pPeerCost(cost) {
+			if (cost === 1 || cost === '1') return true;
+			return String(cost || '').trim().toLowerCase() === 'p2p';
+		}
+
+		function formatLossRate(value) {
+			if (value == null || value === '') return null;
+			if (typeof value === 'string') {
+				const trimmed = value.trim();
+				if (!trimmed || trimmed === '-') return null;
+				if (trimmed.endsWith('%')) {
+					const num = Number(trimmed.slice(0, -1).trim());
+					if (!Number.isFinite(num) || num < 0) return trimmed;
+					return num.toFixed(1) + '%';
+				}
+				const parsed = Number(trimmed);
+				if (!Number.isFinite(parsed) || parsed < 0) return trimmed;
+				const pct = parsed <= 1 ? parsed * 100 : parsed;
+				return pct.toFixed(1) + '%';
+			}
+			if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+				const pct = value <= 1 ? value * 100 : value;
+				return pct.toFixed(1) + '%';
+			}
+			return '' + value;
+		}
+
+		function formatByteKv(label, value) {
+			const fmt = formatByteCount(value);
+			if (fmt) return [label, fmt.text, fmt.raw + ' B'];
+			return [label, value];
+		}
+
+		function formatByteCell(value) {
+			const fmt = formatByteCount(value);
+			if (fmt) return { text: fmt.text, title: fmt.raw + ' B' };
+			return value;
+		}
+
+		function formatCostCell(cost) {
+			if (cost == null || cost === '') return null;
+			if (isLocalPeerCost(cost)) return { node: E('span', { class: 'etm-badge etm-badge-stopped' }, _('Local')) };
+			if (isP2pPeerCost(cost)) return { node: E('span', { class: 'etm-badge etm-badge-ready' }, _('P2P')) };
+			return { node: E('span', { class: 'etm-badge etm-badge-warn' }, _('Relay (%s)').replace('%s', '' + cost)) };
+		}
+
 		function kvGrid(items) {
 			const grid = E('div', { class: 'etm-kv-grid' });
-			items.forEach(([k, v]) => {
+			items.forEach(([k, v, title]) => {
 				const missing = v == null || v === '';
 				grid.appendChild(E('div', { class: 'etm-kv-item' }, [
 					E('div', { class: 'etm-kv-key' }, k),
-					E('div', { class: 'etm-kv-val' + (missing ? ' etm-kv-unavailable' : '') }, missing ? _('Unavailable') : '' + v)
+					E('div', { class: 'etm-kv-val' + (missing ? ' etm-kv-unavailable' : ''), title: title || undefined }, missing ? _('Unavailable') : '' + v)
 				]));
 			});
 			return grid;
@@ -3124,7 +3255,14 @@ return view.extend({
 			const thead = E('thead', {}, E('tr', {}, headers.map(h => E('th', { scope: 'col' }, h))));
 			const tbody = E('tbody');
 			rows.forEach(cells => {
-				const tr = E('tr', {}, headers.map((h, i) => E('td', { 'data-title': h, class: 'etm-mono' }, cells[i] == null ? _('Unavailable') : '' + cells[i])));
+				const tr = E('tr', {}, headers.map((h, i) => {
+					const cell = cells[i];
+					if (cell && typeof cell === 'object' && !Array.isArray(cell)) {
+						if (cell.node) return E('td', { 'data-title': h, class: cell.cls || 'etm-nowrap', title: cell.title || undefined }, cell.node);
+						return E('td', { 'data-title': h, class: cell.cls || 'etm-mono', title: cell.title || undefined }, cell.text == null ? _('Unavailable') : '' + cell.text);
+					}
+					return E('td', { 'data-title': h, class: 'etm-mono' }, cell == null ? _('Unavailable') : '' + cell);
+				}));
 				tbody.appendChild(tr);
 			});
 			const table = E('table', { class: 'table etm-diag-table etm-responsive-table' + (modClass ? ' ' + modClass : '') }, [thead, tbody]);
@@ -3138,6 +3276,34 @@ return view.extend({
 			bodyWrap.appendChild(bodyNode);
 			det.appendChild(bodyWrap);
 			return det;
+		}
+
+		function buildDiagSummaryStrip(data, sectionsHost) {
+			const allPeers = Array.isArray(data.peers) ? data.peers : [];
+			const remotePeers = allPeers.filter(p => !isLocalPeerCost(p && p.cost));
+			const p2pCount = remotePeers.filter(p => isP2pPeerCost(p && p.cost)).length;
+			const relayCount = remotePeers.length - p2pCount;
+			const routeCount = Array.isArray(data.routes) ? data.routes.length : 0;
+			const failedCount = Array.isArray(data.diagnostic_errors) ? data.diagnostic_errors.length : 0;
+			const kpiCard = (label, value, isErr) => E('div', { class: 'etm-diag-kpi' + (isErr ? ' etm-diag-kpi-error' : '') }, [
+				E('div', { class: 'etm-diag-kpi-label' }, label),
+				E('div', { class: 'etm-diag-kpi-val' }, value)
+			]);
+			const kpiStrip = E('div', { class: 'etm-diag-kpi-strip' }, [
+				kpiCard(_('Peers'), '' + remotePeers.length, false),
+				kpiCard(_('P2P / Relay'), p2pCount + ' / ' + relayCount, false),
+				kpiCard(_('Routes'), '' + routeCount, false),
+				kpiCard(_('Failed queries'), '' + failedCount, failedCount > 0)
+			]);
+			const toolbar = E('div', { class: 'etm-diag-controls' }, [
+				E('button', { type: 'button', class: 'btn cbi-button', id: 'etm-diag-expand-all', click: () => {
+					sectionsHost.querySelectorAll('details[data-sec]').forEach(d => { d.open = true; });
+				} }, _('Expand all')),
+				E('button', { type: 'button', class: 'btn cbi-button', id: 'etm-diag-collapse-all', click: () => {
+					sectionsHost.querySelectorAll('details[data-sec]').forEach(d => { d.open = false; });
+				} }, _('Collapse all'))
+			]);
+			return E('div', { class: 'etm-diag-top' }, [kpiStrip, toolbar]);
 		}
 
 		function buildDiagSections(data) {
@@ -3158,9 +3324,9 @@ return view.extend({
 				[_('RPC listener owned by Core'), data.listener_owned ? _('Yes') : _('No')],
 				[_('TUN device'), data.dev_name],
 				[_('TUN IPv4 address'), data.ipv4],
-				[_('RX bytes'), traffic.rx_bytes],
+				formatByteKv(_('RX bytes'), traffic.rx_bytes),
 				[_('RX packets'), traffic.rx_packets],
-				[_('TX bytes'), traffic.tx_bytes],
+				formatByteKv(_('TX bytes'), traffic.tx_bytes),
 				[_('TX packets'), traffic.tx_packets]
 			]), true, 'local'));
 			sections.push(diagSection(_('2. Node'), data.node ? kvGrid([
@@ -3172,7 +3338,7 @@ return view.extend({
 			]) : E('p', { class: 'etm-muted' }, _('Node information is unavailable.')), true, 'node'));
 			sections.push(diagSection(_('3. Peers'), (data.peers && data.peers.length) ?
 				diagTable([_('Hostname'), _('IPv4'), _('CIDR'), _('Peer ID'), _('Tunnel protocol'), _('NAT type'), _('Version'), _('Cost'), _('Latency (ms)'), _('Loss rate'), _('RX bytes'), _('TX bytes')],
-					data.peers.map(p => [p.hostname, p.ipv4, p.cidr, p.id, p.tunnel_proto, p.nat_type != null ? natTypeLabel(p.nat_type) : null, p.version, p.cost, p.lat_ms, p.loss_rate, p.rx_bytes, p.tx_bytes]), 'etm-diag-table--peers') :
+					data.peers.map(p => [p.hostname, p.ipv4, p.cidr, p.id, p.tunnel_proto, p.nat_type != null ? natTypeLabel(p.nat_type) : null, p.version, formatCostCell(p.cost), p.lat_ms, formatLossRate(p.loss_rate), formatByteCell(p.rx_bytes), formatByteCell(p.tx_bytes)]), 'etm-diag-table--peers') :
 				E('p', { class: 'etm-muted' }, _('No peers reported.')), true, 'peers'));
 			sections.push(diagSection(_('4. Routes'), (data.routes && data.routes.length) ?
 				diagTable([_('IPv4'), _('Hostname'), _('Proxy CIDRs'), _('Next hop IPv4'), _('Next hop hostname'), _('Next hop latency'), _('Path length'), _('Path latency')],
@@ -3209,8 +3375,8 @@ return view.extend({
 				diagTable([_('Metric'), _('Value')], data.stats.map(s => [s.name, s.value]), 'etm-diag-table--stats') :
 				E('p', { class: 'etm-muted' }, _('No numeric metrics reported.'));
 			const trafficSummary = kvGrid([
-				[_('RX bytes'), traffic.rx_bytes], [_('RX packets'), traffic.rx_packets],
-				[_('TX bytes'), traffic.tx_bytes], [_('TX packets'), traffic.tx_packets]
+				formatByteKv(_('RX bytes'), traffic.rx_bytes), [_('RX packets'), traffic.rx_packets],
+				formatByteKv(_('TX bytes'), traffic.tx_bytes), [_('TX packets'), traffic.tx_packets]
 			]);
 			const sec10Body = E('div', [trafficSummary, statsBody]);
 			sections.push(diagSection(_('10. Traffic & metrics'), sec10Body, false, 'stats'));
@@ -3304,6 +3470,7 @@ return view.extend({
 					]));
 					return;
 				}
+				sections.appendChild(buildDiagSummaryStrip(current, sections));
 				buildDiagSections(current).forEach(s => sections.appendChild(s));
 			}
 			renderInto(alertsHost, sectionsHost, data);
@@ -3357,6 +3524,7 @@ return view.extend({
 					]));
 				}
 				else if (!fresh._pidChanged) {
+					sectionsHost.appendChild(buildDiagSummaryStrip(fresh, sectionsHost));
 					buildDiagSections(fresh).forEach(s2 => sectionsHost.appendChild(s2));
 				}
 				else {
@@ -3474,6 +3642,8 @@ return view.extend({
 			state.editor = null;
 			state.diag = null;
 			state.stunResult = null;
+			state.peerSummaries = {};
+			state.peerSummarySeq++;
 			state.staleIds = {};
 			state.reloadingLatest = false;
 			editorEl.replaceChildren();

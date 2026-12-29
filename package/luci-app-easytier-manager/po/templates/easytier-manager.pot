@@ -1156,3 +1156,42 @@ msgstr ""
 
 msgid "Stateful"
 msgstr ""
+
+msgid "0 peers"
+msgstr ""
+
+msgid "peers"
+msgstr ""
+
+msgid "P2P"
+msgstr ""
+
+msgid "Relay"
+msgstr ""
+
+msgid "Relay (%s)"
+msgstr ""
+
+msgid "Local"
+msgstr ""
+
+msgid "Max packet loss: %s%"
+msgstr ""
+
+msgid "P2P / Relay"
+msgstr ""
+
+msgid "Peers"
+msgstr ""
+
+msgid "Routes"
+msgstr ""
+
+msgid "Failed queries"
+msgstr ""
+
+msgid "Expand all"
+msgstr ""
+
+msgid "Collapse all"
+msgstr ""

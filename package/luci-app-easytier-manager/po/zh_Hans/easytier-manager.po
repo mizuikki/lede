@@ -1161,3 +1161,42 @@ msgstr "源端口"
 
 msgid "Stateful"
 msgstr "有状态"
+
+msgid "0 peers"
+msgstr "0 个对端"
+
+msgid "peers"
+msgstr "个对端"
+
+msgid "P2P"
+msgstr "直连 (P2P)"
+
+msgid "Relay"
+msgstr "中继"
+
+msgid "Relay (%s)"
+msgstr "中继 (%s)"
+
+msgid "Local"
+msgstr "本地"
+
+msgid "Max packet loss: %s%"
+msgstr "最大丢包率：%s%"
+
+msgid "P2P / Relay"
+msgstr "直连 / 中继"
+
+msgid "Peers"
+msgstr "对端"
+
+msgid "Routes"
+msgstr "路由"
+
+msgid "Failed queries"
+msgstr "失败查询"
+
+msgid "Expand all"
+msgstr "全部展开"
+
+msgid "Collapse all"
+msgstr "全部折叠"
