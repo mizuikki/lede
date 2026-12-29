@@ -25,11 +25,17 @@ accept_dns = false
 disable_upnp = true
 enable_kcp_proxy = false
 enable_quic_proxy = false
+disable_kcp_input = true
+disable_quic_input = true
+
+[secure_mode]
+enabled = true
 
 # No socks5_proxy or vpn_portal_config is defined. The core will not publish a
 # LAN/default route or a built-in proxy service from this template.
-# ACL enum numbers follow the EasyTier 2.7.0 proto: TCP=1, Allow=1, Drop=2,
-# Inbound=1, Outbound=2, Forward=3.
+# ACL enum numbers follow the EasyTier 2.7.2 proto:
+# Protocol: 0=Unspecified, 1=TCP, 2=UDP, 3=ICMP, 4=ICMPv6, 5=Any.
+# Action: 1=Allow, 2=Drop. Chain: 1=Inbound, 2=Outbound, 3=Forward.
 [[acl.acl_v1.chains]]
 name = "inbound"
 chain_type = 1
