@@ -330,15 +330,35 @@ class ManagerRegressionContracts(unittest.TestCase):
         self.assertIn("load_boot_network", init)
         self.assertIn("record_start_failure network_start_failed", init)
 
-    def test_release_versions_are_coordinated_at_2_0_3(self):
+    def test_release_versions_are_coordinated_at_2_0_4(self):
         manager = (ROOT / "package/easytier-manager/Makefile").read_text()
         luci = (ROOT / "package/luci-app-easytier-manager/Makefile").read_text()
-        self.assertIn("PKG_VERSION:=2.0.3", manager)
-        self.assertIn("PKG_VERSION:=2.0.3", luci)
-        self.assertIn("PKG_PO_VERSION:=2.0.3", luci)
+        self.assertIn("PKG_VERSION:=2.0.4", manager)
+        self.assertIn("PKG_VERSION:=2.0.4", luci)
+        self.assertIn("PKG_PO_VERSION:=2.0.4", luci)
         for rel in ("po/templates/easytier-manager.pot", "po/zh_Hans/easytier-manager.po"):
             text = (ROOT / "package/luci-app-easytier-manager" / rel).read_text()
-            self.assertIn("Project-Id-Version: luci-app-easytier-manager 2.0.3", text)
+            self.assertIn("Project-Id-Version: luci-app-easytier-manager 2.0.4", text)
+
+    def test_template_and_make_template_share_hardened_v2_7_2_defaults(self):
+        template = (ROOT / "package/easytier-manager/files/usr/share/easytier-manager/template.toml").read_text()
+        app = self.APP.read_text()
+        start = app.index("function makeTemplate(")
+        end = app.index("function openCreateModal(", start)
+        make_template = app[start:end]
+        for expected in (
+            "[secure_mode]",
+            "enabled = true",
+            "enable_kcp_proxy = false",
+            "enable_quic_proxy = false",
+            "disable_kcp_input = true",
+            "disable_quic_input = true",
+        ):
+            self.assertIn(expected, template, f"template.toml missing {expected!r}")
+            self.assertIn(expected, make_template, f"makeTemplate() missing {expected!r}")
+        for passwall_flag in ("socket_mark = 255", "proxy_forward_by_system = true"):
+            self.assertIn(f"# {passwall_flag}", template)
+            self.assertIn(passwall_flag, make_template)
 
     def test_nonblocking_stun_contract_and_reason_mapping(self):
         backend = self.BACKEND.read_text()
