@@ -85,11 +85,14 @@ EXPECTED_RPC_METHODS = {
     "set_enabled": {"id", "enabled", "expected_generation", "expected_revision"},
     "set_label": {"id", "label", "expected_generation", "expected_revision"},
     "restore": {"id", "expected_generation", "expected_revision"},
+    "preview_restore": {"id", "expected_generation", "expected_revision"},
+    "restart": {"id", "expected_generation", "expected_revision"},
     "delete": {"id", "expected_generation", "expected_revision"},
     "diagnose": {"id"},
+    "peer_summary": set(),
     "stun": set(),
 }
-EXPECTED_READ_METHODS = {"list", "diagnose", "stun"}
+EXPECTED_READ_METHODS = {"list", "diagnose", "peer_summary", "stun"}
 EXPECTED_WRITE_METHODS = set(EXPECTED_RPC_METHODS) - EXPECTED_READ_METHODS
 REMOVED_RPC_METHODS = {"save_draft", "import_legacy", "delete_last_good", "start_instance", "stop_instance"}
 
@@ -336,8 +339,9 @@ def make_managed_source(network_id: str, hostname: str, name: str, secret: str, 
         f"ipv4 = {q(ipv4)}\ndhcp = false\n"
         f"listeners = [{q(f'tcp://0.0.0.0:{listen_port}')}, {q(f'udp://0.0.0.0:{listen_port}')}]\n\n"
         f"[network_identity]\nnetwork_name = {q(name)}\nnetwork_secret = {q(secret)}\n\n"
-        f"{peers}\n[flags]\nprivate_mode = true\nenable_ipv6 = false\nenable_encryption = true\n"
-        f"dev_name = {q(device)}\naccept_dns = false\ndisable_upnp = true\n\n"
+        f"{peers}\n[secure_mode]\nenabled = true\n\n[flags]\nprivate_mode = true\nenable_ipv6 = false\nenable_encryption = true\n"
+        f"dev_name = {q(device)}\naccept_dns = false\ndisable_upnp = true\n"
+        "enable_kcp_proxy = false\nenable_quic_proxy = false\ndisable_kcp_input = true\ndisable_quic_input = true\n\n"
         "[[acl.acl_v1.chains]]\nname = \"inbound-default-deny\"\nchain_type = 1\nenabled = true\ndefault_action = 2\n\n"
         "[[acl.acl_v1.chains]]\nname = \"outbound-default-deny\"\nchain_type = 2\nenabled = true\ndefault_action = 2\n\n"
         "[[acl.acl_v1.chains]]\nname = \"forward-default-deny\"\nchain_type = 3\nenabled = true\ndefault_action = 2\n"
@@ -417,6 +421,9 @@ def make_peer_config(name, ip, secret, device, listen_port, router_port):
         "[[peer]]",
         f'uri = "udp://198.51.100.10:{router_port}"',
         "",
+        "[secure_mode]",
+        "enabled = true",
+        "",
         "[flags]",
         "private_mode = true",
         "enable_ipv6 = false",
@@ -424,6 +431,10 @@ def make_peer_config(name, ip, secret, device, listen_port, router_port):
         f'dev_name = "{device}"',
         "accept_dns = false",
         "disable_upnp = true",
+        "enable_kcp_proxy = false",
+        "enable_quic_proxy = false",
+        "disable_kcp_input = true",
+        "disable_quic_input = true",
         "",
     ])
 
@@ -1854,7 +1865,7 @@ test -d /etc/easytier-manager/active && test "$(ls -ld /etc/easytier-manager/act
             modal_tests.get("initialNullModalLeaves") == 0 and
             modal_tests.get("openOverlay") is True and modal_tests.get("persistentOnOpen") == 1 and
             modal_tests.get("dialogRole") == "dialog" and modal_tests.get("ariaModal") == "true" and
-            modal_tests.get("modeDescCount") == 2 and modal_tests.get("modeDescDisplay") == ["block", "block"] and
+            modal_tests.get("modeDescCount") == 3 and modal_tests.get("modeDescDisplay") == ["block", "block", "block"] and
             all(width > 40 for width in modal_tests.get("modeDescWidths", [])) and
             modal_tests.get("formRowCount", 0) >= 7 and
             len((modal_tests.get("formRowColumns") or "none").split()) >= 2 and
@@ -2599,6 +2610,66 @@ printf '\\ninvalid = [\\n' >> /etc/easytier-manager/last_good/net_b.toml
                 "交换当前配置与上一可用配置" in second_restore["confirmation"]),
                {"status":second_restore["status"],"confirmation":second_restore["confirmation"],
                 "active_hostname":toggled_b.strip()})
+
+        # 2.0.4 RPC checks: peer_summary, preview_restore, restart (preserving revision), and flat rpcd FD count.
+        ps_raw = guest(router, "ubus call luci.easytier-manager peer_summary '{}'", timeout=20)
+        ps = json.loads(ps_raw)
+        ps_a = (ps.get("summaries") or {}).get("net_a") or {}
+        ps_keys_ok = set(ps_a.keys()) == {"peer_count", "p2p_count", "relay_count", "best_lat_ms", "max_loss_rate"}
+        record("2.0.4 peer_summary returns minimal privacy-safe counters for running peers",
+               ps.get("ok") is True and ps_keys_ok and ps_a.get("peer_count", 0) >= 1 and
+               "10.144.0." not in ps_raw and secret_a not in ps_raw and "openwrt" not in ps_raw and
+               (ps_a.get("max_loss_rate") is None or 0 <= ps_a["max_loss_rate"] <= 100),
+               {"summary_a": ps_a})
+        list_before_204 = json.loads(guest(router, "ubus call luci.easytier-manager list '{}'"))["instances"]
+        row_b_204 = next(row for row in list_before_204 if row["id"] == "net_b")
+        pr_raw = guest(router, "ubus call luci.easytier-manager preview_restore " + shlex.quote(json.dumps({
+            "id": "net_b",
+            "expected_generation": row_b_204["generation"],
+            "expected_revision": row_b_204["revision"],
+        })), timeout=20)
+        pr = json.loads(pr_raw)
+        record("2.0.4 preview_restore returns secret-free structural diff",
+               pr.get("ok") is True and pr.get("raw_changed") is True and pr.get("secret_changed") is False and
+               (pr.get("active") or {}).get("hostname") == "accept-b-updated" and
+               (pr.get("last_good") or {}).get("hostname") == "openwrt" and
+               secret_b not in pr_raw and "network_secret" not in pr_raw,
+               pr)
+        restart_b_raw = guest(router, "ubus call luci.easytier-manager restart " + shlex.quote(json.dumps({
+            "id": "net_b",
+            "expected_generation": row_b_204["generation"],
+            "expected_revision": row_b_204["revision"],
+        })), timeout=40)
+        restart_b = json.loads(restart_b_raw)
+        list_after_restart = json.loads(guest(router, "ubus call luci.easytier-manager list '{}'"))["instances"]
+        row_b_after = next(row for row in list_after_restart if row["id"] == "net_b")
+        record("2.0.4 restart restarts enabled instance without bumping revision",
+               restart_b.get("ok") is True and restart_b.get("revision") == row_b_204["revision"] and
+               row_b_after.get("revision") == row_b_204["revision"] and
+               row_b_after.get("running") is True and row_b_after.get("local_ready") is True and
+               isinstance(restart_b.get("pid"), int) and restart_b["pid"] > 1,
+               {"before_rev": row_b_204["revision"], "after_rev": row_b_after.get("revision"), "restart": restart_b})
+        fd_probe = guest(router, """set -e
+rpcd_pid="$(pidof rpcd | awk '{print $1}')"
+fd_count() { ls -1 "/proc/$rpcd_pid/fd" | wc -l; }
+ubus call luci.easytier-manager list '{}' >/dev/null
+ubus call luci.easytier-manager peer_summary '{}' >/dev/null
+ubus call luci.easytier-manager diagnose '{"id":"net_a"}' >/dev/null
+fd_before="$(fd_count)"
+for _ in 1 2 3 4 5; do
+  ubus call luci.easytier-manager list '{}' >/dev/null
+  ubus call luci.easytier-manager peer_summary '{}' >/dev/null
+  ubus call luci.easytier-manager diagnose '{"id":"net_a"}' >/dev/null
+done
+fd_after="$(fd_count)"
+echo "before=$fd_before after=$fd_after"
+""", timeout=60)
+        fd_match = re.search(r"before=(\d+)\s+after=(\d+)", fd_probe)
+        fd_before = int(fd_match.group(1)) if fd_match else -1
+        fd_after = int(fd_match.group(2)) if fd_match else -1
+        record("2.0.4 rpcd FD count stays flat across repeated list, peer_summary, and async diagnose cycles",
+               fd_before > 0 and fd_after <= fd_before + 2,
+               {"fd_before": fd_before, "fd_after": fd_after, "raw": fd_probe.strip()})
 
         c_created = browser_create(browser, {"id":"net_c","label":"Synthetic C","name":"accept-c","secret":secret_c,
             "address":"10.146.0.1/24","device":"et_net_c","rpc_port":15903,"listen_port":11030,"peer":""})

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import json
+import subprocess
 import unittest
 
 
@@ -17,10 +18,10 @@ class EasyTierPrivacyTests(unittest.TestCase):
         entry = acl["luci-app-easytier-manager"]
         read_methods = entry["read"]["ubus"]["luci.easytier-manager"]
         write_methods = entry["write"]["ubus"]["luci.easytier-manager"]
-        self.assertEqual(sorted(read_methods), ["diagnose", "list", "stun"])
+        self.assertEqual(sorted(read_methods), ["diagnose", "list", "peer_summary", "stun"])
         self.assertEqual(
             sorted(write_methods),
-            ["apply", "create", "delete", "get_source", "restore", "set_enabled", "set_label", "validate"],
+            ["apply", "create", "delete", "get_source", "preview_restore", "restart", "restore", "set_enabled", "set_label", "validate"],
         )
         self.assertNotIn("save_draft", write_methods)
         self.assertNotIn("import_legacy", write_methods)
@@ -123,7 +124,23 @@ class EasyTierPrivacyTests(unittest.TestCase):
         self.assertIn("v == null", backend)
         self.assertIn("{ vpn_type: null, connected_clients: null }", backend)
         self.assertIn("{ global: {} }", backend)
-        self.assertIn("/usr/bin/timeout 1 /usr/bin/easytier-cli", backend)
+        self.assertIn("const diag_timeout_seconds = 2;", backend)
+        self.assertIn("run_cli_batch(tasks", backend)
+        self.assertIn("uloop.process('/usr/bin/timeout'", backend)
+        self.assertIn("fs.mkstemp(tmp_dir + '/cli-XXXXXX')", backend)
+        peer_summary_fn = backend[backend.index("\tpeer_summary: {"):backend.index("\tstun: {")]
+        self.assertIn("args: {}", peer_summary_fn)
+        self.assertIn("start_peer_summary_probe(request)", peer_summary_fn)
+        summary_helper = backend[backend.index("function summarize_peers"):backend.index("function start_peer_summary_probe")]
+        for forbidden in ("hostname", "ipv4", "peer_id", "network_secret"):
+            self.assertNotIn(forbidden, summary_helper)
+        restart_fn = backend[backend.index("\trestart: {"):backend.index("\tpreview_restore: {")]
+        self.assertIn("invalid_enabled_state", restart_fn)
+        self.assertNotIn("atomic_write", restart_fn)
+        self.assertNotIn("tokens.revision + 1", restart_fn)
+        preview_fn = backend[backend.index("\tpreview_restore: {"):backend.index("\tdelete: {")]
+        self.assertIn("--diff-files", preview_fn)
+        self.assertNotIn("network_secret", preview_fn)
         # D: real CIDR overlap both sides, no Math.max prefix bug
         self.assertIn("ipv4_cidrs_overlap", backend)
         self.assertIn("ipv4CidrsOverlap", app)
@@ -242,8 +259,8 @@ class EasyTierPrivacyTests(unittest.TestCase):
         self.assertLess(delete_fn.index("cleanup_owned_tuns(args.id, null, uci)"), delete_fn.index("uci.delete(cfg, args.id)"))
         self.assertLess(delete_fn.index("cleanup_owned_tuns(args.id, null, uci)"), delete_fn.index("remove_file(path)"))
         self.assertIn("touch_heartbeat();\n\tlet directory = pending_dir", backend)
-        diag_fn = backend[backend.index("\tdiagnose: {"):]
-        self.assertIn("readiness_code = 'process_changed_during_readiness_check'", diag_fn)
+        diag_fn = backend[backend.index("\tdiagnose: {"):backend.index("\tpeer_summary: {")]
+        self.assertIn("final_readiness_code = 'process_changed_during_readiness_check'", diag_fn)
         self.assertIn("fatal = true;", recover)
         self.assertIn("sync_filesystem()", recover)
         self.assertEqual(recover.count("fs.popen('/bin/sync'"), 1)  # only inside sync_filesystem()
@@ -309,6 +326,82 @@ class EasyTierPrivacyTests(unittest.TestCase):
         # 4: accurate no-data wording + disabled fallback focus to textarea
         self.assertIn("state.listLoaded ? _('Could not refresh network status. Previous data is still displayed.') : _('Could not load network status.')", app)
         self.assertIn("if (!target || target.disabled) target = ta2;", app)
+
+    def test_public_rows_unwraps_nested_url_and_drops_empty_rows(self):
+        backend = BACKEND.read_text(encoding="utf-8")
+        public_rows_fn = backend[backend.index("function public_rows("):backend.index("function public_listeners(")]
+        self.assertIn("key == 'url' && type(item) == 'object' && type(item.url) == 'string'", public_rows_fn)
+        self.assertIn("item = item.url;", public_rows_fn)
+        self.assertIn("if (length(keys(result)) > 0)", public_rows_fn)
+        self.assertIn("!match(item, /[@?#]/)", public_rows_fn)
+        self.assertIn("length(item) <= 512", public_rows_fn)
+
+        rootfs = ROOT / "build_dir/target-x86_64_musl/root-x86"
+        loader = rootfs / "lib/ld-musl-x86_64.so.1"
+        ucode_bin = rootfs / "usr/bin/ucode"
+        if not (loader.exists() and ucode_bin.exists()):
+            self.skipTest("target musl ucode runtime is not available")
+
+        long_url = "tcp://198.51.100.10:11010/" + ("a" * 512)
+        connectors_input = [
+            {"url": {"url": "udp://198.51.100.10:11010"}},
+            {"url": "tcp://198.51.100.10:11010", "status": "CONNECTED"},
+            {"url": {"url": "tcp://198.51.100.10:11010"}, "status": "Connected"},
+            {"url": {"url": "tcp://user:secret@198.51.100.10:11010"}},
+            {"url": {"url": "https://198.51.100.10:11010?token=secret"}},
+            {"url": {"url": "https://198.51.100.10:11010#frag"}},
+            {"url": {"url": "tcp://user:secret@198.51.100.10:11010"}, "status": "FAILED"},
+            {"url": {"url": long_url}},
+            {"url": {"url": 123}},
+            {"url": {}},
+            {"url": {"url": "udp://198.51.100.11:11010"}, "status": {"url": "should-not-unwrap"}},
+            {},
+        ]
+        listeners_input = [
+            {"url": {"url": "tcp://198.51.100.10:11010"}, "port": 11010, "protocol": "tcp"},
+            {"url": "udp://198.51.100.10:11011", "port": 11011, "protocol": "udp", "status": "ACTIVE"},
+            {"url": {"url": "tcp://user:secret@198.51.100.10:11012"}},
+        ]
+        script = (
+            '"use strict";\n'
+            + public_rows_fn
+            + "\nlet out = {\n"
+            + f"  connectors: public_rows({json.dumps(connectors_input)}, [ 'url', 'status' ]),\n"
+            + f"  mapped_listeners: public_rows({json.dumps(listeners_input)}, [ 'url', 'port', 'protocol', 'status' ])\n"
+            + "};\n"
+            + "print(sprintf('%J', out));\n"
+        )
+        proc = subprocess.run(
+            [
+                str(loader),
+                "--library-path",
+                f"{rootfs / 'lib'}:{rootfs / 'usr/lib'}",
+                str(ucode_bin),
+                "-e",
+                script,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        result = json.loads(proc.stdout)
+        self.assertEqual(
+            result["connectors"],
+            [
+                {"url": "udp://198.51.100.10:11010"},
+                {"url": "tcp://198.51.100.10:11010", "status": "CONNECTED"},
+                {"url": "tcp://198.51.100.10:11010", "status": "Connected"},
+                {"status": "FAILED"},
+                {"url": "udp://198.51.100.11:11010"},
+            ],
+        )
+        self.assertEqual(
+            result["mapped_listeners"],
+            [
+                {"url": "tcp://198.51.100.10:11010", "port": 11010, "protocol": "tcp"},
+                {"url": "udp://198.51.100.10:11011", "port": 11011, "protocol": "udp", "status": "ACTIVE"},
+            ],
+        )
 
 
 if __name__ == "__main__":

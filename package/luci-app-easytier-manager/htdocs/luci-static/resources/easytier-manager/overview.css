@@ -789,6 +789,15 @@ details[open] > summary .etm-disclosure-caret {
   white-space: nowrap;
 }
 
+.etm-checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
 .etm-form-note {
   margin: 14px 0 0;
   line-height: 1.5;
@@ -929,6 +938,24 @@ details[open] > summary .etm-disclosure-caret {
   margin-bottom: 8px;
 }
 
+.etm-size-warn {
+  color: var(--etm-warn);
+  font-weight: 600;
+}
+
+.etm-size-error {
+  color: var(--etm-danger);
+  font-weight: 700;
+}
+
+.etm-gutter-error {
+  background: rgba(207, 34, 46, 0.2);
+  color: var(--etm-danger);
+  font-weight: 700;
+  margin: 0 -8px;
+  padding: 0 8px;
+}
+
 .etm-toml-shell {
   display: flex;
   border: 1px solid var(--border-color-high, currentColor);
@@ -1061,10 +1088,66 @@ details[open] > summary .etm-disclosure-caret {
 /* Create/Join Mode Cards */
 .etm-mode-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   padding: 5px;
   margin: -5px -5px 12px;
+}
+
+.etm-import-textarea {
+  width: 100%;
+  min-height: 200px;
+  box-sizing: border-box;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+}
+
+.etm-file-input {
+  max-width: 100%;
+  font-size: 13px;
+}
+
+.etm-import-status {
+  margin: -4px 0 12px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--etm-border-subtle);
+  background: var(--etm-surface-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.etm-restore-preview {
+  margin: 12px 0 16px;
+}
+
+.etm-diag-table--diff {
+  min-width: 480px;
+}
+
+.etm-diff-changed td {
+  background: rgba(240, 180, 41, 0.12);
+}
+
+.etm-diff-peers {
+  margin-top: 10px;
+}
+
+.etm-diff-peers-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--etm-text-muted);
+  margin-bottom: 4px;
+}
+
+.etm-diff-peer-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .etm-mode-grid .etm-mode-card {
@@ -1172,6 +1255,62 @@ details[open] > summary .etm-disclosure-caret {
 }
 
 /* Diagnostics & STUN */
+.etm-peer-summary {
+  display: inline-block;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.etm-diag-top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.etm-diag-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.etm-diag-kpi {
+  padding: 8px 12px;
+  border-radius: 5px;
+  border: 1px solid var(--etm-border-subtle);
+  background: var(--etm-surface-muted);
+  min-width: 0;
+}
+
+.etm-diag-kpi-error {
+  border-color: var(--etm-danger);
+}
+
+.etm-diag-kpi-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--etm-text-muted);
+}
+
+.etm-diag-kpi-val {
+  margin-top: 2px;
+  font-family: var(--font-mono, monospace);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--etm-text);
+}
+
+.etm-diag-kpi-error .etm-diag-kpi-val {
+  color: var(--etm-danger);
+}
+
+.etm-diag-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .etm-diag-section {
   border: 1px solid var(--etm-border);
   border-radius: 6px;
@@ -1273,6 +1412,18 @@ details[open] > summary .etm-disclosure-caret {
 }
 
 .etm-diag-table--peers { min-width: 1160px; }
+
+.etm-diag-table--acl { min-width: 980px; }
+
+.etm-acl-rule-desc {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.etm-acl-rule-disabled td {
+  opacity: 0.72;
+}
 
 .etm-diag-table--routes { min-width: 960px; }
 
@@ -1461,6 +1612,8 @@ details[open] > summary .etm-disclosure-caret {
   }
 
   .etm-diag-table,
+  .etm-diag-table--acl,
+  .etm-diag-table--diff,
   .etm-diag-table--peers,
   .etm-diag-table--routes,
   .etm-diag-table--connectors,
@@ -1768,5 +1921,9 @@ details[open] > summary .etm-disclosure-caret {
 
   .etm-modal-footer {
     padding: 10px 12px;
+  }
+
+  .etm-diag-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

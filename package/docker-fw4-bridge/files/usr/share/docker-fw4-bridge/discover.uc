@@ -13,7 +13,7 @@ export function discover(c, networks, kernel, zones) {
 		else if (!match(id, /^[0-9a-f]{64}$/) || !device(d)) why = 'invalid identity';
 		else if (n.Driver != 'bridge' || n.Scope != 'local' || n.Internal !== false || n.EnableIPv6 !== false) why = 'unsupported driver/scope/internal/IPv6';
 		else if (n.Name == 'bridge' || o['com.docker.network.bridge.default_bridge'] == 'true') why = 'default bridge';
-		else if (index(['docker0','dproxy0','easytier0', ...array(c.main.reserved_device)], d) >= 0) why = 'reserved device';
+		else if (index(['docker0','dproxy0','easytier0','easytier1', ...array(c.main.reserved_device)], d) >= 0) why = 'reserved device';
 		else if (o['com.docker.network.bridge.gateway_mode_ipv4'] && o['com.docker.network.bridge.gateway_mode_ipv4'] != 'nat') why = 'unsupported gateway mode';
 		else if ((o['com.docker.network.bridge.enable_ip_masquerade'] != null && o['com.docker.network.bridge.enable_ip_masquerade'] != 'true') || (o['com.docker.network.bridge.inhibit_ipv4'] != null && o['com.docker.network.bridge.inhibit_ipv4'] != 'false') || o['com.docker.network.bridge.trusted_host_interfaces']) why = 'unsupported bridge options';
 		else if (!n.IPAM || n.IPAM.Driver != 'default' || length(n.IPAM.Config || []) != 1) why = 'unsupported IPAM';

@@ -19,6 +19,16 @@ enable_encryption = true
 dev_name = "et_network"
 accept_dns = false
 disable_upnp = true
+enable_kcp_proxy = false
+enable_quic_proxy = false
+disable_kcp_input = true
+disable_quic_input = true
+# Passwall compatibility (enable only when running alongside Passwall):
+# socket_mark = 255
+# proxy_forward_by_system = true
+
+[secure_mode]
+enabled = true
 
 [[acl.acl_v1.chains]]
 name = "inbound-default-deny"

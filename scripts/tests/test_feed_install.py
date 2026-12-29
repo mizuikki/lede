@@ -252,6 +252,91 @@ class LocalEasyTierPackageTests(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, expected_rc, result.stdout + result.stderr)
 
+        # --diff-files must emit secret-free summaries, escape JSON strings,
+        # filter unsafe peer URIs, and report only boolean secret_changed.
+        secret_a = "super-secret-value-alpha"
+        secret_b = "super-secret-value-beta"
+        active_file = root / "active.toml"
+        good_file = root / "last_good.toml"
+        base_toml = (
+            'hostname = "node\\"alpha\\\\1"\n'
+            'ipv4 = "10.250.0.1/24"\n'
+            'listeners = ["tcp://0.0.0.0:11020", "udp://0.0.0.0:11020"]\n'
+            "[network_identity]\n"
+            'network_name = "demo"\n'
+            f'network_secret = "{secret_a}"\n'
+            "[flags]\n"
+            'dev_name = "et_alpha"\n'
+            "[secure_mode]\n"
+            "enabled = true\n"
+            "[[peer]]\n"
+            'uri = "tcp://198.51.100.10:11010"\n'
+            "[[peer]]\n"
+            'uri = "tcp://user:pass@198.51.100.11:11010"\n'
+            "[[peer]]\n"
+            'uri = "tcp://198.51.100.12:11010?token=leak"\n'
+            "[[peer]]\n"
+            'uri = "tcp://198.51.100.13:11010#frag"\n'
+            "[[acl.acl_v1.chains]]\n"
+            "enabled = true\nchain_type = 1\ndefault_action = 2\n"
+            "[[acl.acl_v1.chains.rules]]\n"
+            'name = "r1"\nenabled = true\naction = 1\npriority = 100\nprotocol = 1\n'
+        )
+        active_file.write_text(base_toml)
+        good_file.write_text(base_toml)
+        same = subprocess.run([str(helper), "--diff-files", str(active_file), str(good_file)],
+                              capture_output=True, text=True)
+        self.assertEqual(same.returncode, 0, same.stdout + same.stderr)
+        self.assertNotIn(secret_a, same.stdout + same.stderr)
+        self.assertNotIn("user:pass", same.stdout + same.stderr)
+        self.assertNotIn("token=leak", same.stdout + same.stderr)
+        same_json = json.loads(same.stdout)
+        self.assertTrue(same_json["ok"])
+        self.assertFalse(same_json["raw_changed"])
+        self.assertFalse(same_json["secret_changed"])
+        self.assertEqual(same_json["active"]["hostname"], 'node"alpha\\1')
+        self.assertEqual(same_json["active"]["dev_name"], "et_alpha")
+        self.assertEqual(same_json["active"]["ipv4"], "10.250.0.1/24")
+        self.assertEqual(same_json["active"]["listener_ports"], [11020])
+        self.assertEqual(same_json["active"]["peer_count"], 4)
+        self.assertEqual(same_json["active"]["peer_uris"], ["tcp://198.51.100.10:11010"])
+        self.assertTrue(same_json["active"]["secure_mode"])
+        self.assertEqual(same_json["active"]["acl_chain_count"], 1)
+        self.assertEqual(same_json["active"]["acl_rule_count"], 1)
+
+        good_toml = (
+            base_toml
+            .replace(secret_a, secret_b)
+            .replace("enabled = true\n[[peer]]", "enabled = false\n[[peer]]")
+            .replace('uri = "tcp://198.51.100.10:11010"', 'uri = "udp://198.51.100.20:11010"')
+        )
+        good_file.write_text(good_toml)
+        changed = subprocess.run([str(helper), "--diff-files", str(active_file), str(good_file)],
+                                 capture_output=True, text=True)
+        self.assertEqual(changed.returncode, 0, changed.stdout + changed.stderr)
+        self.assertNotIn(secret_a, changed.stdout + changed.stderr)
+        self.assertNotIn(secret_b, changed.stdout + changed.stderr)
+        changed_json = json.loads(changed.stdout)
+        self.assertTrue(changed_json["raw_changed"])
+        self.assertTrue(changed_json["secret_changed"])
+        self.assertFalse(changed_json["last_good"]["secure_mode"])
+        self.assertEqual(changed_json["last_good"]["peer_uris"], ["udp://198.51.100.20:11010"])
+
+        missing = subprocess.run([str(helper), "--diff-files", str(active_file), str(root / "missing.toml")],
+                                 capture_output=True, text=True)
+        self.assertEqual(missing.returncode, 2)
+        self.assertEqual(json.loads(missing.stdout)["code"], "config_unavailable")
+
+        bad_file = root / "bad.toml"
+        bad_file.write_text(f'[network_identity]\nnetwork_secret = "{secret_b}\n')
+        bad_diff = subprocess.run([str(helper), "--diff-files", str(active_file), str(bad_file)],
+                                  capture_output=True, text=True)
+        self.assertEqual(bad_diff.returncode, 2)
+        self.assertNotIn(secret_b, bad_diff.stdout + bad_diff.stderr)
+        bad_json = json.loads(bad_diff.stdout)
+        self.assertEqual(bad_json["code"], "invalid_toml")
+        self.assertEqual(bad_json["details"]["side"], "last_good")
+
     def test_manager_rpc_and_service_keep_source_out_of_status(self):
         backend = (ROOT / "package/easytier-manager/files/usr/share/rpcd/ucode/luci.easytier-manager").read_text()
         init = (ROOT / "package/easytier-manager/files/etc/init.d/easytier-manager").read_text()

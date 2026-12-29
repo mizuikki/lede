@@ -20,6 +20,11 @@ const stun_kill_after_seconds = 2;
 const stun_watchdog_ms = (stun_timeout_seconds + stun_kill_after_seconds + 1) * 1000;
 const stun_max_output = 65536;
 const stun_max_waiters = 16;
+const diag_timeout_seconds = 2;
+const diag_kill_after_seconds = 1;
+const diag_watchdog_ms = (diag_timeout_seconds + diag_kill_after_seconds + 1) * 1000;
+const diag_max_output = 262144;
+const peer_summary_max_output = 65536;
 
 let stun_probe = null;
 
@@ -148,13 +153,16 @@ function public_rows(value, fields) {
 		let result = {};
 		for (let key in fields) {
 			let item = row[key];
+			if (key == 'url' && type(item) == 'object' && type(item.url) == 'string')
+				item = item.url;
 			if (type(item) == 'string' && length(item) <= 512 &&
 				(key != 'url' || !match(item, /[@?#]/)))
 				result[key] = item;
 			else if (type(item) == 'int' || type(item) == 'double' || type(item) == 'bool')
 				result[key] = item;
 		}
-		push(rows, result);
+		if (length(keys(result)) > 0)
+			push(rows, result);
 	}
 	return rows;
 }
@@ -285,7 +293,7 @@ function stun_failure(reason, message) {
 	return failure('stun_failed', message, { reason: reason, timeout_seconds: stun_timeout_seconds });
 }
 
-function finish_stun_probe(response) {
+function finish_stun_probe(response, from_exit_cb) {
 	let probe = stun_probe;
 	if (!probe || probe.done) return;
 	probe.done = true;
@@ -295,7 +303,11 @@ function finish_stun_probe(response) {
 		probe.timer = null;
 	}
 	if (probe.proc) {
-		try { probe.proc.delete(); } catch (e) {}
+		// uc_uloop_process_cb calls uc_uloop_process_clear after the JS callback returns;
+		// deleting inside the callback frees the struct early and segfaults in libubox.
+		if (!from_exit_cb) {
+			try { probe.proc.delete(); } catch (e) {}
+		}
 		probe.proc = null;
 	}
 	if (probe.rfp) {
@@ -350,19 +362,19 @@ function start_stun_probe(request) {
 				catch (e) { output = ''; }
 			}
 			if (exitcode == 124 || exitcode == 137) {
-				finish_stun_probe(stun_failure('timeout', 'The global STUN probe timed out.'));
+				finish_stun_probe(stun_failure('timeout', 'The global STUN probe timed out.'), true);
 				return;
 			}
 			if (exitcode != 0) {
-				finish_stun_probe(stun_failure('exec_failed', 'The global STUN probe failed to execute.'));
+				finish_stun_probe(stun_failure('exec_failed', 'The global STUN probe failed to execute.'), true);
 				return;
 			}
 			if (length(output) > stun_max_output) {
-				finish_stun_probe(stun_failure('invalid_json', 'The global STUN probe returned invalid JSON.'));
+				finish_stun_probe(stun_failure('invalid_json', 'The global STUN probe returned invalid JSON.'), true);
 				return;
 			}
 			if (trim(output) == '') {
-				finish_stun_probe(stun_failure('empty_output', 'The global STUN probe returned no output.'));
+				finish_stun_probe(stun_failure('empty_output', 'The global STUN probe returned no output.'), true);
 				return;
 			}
 			let parsed = null;
@@ -370,13 +382,13 @@ function start_stun_probe(request) {
 			catch (e) { parsed = null; }
 			let result = public_stun(parsed);
 			if (!result) {
-				finish_stun_probe(stun_failure('invalid_json', 'The global STUN probe returned invalid JSON.'));
+				finish_stun_probe(stun_failure('invalid_json', 'The global STUN probe returned invalid JSON.'), true);
 				return;
 			}
-			finish_stun_probe({ ok: true, result: result });
+			finish_stun_probe({ ok: true, result: result }, true);
 		}
 		catch (e) {
-			finish_stun_probe(stun_failure('exec_failed', 'The global STUN probe failed to execute.'));
+			finish_stun_probe(stun_failure('exec_failed', 'The global STUN probe failed to execute.'), true);
 		}
 	}, function () {
 		try {
@@ -639,22 +651,30 @@ function configuration_conflict(id, candidate, rpc_port) {
 	}
 	if (port && !port_available(uci, id, port))
 		return failure('rpc_port_conflict', 'The RPC port is already assigned to another network.');
+	let inspected = {};
 	for (let marker in fs.glob(device_dir + '/*')) {
 		let device = path_name(marker);
-		if (device == candidate.dev_name && trim(fs.readfile(marker, 64) || '') != id) {
-			let owner_active = path_for(active_dir, trim(fs.readfile(marker, 64) || ''));
-			if (owner_active && exists(owner_active)) {
-				let owner_meta = inspect_config(trim(fs.readfile(marker, 64) || ''));
-				if (owner_meta && owner_meta.ok === true && owner_meta.dev_name == candidate.dev_name)
-					return failure('tun_device_conflict', 'The TUN device name is already used by another network.');
-			}
+		if (device != candidate.dev_name)
+			continue;
+		let owner_id = trim(fs.readfile(marker, 64) || '');
+		if (owner_id == id)
+			continue;
+		let owner_active = path_for(active_dir, owner_id);
+		if (owner_active && exists(owner_active)) {
+			if (!(owner_id in inspected))
+				inspected[owner_id] = inspect_config(owner_id);
+			let owner_meta = inspected[owner_id];
+			if (owner_meta && owner_meta.ok === true && owner_meta.dev_name == candidate.dev_name)
+				return failure('tun_device_conflict', 'The TUN device name is already used by another network.');
 		}
 	}
 	for (let other in instances(uci)) {
 		let other_id = other['.name'];
 		if (other_id == id || !exists(path_for(active_dir, other_id)))
 			continue;
-		let metadata = inspect_config(other_id);
+		if (!(other_id in inspected))
+			inspected[other_id] = inspect_config(other_id);
+		let metadata = inspected[other_id];
 		if (!metadata || metadata.ok !== true)
 			return failure('config_unavailable', 'Another network configuration is unavailable.');
 		let proposed_ports = candidate.listener_ports || [];
@@ -691,6 +711,7 @@ function validate_source(id, source, rpc_port, locked) {
 	if (!handle || !path)
 		return failure('tmp_staging_failed', 'The temporary validation file could not be created.');
 	let result = null;
+	let process = null;
 	try {
 		let written = handle.write(source);
 		handle.close();
@@ -704,13 +725,14 @@ function validate_source(id, source, rpc_port, locked) {
 			return failure('tmp_staging_failed', 'The temporary validation file could not be secured.');
 		}
 		if (locked) touch_heartbeat();
-		let process = fs.popen('/usr/bin/easytier-manager-tomlcheck --check-file ' + command_quote(path) + ' 2>/dev/null', 'r');
+		process = fs.popen('/usr/bin/easytier-manager-tomlcheck --check-file ' + command_quote(path) + ' 2>/dev/null', 'r');
 		if (!process) {
 			fs.unlink(path);
 			return failure('validator_unavailable', 'The configuration validator could not complete the request.');
 		}
 		let output = process.read('all');
 		let status = process.close();
+		process = null;
 		fs.unlink(path);
 		if (locked) touch_heartbeat();
 		result = read_validator_output(output, status);
@@ -720,6 +742,7 @@ function validate_source(id, source, rpc_port, locked) {
 			return result;
 	}
 	catch (e) {
+		try { if (process) process.close(); } catch (e2) {}
 		try { if (handle) handle.close(); } catch (e2) {}
 		try { if (path) fs.unlink(path); } catch (e2) {}
 		return failure('tmp_staging_failed', 'The temporary validation file could not be prepared.');
@@ -820,7 +843,11 @@ function interface_has_address(device, expected) {
 	if (!match(device, /^[a-zA-Z0-9_.-]{1,15}$/) || !expected) return false;
 	let output = fs.popen('/sbin/ip -o -4 addr show dev ' + device + ' 2>/dev/null', 'r');
 	if (!output) return false;
-	let lines = split(output.read('all') || '', '\n');
+	let text = '';
+	try { text = output.read('all') || ''; }
+	catch (e) { text = ''; }
+	output.close();
+	let lines = split(text, '\n');
 	for (let line in lines) {
 		let fields = split(trim(line), /\s+/);
 		for (let i = 0; i < length(fields) - 1; i++) {
@@ -1164,6 +1191,275 @@ function finalize_transaction(id, uci) {
 	if (!remove_pending(id))
 		return failure('transaction_cleanup_failed', 'The operation completed, but its recovery record could not be removed. Check diagnostics before restarting.');
 	return null;
+}
+
+function kill_pid_quietly(pid) {
+	if (!pid || pid <= 1) return;
+	let killer = fs.popen('/bin/kill -KILL ' + int(pid) + ' 2>/dev/null', 'r');
+	if (killer) { killer.read('all'); killer.close(); }
+}
+
+function parse_cli_json(output) {
+	if (!output || trim(output) == '') return null;
+	let value = null;
+	try { value = json(output); }
+	catch (e) { return null; }
+	return type(value) == 'object' || type(value) == 'array' ? value : null;
+}
+
+function run_cli_batch(tasks, on_done) {
+	if (!length(tasks)) {
+		on_done({});
+		return false;
+	}
+	if (!ensure_tmp_dir()) {
+		on_done({});
+		return false;
+	}
+	let state = {
+		done: false,
+		pending: length(tasks),
+		results: {},
+		timer: null,
+		jobs: []
+	};
+	function finish() {
+		if (state.done) return;
+		state.done = true;
+		if (state.timer) {
+			try { state.timer.cancel(); } catch (e) {}
+			state.timer = null;
+		}
+		for (let job in state.jobs) {
+			if (!job.exited && job.pid && job.pid > 1) {
+				try { kill_pid_quietly(job.pid); } catch (e) {}
+			}
+			if (job.proc) {
+				if (!job.exited) {
+					try { job.proc.delete(); } catch (e) {}
+				}
+				job.proc = null;
+			}
+			if (job.fp) {
+				try { job.fp.close(); } catch (e) {}
+				job.fp = null;
+			}
+		}
+		try { on_done(state.results); } catch (e) {}
+	}
+	for (let task in tasks) {
+		state.results[task.name] = null;
+		let max_out = task.max_output || diag_max_output;
+		let fp = null;
+		try { fp = fs.mkstemp(tmp_dir + '/cli-XXXXXX'); }
+		catch (e) { fp = null; }
+		if (!fp) {
+			state.pending--;
+			continue;
+		}
+		let job = {
+			name: task.name,
+			fp: fp,
+			proc: null,
+			pid: null,
+			exited: false,
+			max_output: max_out
+		};
+		push(state.jobs, job);
+		let args = [
+			'-k', '' + diag_kill_after_seconds,
+			'' + diag_timeout_seconds,
+			'/usr/bin/easytier-cli'
+		];
+		for (let part in task.args) push(args, part);
+		let proc = uloop.process('/usr/bin/timeout', args, null, function (exitcode) {
+			if (state.done || job.exited) return;
+			job.exited = true;
+			let output = '';
+			if (job.fp) {
+				try {
+					job.fp.seek(0);
+					output = job.fp.read(job.max_output + 1) || '';
+				}
+				catch (e) { output = ''; }
+				try { job.fp.close(); } catch (e) {}
+				job.fp = null;
+			}
+			// uc_uloop_process_cb clears the handle after this callback returns;
+			// only drop our JS reference here to avoid a use-after-free in libubox.
+			job.proc = null;
+			if (exitcode == 0 && length(output) <= job.max_output)
+				state.results[job.name] = parse_cli_json(output);
+			else
+				state.results[job.name] = null;
+			state.pending--;
+			if (state.pending <= 0) finish();
+		}, function () {
+			try {
+				fs.dup2(fp.fileno(), 1);
+				fp.close();
+				let devnull_in = fs.open('/dev/null', 'r');
+				if (devnull_in) {
+					fs.dup2(devnull_in.fileno(), 0);
+					devnull_in.close();
+				}
+				let devnull_err = fs.open('/dev/null', 'w');
+				if (devnull_err) {
+					fs.dup2(devnull_err.fileno(), 2);
+					devnull_err.close();
+				}
+			}
+			catch (e) {}
+		});
+		if (!proc) {
+			job.exited = true;
+			try { fp.close(); } catch (e) {}
+			job.fp = null;
+			state.pending--;
+			continue;
+		}
+		job.proc = proc;
+		try { job.pid = proc.pid(); } catch (e) { job.pid = null; }
+	}
+	if (state.pending <= 0) {
+		finish();
+		return false;
+	}
+	state.timer = uloop.timer(diag_watchdog_ms, function () {
+		finish();
+	});
+	return true;
+}
+
+function is_local_peer_cost(cost) {
+	if (cost == null) return true;
+	if (type(cost) == 'string') {
+		let lowered = lc(trim(cost));
+		return lowered == '' || lowered == 'local' || lowered == '0';
+	}
+	if (type(cost) == 'int' || type(cost) == 'double')
+		return cost == 0;
+	return true;
+}
+
+function is_p2p_peer_cost(cost) {
+	if (type(cost) == 'string') {
+		let lowered = lc(trim(cost));
+		return lowered == 'p2p' || lowered == '1';
+	}
+	if (type(cost) == 'int' || type(cost) == 'double')
+		return cost == 1;
+	return false;
+}
+
+function parse_lat_ms(value) {
+	let num = null;
+	if (type(value) == 'int' || type(value) == 'double') {
+		num = value;
+	}
+	else if (type(value) == 'string') {
+		let trimmed = trim(value);
+		let matched = match(trimmed, /^([0-9]+(\.[0-9]+)?)(\s*ms)?$/i);
+		if (!matched) return null;
+		num = +matched[1];
+	}
+	else {
+		return null;
+	}
+	if (num < 0) return null;
+	return +sprintf('%.2f', num);
+}
+
+function parse_loss_percent(value) {
+	let pct = null;
+	if (type(value) == 'int' || type(value) == 'double') {
+		if (value < 0) return null;
+		if (value <= 1) pct = value * 100.0;
+		else if (value <= 100) pct = value;
+		else return null;
+	}
+	else if (type(value) == 'string') {
+		let trimmed = trim(value);
+		let pct_match = match(trimmed, /^([0-9]+(\.[0-9]+)?)\s*%$/);
+		if (pct_match) {
+			pct = +pct_match[1];
+		}
+		else {
+			let num_match = match(trimmed, /^([0-9]+(\.[0-9]+)?)$/);
+			if (!num_match) return null;
+			let raw = +num_match[1];
+			if (raw <= 1) pct = raw * 100.0;
+			else if (raw <= 100) pct = raw;
+			else return null;
+		}
+	}
+	else {
+		return null;
+	}
+	if (pct < 0 || pct > 100) return null;
+	return +sprintf('%.2f', pct);
+}
+
+function summarize_peers(raw) {
+	if (type(raw) != 'array') return null;
+	let peer_count = 0;
+	let p2p_count = 0;
+	let relay_count = 0;
+	let best_lat_ms = null;
+	let max_loss_rate = null;
+	for (let row in raw) {
+		if (type(row) != 'object') continue;
+		if (is_local_peer_cost(row.cost)) continue;
+		peer_count++;
+		if (is_p2p_peer_cost(row.cost)) p2p_count++;
+		else relay_count++;
+		let lat = parse_lat_ms(row.lat_ms);
+		if (lat != null && (best_lat_ms == null || lat < best_lat_ms))
+			best_lat_ms = lat;
+		let loss = parse_loss_percent(row.loss_rate);
+		if (loss != null && (max_loss_rate == null || loss > max_loss_rate))
+			max_loss_rate = loss;
+	}
+	return {
+		peer_count: peer_count,
+		p2p_count: p2p_count,
+		relay_count: relay_count,
+		best_lat_ms: best_lat_ms,
+		max_loss_rate: max_loss_rate
+	};
+}
+
+function start_peer_summary_probe(request) {
+	let uci = manager_uci();
+	let service = service_state();
+	let tasks = [];
+	for (let entry in instances(uci)) {
+		if (entry.enabled != '1') continue;
+		let id = entry['.name'];
+		let instance = service.instances && service.instances[id] ? service.instances[id] : {};
+		let identity = process_identity(id, uci, {}, instance);
+		if (!identity) continue;
+		push(tasks, {
+			name: id,
+			args: [ '-p', '127.0.0.1:' + identity.rpc_port, '-o', 'json', 'peer', 'list' ],
+			max_output: peer_summary_max_output
+		});
+	}
+	if (!length(tasks))
+		return { ok: true, summaries: {} };
+	let deferred = request.defer();
+	let replied = false;
+	run_cli_batch(tasks, function (results) {
+		if (replied) return;
+		replied = true;
+		let summaries = {};
+		for (let task in tasks) {
+			let summary = summarize_peers(results[task.name]);
+			if (summary) summaries[task.name] = summary;
+		}
+		try { request.reply({ ok: true, summaries: summaries }); } catch (e) {}
+	});
+	return deferred;
 }
 
 const methods = {
@@ -1594,6 +1890,73 @@ const methods = {
 			});
 		}
 	},
+	restart: {
+		args: { id: '', expected_generation: '', expected_revision: 0 },
+		call: function (request) {
+			let args = request.args;
+			return begin_locked(function () {
+				let uci = manager_uci();
+				let network = section(uci, args.id);
+				if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
+				let token_error = parse_tokens(network, args.id, args.expected_generation, args.expected_revision);
+				if (token_error) return token_error;
+				let tokens = token_fields(network);
+				if (network.enabled != '1')
+					return failure('invalid_enabled_state', 'The network must be enabled before it can be restarted.');
+				let active = read_source(path_for(active_dir, args.id));
+				if (active == null)
+					return failure('active_config_missing', 'No active configuration exists. Create or apply a network configuration first.');
+				let candidate = validate_source(args.id, active, int('' + (network.rpc_port || '0')), true);
+				if (!candidate || candidate.ok !== true) return candidate && candidate.code ? candidate :
+					failure('active_config_invalid', 'The applied configuration could not be validated.');
+				touch_heartbeat();
+				if (!stop_instance(args.id))
+					return failure('runtime_stop_failed', 'The network process did not stop.');
+				touch_heartbeat();
+				if (!service_action(args.id, 'start_one'))
+					return failure('runtime_start_failed', 'The start request failed.');
+				uci.load(cfg);
+				let readiness = {};
+				let identity = runtime_ready(args.id, null, uci, readiness);
+				if (!identity)
+					return failure('runtime_not_ready', 'The network did not become ready.', {
+						readiness_code: readiness.reason_code || 'runtime_not_ready'
+					});
+				return { ok: true, id: args.id, enabled: true, revision: tokens.revision, pid: identity.pid };
+			});
+		}
+	},
+	preview_restore: {
+		args: { id: '', expected_generation: '', expected_revision: 0 },
+		call: function (request) {
+			let args = request.args;
+			if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
+			let uci = manager_uci();
+			let network = section(uci, args.id);
+			let token_error = parse_tokens(network, args.id, args.expected_generation, args.expected_revision);
+			if (token_error) return token_error;
+			let active_path = path_for(active_dir, args.id);
+			if (!active_path || !exists(active_path))
+				return failure('config_unavailable', 'The active configuration file is unavailable or exceeds the size limit.');
+			let good_path = path_for(good_dir, args.id);
+			if (!good_path || !exists(good_path))
+				return failure('last_good_missing', 'The last known good configuration does not exist.');
+			let result = read_validator_command('/usr/bin/easytier-manager-tomlcheck --diff-files ' +
+				command_quote(active_path) + ' ' + command_quote(good_path) + ' 2>/dev/null');
+			if (!result)
+				return failure('validator_unavailable', 'The configuration validator could not complete the request.');
+			if (result.ok !== true)
+				return result;
+			return {
+				ok: true,
+				id: args.id,
+				raw_changed: result.raw_changed === true,
+				secret_changed: result.secret_changed === true,
+				active: result.active,
+				last_good: result.last_good
+			};
+		}
+	},
 	delete: {
 		args: { id: '', expected_generation: '', expected_revision: 0 },
 		call: function (request) {
@@ -1664,99 +2027,166 @@ const methods = {
 				readiness_code == 'tun_ipv4_not_ready' ? 'The TUN IPv4 address is not ready.' :
 				readiness_code == 'active_config_unavailable' ? 'The active configuration is unavailable.' :
 				'The Core process or its owned RPC listener is not ready.';
-			let node = null, peers = [], routes = [], connectors = [], mapped_listeners = [];
-			let peer_center = [], proxy = [], acl_stats = { global: {} }, stats = [];
-			let diagnostic_errors = [];
-			let vpn_portal = { vpn_type: null, connected_clients: null };
-			if (identity) {
-				let prefix = '/usr/bin/timeout 1 /usr/bin/easytier-cli -p 127.0.0.1:' + identity.rpc_port + ' -o json ';
-			let raw_node = read_json_command(prefix + 'node 2>/dev/null');
-			if (raw_node == null) { diag_push_error(diagnostic_errors, 'node'); node = null; }
-			else node = raw_node;
-			peers = safe_diagnostic('peers', function() {
-				let raw = read_json_data(prefix + 'peer list 2>/dev/null');
-				if (raw == null) return null;
-				return public_rows(raw, [ 'id', 'ipv4', 'cidr', 'hostname', 'cost', 'lat_ms', 'loss_rate', 'rx_bytes', 'tx_bytes', 'tunnel_proto', 'nat_type', 'version' ]);
-			}, [], diagnostic_errors, function(v) { return v == null; });
-			routes = safe_diagnostic('routes', function() {
-				let raw = read_json_data(prefix + 'route 2>/dev/null');
-				if (raw == null) return null;
-				return public_rows(raw, [ 'ipv4', 'hostname', 'proxy_cidrs', 'next_hop_ipv4', 'next_hop_hostname', 'next_hop_lat', 'path_len', 'path_latency' ]);
-			}, [], diagnostic_errors, function(v) { return v == null; });
-			connectors = safe_diagnostic('connectors', function() {
-				let raw = read_json_data(prefix + 'connector list 2>/dev/null');
-				if (raw == null) return null;
-				return public_rows(raw, [ 'url', 'status' ]);
-			}, [], diagnostic_errors, function(v) { return v == null; });
-			peer_center = safe_diagnostic('peer_center', function() {
-				let raw = read_json_data(prefix + 'peer-center 2>/dev/null');
-				if (raw == null) return null;
-				return public_rows(raw, [ 'node_id', 'hostname', 'ipv4' ]);
-			}, [], diagnostic_errors, function(v) { return v == null; });
-			vpn_portal = safe_diagnostic('vpn_portal', function() {
-				let raw = read_json_command(prefix + 'vpn-portal 2>/dev/null');
-				if (raw == null) return null;
-				return public_vpn_portal(raw);
-			}, { vpn_type: null, connected_clients: null }, diagnostic_errors, function(v) { return v == null; });
-			mapped_listeners = safe_diagnostic('mapped_listeners', function() {
-				let raw = read_json_data(prefix + 'mapped-listener list 2>/dev/null');
-				if (raw == null) return null;
-				return public_rows(raw, [ 'url', 'port', 'protocol', 'status' ]);
-			}, [], diagnostic_errors, function(v) { return v == null; });
-			acl_stats = safe_diagnostic('acl_stats', function() {
-				let raw = read_json_command(prefix + 'acl stats 2>/dev/null');
-				if (raw == null) return null;
-				return public_acl(raw);
-			}, { global: {} }, diagnostic_errors, function(v) { return v == null; });
-			stats = safe_diagnostic('stats', function() {
-				let raw = read_json_command(prefix + 'stats prometheus 2>/dev/null');
-				if (raw == null) return null;
-				return public_stats(raw);
-			}, [], diagnostic_errors, function(v) { return v == null; });
-			if (node) proxy = safe_diagnostic('proxy', function() {
-				let raw = read_json_data(prefix + 'proxy 2>/dev/null');
-				if (raw == null) return null;
-				return public_rows(raw, [ 'src', 'dst', 'start_time', 'state', 'transport_type' ]);
-			}, [], diagnostic_errors, function(v) { return v == null; });
-			let confirmed = process_identity(args.id, uci);
+			let tokens = token_fields(network);
+			let version = core_version();
+			let traffic = metadata?.ok === true ? interface_counters(metadata.dev_name) : {};
+			if (!identity) {
+				return {
+					ok: true,
+					readiness: { code: readiness_code, error: readiness_error, details: {} },
+					enabled: network.enabled == '1',
+					running: false,
+					local_ready: false,
+					pid: null,
+					starttime: null,
+					rpc_port: int('' + network.rpc_port),
+					core_version: version,
+					revision: tokens.revision,
+					generation: tokens.generation,
+					listener_owned: false,
+					dev_name: metadata?.ok === true ? metadata.dev_name : null,
+					ipv4: metadata?.ok === true ? metadata.ipv4 : null,
+					traffic: traffic,
+					node: null,
+					peers: [],
+					routes: [],
+					connectors: [],
+					peer_center: [],
+					vpn_portal: { vpn_type: null, connected_clients: null },
+					mapped_listeners: [],
+					acl_stats: { global: {} },
+					diagnostic_errors: [],
+					proxy: [],
+					stats: []
+				};
+			}
+			let endpoint = '127.0.0.1:' + identity.rpc_port;
+			let base = [ '-p', endpoint, '-o', 'json' ];
+			// Sub-queries run concurrently via uloop.process + /usr/bin/timeout -k 1 2:
+			// node, peer list, route, connector list, peer-center, vpn-portal,
+			// mapped-listener list, acl stats, stats prometheus, proxy.
+			let tasks = [
+				{ name: 'node', args: [ ...base, 'node' ] },
+				{ name: 'peers', args: [ ...base, 'peer', 'list' ] },
+				{ name: 'routes', args: [ ...base, 'route' ] },
+				{ name: 'connectors', args: [ ...base, 'connector', 'list' ] },
+				{ name: 'peer_center', args: [ ...base, 'peer-center' ] },
+				{ name: 'vpn_portal', args: [ ...base, 'vpn-portal' ] },
+				{ name: 'mapped_listeners', args: [ ...base, 'mapped-listener', 'list' ] },
+				{ name: 'acl_stats', args: [ ...base, 'acl', 'stats' ] },
+				{ name: 'stats', args: [ ...base, 'stats', 'prometheus' ] },
+				{ name: 'proxy', args: [ ...base, 'proxy' ] }
+			];
+			let deferred = request.defer();
+			let replied = false;
+			run_cli_batch(tasks, function (results) {
+				if (replied) return;
+				replied = true;
+				let node = null, peers = [], routes = [], connectors = [], mapped_listeners = [];
+				let peer_center = [], proxy = [], acl_stats = { global: {} }, stats = [];
+				let diagnostic_errors = [];
+				let vpn_portal = { vpn_type: null, connected_clients: null };
+				let raw_node = type(results.node) == 'object' ? results.node : null;
+				if (raw_node == null) { diag_push_error(diagnostic_errors, 'node'); node = null; }
+				else node = raw_node;
+				peers = safe_diagnostic('peers', function() {
+					let raw = results.peers;
+					if (raw == null) return null;
+					return public_rows(raw, [ 'id', 'ipv4', 'cidr', 'hostname', 'cost', 'lat_ms', 'loss_rate', 'rx_bytes', 'tx_bytes', 'tunnel_proto', 'nat_type', 'version' ]);
+				}, [], diagnostic_errors, function(v) { return v == null; });
+				routes = safe_diagnostic('routes', function() {
+					let raw = results.routes;
+					if (raw == null) return null;
+					return public_rows(raw, [ 'ipv4', 'hostname', 'proxy_cidrs', 'next_hop_ipv4', 'next_hop_hostname', 'next_hop_lat', 'path_len', 'path_latency' ]);
+				}, [], diagnostic_errors, function(v) { return v == null; });
+				connectors = safe_diagnostic('connectors', function() {
+					let raw = results.connectors;
+					if (raw == null) return null;
+					return public_rows(raw, [ 'url', 'status' ]);
+				}, [], diagnostic_errors, function(v) { return v == null; });
+				peer_center = safe_diagnostic('peer_center', function() {
+					let raw = results.peer_center;
+					if (raw == null) return null;
+					return public_rows(raw, [ 'node_id', 'hostname', 'ipv4' ]);
+				}, [], diagnostic_errors, function(v) { return v == null; });
+				vpn_portal = safe_diagnostic('vpn_portal', function() {
+					let raw = type(results.vpn_portal) == 'object' ? results.vpn_portal : null;
+					if (raw == null) return null;
+					return public_vpn_portal(raw);
+				}, { vpn_type: null, connected_clients: null }, diagnostic_errors, function(v) { return v == null; });
+				mapped_listeners = safe_diagnostic('mapped_listeners', function() {
+					let raw = results.mapped_listeners;
+					if (raw == null) return null;
+					return public_rows(raw, [ 'url', 'port', 'protocol', 'status' ]);
+				}, [], diagnostic_errors, function(v) { return v == null; });
+				acl_stats = safe_diagnostic('acl_stats', function() {
+					let raw = type(results.acl_stats) == 'object' ? results.acl_stats : null;
+					if (raw == null) return null;
+					return public_acl(raw);
+				}, { global: {} }, diagnostic_errors, function(v) { return v == null; });
+				stats = safe_diagnostic('stats', function() {
+					let raw = type(results.stats) == 'object' ? results.stats : null;
+					if (raw == null) return null;
+					return public_stats(raw);
+				}, [], diagnostic_errors, function(v) { return v == null; });
+				if (node) proxy = safe_diagnostic('proxy', function() {
+					let raw = results.proxy;
+					if (raw == null) return null;
+					return public_rows(raw, [ 'src', 'dst', 'start_time', 'state', 'transport_type' ]);
+				}, [], diagnostic_errors, function(v) { return v == null; });
+				let final_uci = manager_uci();
+				let confirmed = process_identity(args.id, final_uci);
+				let final_identity = identity;
+				let final_has_ip = has_ip;
+				let final_readiness_code = readiness_code;
+				let final_readiness_error = readiness_error;
 				if (!confirmed || confirmed.pid != identity.pid || confirmed.starttime != identity.starttime) {
 					node = null; peers = []; routes = []; connectors = []; mapped_listeners = [];
 					peer_center = []; proxy = []; acl_stats = { global: {} }; stats = []; vpn_portal = { vpn_type: null, connected_clients: null };
-					identity = null; has_ip = false;
-					readiness_code = 'process_changed_during_readiness_check';
-					readiness_error = 'The Core process changed during the readiness check.';
+					final_identity = null; final_has_ip = false;
+					final_readiness_code = 'process_changed_during_readiness_check';
+					final_readiness_error = 'The Core process changed during the readiness check.';
 				}
-			}
-			let tokens = token_fields(network);
-			return {
-				ok: true,
-				readiness: { code: readiness_code, error: readiness_error, details: {} },
-				enabled: network.enabled == '1',
-				running: identity != null,
-				local_ready: has_ip,
-				pid: identity?.pid ?? null,
-				starttime: identity?.starttime ?? null,
-				rpc_port: int('' + network.rpc_port),
-				core_version: core_version(),
-				revision: tokens.revision,
-				generation: tokens.generation,
-				listener_owned: identity?.listener_owned ?? false,
-				dev_name: metadata?.ok === true ? metadata.dev_name : null,
-				ipv4: metadata?.ok === true ? metadata.ipv4 : null,
-				traffic: metadata?.ok === true ? interface_counters(metadata.dev_name) : {},
-				node: node ? { peer_id: node.peer_id ?? null, ipv4_addr: node.ipv4_addr ?? null,
-					hostname: node.hostname ?? null, version: node.version ?? null, listeners: public_listeners(node.listeners) } : null,
-				peers: peers,
-				routes: routes,
-				connectors: connectors,
-				peer_center: peer_center,
-				vpn_portal: vpn_portal,
-				mapped_listeners: mapped_listeners,
-				acl_stats: acl_stats,
-				diagnostic_errors: diagnostic_errors,
-				proxy: proxy,
-				stats: stats
-			};
+				try {
+					request.reply({
+						ok: true,
+						readiness: { code: final_readiness_code, error: final_readiness_error, details: {} },
+						enabled: network.enabled == '1',
+						running: final_identity != null,
+						local_ready: final_has_ip,
+						pid: final_identity?.pid ?? null,
+						starttime: final_identity?.starttime ?? null,
+						rpc_port: int('' + network.rpc_port),
+						core_version: version,
+						revision: tokens.revision,
+						generation: tokens.generation,
+						listener_owned: final_identity?.listener_owned ?? false,
+						dev_name: metadata?.ok === true ? metadata.dev_name : null,
+						ipv4: metadata?.ok === true ? metadata.ipv4 : null,
+						traffic: traffic,
+						node: node ? { peer_id: node.peer_id ?? null, ipv4_addr: node.ipv4_addr ?? null,
+							hostname: node.hostname ?? null, version: node.version ?? null, listeners: public_listeners(node.listeners) } : null,
+						peers: peers,
+						routes: routes,
+						connectors: connectors,
+						peer_center: peer_center,
+						vpn_portal: vpn_portal,
+						mapped_listeners: mapped_listeners,
+						acl_stats: acl_stats,
+						diagnostic_errors: diagnostic_errors,
+						proxy: proxy,
+						stats: stats
+					});
+				}
+				catch (e) {}
+			});
+			return deferred;
+		}
+	},
+	peer_summary: {
+		args: {},
+		call: function (request) {
+			return start_peer_summary_probe(request);
 		}
 	},
 	stun: {

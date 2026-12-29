@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-easytier-manager 2.0.3\n"
+"Project-Id-Version: luci-app-easytier-manager 2.0.4\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
@@ -1116,4 +1116,169 @@ msgid "Privacy-safe STUN result copied to clipboard."
 msgstr ""
 
 msgid "Copy result"
+msgstr ""
+
+msgid "Passwall compatibility"
+msgstr ""
+
+msgid "Enable Passwall compatibility"
+msgstr ""
+
+msgid "Adds socket_mark = 255 and proxy_forward_by_system = true under [flags]."
+msgstr ""
+
+msgid "Unspecified (0)"
+msgstr ""
+
+msgid "TCP (1)"
+msgstr ""
+
+msgid "UDP (2)"
+msgstr ""
+
+msgid "ICMP (3)"
+msgstr ""
+
+msgid "ICMPv6 (4)"
+msgstr ""
+
+msgid "Any (5)"
+msgstr ""
+
+msgid "Source IPs"
+msgstr ""
+
+msgid "Destination IPs"
+msgstr ""
+
+msgid "Source ports"
+msgstr ""
+
+msgid "Stateful"
+msgstr ""
+
+msgid "0 peers"
+msgstr ""
+
+msgid "peers"
+msgstr ""
+
+msgid "P2P"
+msgstr ""
+
+msgid "Relay"
+msgstr ""
+
+msgid "Relay (%s)"
+msgstr ""
+
+msgid "Local"
+msgstr ""
+
+msgid "Max packet loss: %s%"
+msgstr ""
+
+msgid "P2P / Relay"
+msgstr ""
+
+msgid "Peers"
+msgstr ""
+
+msgid "Routes"
+msgstr ""
+
+msgid "Failed queries"
+msgstr ""
+
+msgid "Expand all"
+msgstr ""
+
+msgid "Collapse all"
+msgstr ""
+
+msgid "Restart"
+msgstr ""
+
+msgid "Restart network"
+msgstr ""
+
+msgid "Restarting \"%s\" stops and restarts only this EasyTier Core process without modifying the saved configuration or incrementing the revision. OpenWrt network interfaces, firewall zones, and Passwall are not modified."
+msgstr ""
+
+msgid "Network restarted."
+msgstr ""
+
+msgid "Import TOML"
+msgstr ""
+
+msgid "Paste an existing EasyTier TOML file or load one from your computer."
+msgstr ""
+
+msgid "Load local .toml file"
+msgstr ""
+
+msgid "Parsed locally in browser memory only. Never stored in browser storage and cleared when closed or when privacy mode is enabled."
+msgstr ""
+
+msgid "TOML configuration"
+msgstr ""
+
+msgid "Paste your EasyTier TOML configuration here..."
+msgstr ""
+
+msgid "TOML configuration is required."
+msgstr ""
+
+msgid "Parsed summary: TUN %s, IPv4 %s, listeners %s, peers %d"
+msgstr ""
+
+msgid "File exceeds the 65,536-byte UTF-8 limit."
+msgstr ""
+
+msgid "Could not read the selected file."
+msgstr ""
+
+msgid "Loading configuration comparison..."
+msgstr ""
+
+msgid "Could not load the restore preview."
+msgstr ""
+
+msgid "No differences detected between the active and last known good configurations."
+msgstr ""
+
+msgid "Setting"
+msgstr ""
+
+msgid "Current (active)"
+msgstr ""
+
+msgid "Last known good"
+msgstr ""
+
+msgid "Listener ports"
+msgstr ""
+
+msgid "Peer count"
+msgstr ""
+
+msgid "Added peers (after restore)"
+msgstr ""
+
+msgid "Removed peers (after restore)"
+msgstr ""
+
+msgid "Secure mode"
+msgstr ""
+
+msgid "ACL chains / rules"
+msgstr ""
+
+msgid "Changed"
+msgstr ""
+
+msgid "Unchanged"
+msgstr ""
+
+msgid "Disabled"
 msgstr ""

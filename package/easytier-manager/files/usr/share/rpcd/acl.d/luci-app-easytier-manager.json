@@ -6,6 +6,7 @@
         "luci.easytier-manager": [
           "list",
           "diagnose",
+          "peer_summary",
           "stun"
         ]
       }
@@ -20,6 +21,8 @@
           "set_enabled",
           "set_label",
           "restore",
+          "restart",
+          "preview_restore",
           "delete"
         ]
       }
