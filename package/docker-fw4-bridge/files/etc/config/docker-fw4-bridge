@@ -8,6 +8,7 @@ config globals 'main'
 	list reserved_device 'docker0'
 	list reserved_device 'dproxy0'
 	list reserved_device 'easytier0'
+	list reserved_device 'easytier1'
 
 config ingress_guard 'site'
 	option enabled '0'
