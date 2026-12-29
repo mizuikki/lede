@@ -6,7 +6,7 @@
       "url": "https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git",
       "branch": "main",
       "configured_branch": "main",
-      "revision": "d7933a0dec4007e09f1f0db4e902c3088c889ed7",
+      "revision": "dbfcde844f84613eb6af24fbc4d59623bb5cbd6b",
       "order": 1
     },
     {
@@ -14,7 +14,7 @@
       "url": "https://github.com/Openwrt-Passwall/openwrt-passwall.git",
       "branch": "main",
       "configured_branch": "main",
-      "revision": "7a5a287980a334741cd4204022b9b18bbd5a7442",
+      "revision": "0a520028e8e6a7927bfb5414b47a71b17f5fdd53",
       "order": 2
     },
     {
@@ -22,7 +22,7 @@
       "url": "https://github.com/coolsnowwolf/packages.git",
       "branch": "master",
       "configured_branch": null,
-      "revision": "5329ac8f76e6aae89044fe7aad7b200c655e4bdd",
+      "revision": "c7d805936483bf951ca0a3b3cfbd8d7df13b9d40",
       "order": 3
     },
     {
@@ -30,7 +30,7 @@
       "url": "https://github.com/coolsnowwolf/luci.git",
       "branch": "openwrt-25.12",
       "configured_branch": "openwrt-25.12",
-      "revision": "94affe49d2e682d2efa85ee58d6673ce61e610ef",
+      "revision": "bc82b1029e48bfcf9891087b42b98eabadd0a2d1",
       "order": 4
     },
     {
@@ -54,7 +54,7 @@
       "url": "https://github.com/fw876/helloworld.git",
       "branch": "dev",
       "configured_branch": null,
-      "revision": "123cbb2d34d39c4cd6b27591712f0aee3025883b",
+      "revision": "3e29e74bea5145eb36058194156cc4eba3d18562",
       "order": 7
     }
   ],
@@ -62,7 +62,7 @@
     "official_perl": {
       "repository": "https://github.com/openwrt/packages",
       "branch": "openwrt-25.12",
-      "revision": "8d895c05a769f28654ba6e89f6afa875a3fbcb70",
+      "revision": "f20efbcc5bb8f27b4e88028932ac852bc621a02a",
       "path": "feeds/packages/lang/perl",
       "tree": "3f9c91c2df07263377010d5834640d26ce30a2e4",
       "sha256": "cef13e1754ce2e1ea904ac51f8bc48e08f830c0a57ab1f8bc1a887f0bb3923aa"
@@ -81,9 +81,9 @@
       "go_version": "1.27"
     },
     "sing-box": {
-      "version": "1.14.11",
-      "source_sha256": "908c737fe93e1c30c68ab3603cb0967db2b29f87027c072ca5fc26ca607336be",
-      "go_mod_sha256": "9f134435c504771e5bf6b83fa00a7e266a3f96d61895fc4537e4dde52e06e323",
+      "version": "1.14.12",
+      "source_sha256": "ea288734cd179247ddf340053c51f67b3cab3fec9ef0cd5cc7a4ab16d81f2c12",
+      "go_mod_sha256": "3627af4b3f2dc32afd65cdc8221a88be66d7d617316dd9bbf55baa54aeb5812a",
       "go_version": "1.26.0"
     }
   }
