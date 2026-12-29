@@ -1131,3 +1131,33 @@ msgstr "启用 Passwall 兼容模式"
 
 msgid "Adds socket_mark = 255 and proxy_forward_by_system = true under [flags]."
 msgstr "在 [flags] 下添加 socket_mark = 255 与 proxy_forward_by_system = true。"
+
+msgid "Unspecified (0)"
+msgstr "未指定 (0)"
+
+msgid "TCP (1)"
+msgstr "TCP (1)"
+
+msgid "UDP (2)"
+msgstr "UDP (2)"
+
+msgid "ICMP (3)"
+msgstr "ICMP (3)"
+
+msgid "ICMPv6 (4)"
+msgstr "ICMPv6 (4)"
+
+msgid "Any (5)"
+msgstr "任意 (5)"
+
+msgid "Source IPs"
+msgstr "源 IP"
+
+msgid "Destination IPs"
+msgstr "目标 IP"
+
+msgid "Source ports"
+msgstr "源端口"
+
+msgid "Stateful"
+msgstr "有状态"

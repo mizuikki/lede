@@ -1283,6 +1283,18 @@ details[open] > summary .etm-disclosure-caret {
 
 .etm-diag-table--peers { min-width: 1160px; }
 
+.etm-diag-table--acl { min-width: 980px; }
+
+.etm-acl-rule-desc {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.etm-acl-rule-disabled td {
+  opacity: 0.72;
+}
+
 .etm-diag-table--routes { min-width: 960px; }
 
 .etm-diag-table--connectors { min-width: 520px; }
@@ -1470,6 +1482,7 @@ details[open] > summary .etm-disclosure-caret {
   }
 
   .etm-diag-table,
+  .etm-diag-table--acl,
   .etm-diag-table--peers,
   .etm-diag-table--routes,
   .etm-diag-table--connectors,

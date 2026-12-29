@@ -1126,3 +1126,33 @@ msgstr ""
 
 msgid "Adds socket_mark = 255 and proxy_forward_by_system = true under [flags]."
 msgstr ""
+
+msgid "Unspecified (0)"
+msgstr ""
+
+msgid "TCP (1)"
+msgstr ""
+
+msgid "UDP (2)"
+msgstr ""
+
+msgid "ICMP (3)"
+msgstr ""
+
+msgid "ICMPv6 (4)"
+msgstr ""
+
+msgid "Any (5)"
+msgstr ""
+
+msgid "Source IPs"
+msgstr ""
+
+msgid "Destination IPs"
+msgstr ""
+
+msgid "Source ports"
+msgstr ""
+
+msgid "Stateful"
+msgstr ""

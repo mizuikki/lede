@@ -2607,6 +2607,21 @@ return view.extend({
 			}
 		}
 
+		function aclProtocolLabel(code) {
+			if (code == null || code === '') return '';
+			const labels = {
+				0: _('Unspecified (0)'),
+				1: _('TCP (1)'),
+				2: _('UDP (2)'),
+				3: _('ICMP (3)'),
+				4: _('ICMPv6 (4)'),
+				5: _('Any (5)')
+			};
+			const key = typeof code === 'number' ? code : (/^\d+$/.test('' + code) ? Number(code) : null);
+			if (key != null && Object.prototype.hasOwnProperty.call(labels, key)) return labels[key];
+			return '' + code;
+		}
+
 		function renderAclTab(session, doc) {
 			const wrap = E('div');
 			if (!doc) { wrap.appendChild(E('p', {}, _('TOML syntax error. Fix syntax before switching tabs.'))); return wrap; }
@@ -2650,25 +2665,40 @@ return view.extend({
 				}
 				else {
 					const thead = E('thead', {}, E('tr', {}, [
+						E('th', { scope: 'col' }, _('Enabled')),
 						E('th', { scope: 'col' }, _('Rule name')),
 						E('th', { scope: 'col' }, _('Priority')),
 						E('th', { scope: 'col' }, _('Protocol')),
+						E('th', { scope: 'col' }, _('Source IPs')),
+						E('th', { scope: 'col' }, _('Destination IPs')),
+						E('th', { scope: 'col' }, _('Source ports')),
 						E('th', { scope: 'col' }, _('Ports')),
+						E('th', { scope: 'col' }, _('Stateful')),
 						E('th', { scope: 'col' }, _('Action'))
 					]));
 					const tbody = E('tbody');
+					const fmtList = v => (Array.isArray(v) && v.length ? v.join(', ') : '*');
 					rules.forEach(r => {
+						const ruleEnabled = r.enabled !== false;
 						const actText = r.action === 1 ? _('Allow (1)') : r.action === 2 ? _('Deny (2)') : '' + r.action;
-						const portsText = Array.isArray(r.ports) && r.ports.length ? r.ports.join(', ') : '*';
-						tbody.appendChild(E('tr', {}, [
-							E('td', { 'data-title': _('Rule name'), class: 'etm-mono' }, r.name != null ? '' + r.name : ''),
+						const descText = (typeof r.description === 'string' && r.description.trim()) ? r.description.trim() : null;
+						const nameChildren = [E('div', { class: 'etm-mono' }, r.name != null ? '' + r.name : '')];
+						if (descText) nameChildren.push(E('div', { class: 'etm-acl-rule-desc etm-muted' }, descText));
+						const statefulText = r.stateful === true ? _('Yes') : (r.stateful === false ? _('No') : '—');
+						tbody.appendChild(E('tr', { class: ruleEnabled ? undefined : 'etm-acl-rule-disabled' }, [
+							E('td', { 'data-title': _('Enabled') }, E('span', { class: 'etm-badge ' + (ruleEnabled ? 'etm-badge-ready' : 'etm-badge-stopped') }, ruleEnabled ? _('Yes') : _('No'))),
+							E('td', { 'data-title': _('Rule name'), title: descText || undefined }, nameChildren),
 							E('td', { 'data-title': _('Priority'), class: 'etm-mono' }, r.priority != null ? '' + r.priority : ''),
-							E('td', { 'data-title': _('Protocol'), class: 'etm-mono' }, r.protocol != null ? '' + r.protocol : ''),
-							E('td', { 'data-title': _('Ports'), class: 'etm-mono' }, portsText),
-							E('td', { 'data-title': _('Action') }, actText)
+							E('td', { 'data-title': _('Protocol'), class: 'etm-mono etm-nowrap' }, aclProtocolLabel(r.protocol)),
+							E('td', { 'data-title': _('Source IPs'), class: 'etm-mono' }, fmtList(r.source_ips)),
+							E('td', { 'data-title': _('Destination IPs'), class: 'etm-mono' }, fmtList(r.destination_ips)),
+							E('td', { 'data-title': _('Source ports'), class: 'etm-mono' }, fmtList(r.source_ports)),
+							E('td', { 'data-title': _('Ports'), class: 'etm-mono' }, fmtList(r.ports)),
+							E('td', { 'data-title': _('Stateful') }, statefulText),
+							E('td', { 'data-title': _('Action'), class: 'etm-nowrap' }, actText)
 						]));
 					});
-					rulesNode = E('div', { class: 'etm-diag-table-scroll' }, E('table', { class: 'table etm-diag-table etm-responsive-table' }, [thead, tbody]));
+					rulesNode = E('div', { class: 'etm-diag-table-scroll' }, E('table', { class: 'table etm-diag-table etm-diag-table--acl etm-responsive-table' }, [thead, tbody]));
 				}
 				const card = E('section', { class: 'etm-acl-card' }, [
 					E('div', { class: 'etm-acl-card-header' }, [
