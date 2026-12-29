@@ -478,6 +478,9 @@ def build_toml(instance_name: str, ipv4: str, net_name: str, net_secret: str,
             "",
         ]
     lines += [
+        "[secure_mode]",
+        "enabled = true",
+        "",
         "[flags]",
         "private_mode = true",
         "enable_ipv6 = false",
@@ -498,6 +501,8 @@ def build_toml(instance_name: str, ipv4: str, net_name: str, net_secret: str,
         "disable_upnp = true",
         "enable_kcp_proxy = false",
         "enable_quic_proxy = false",
+        "disable_kcp_input = true",
+        "disable_quic_input = true",
     ]
     if allow_src and allow_dst and allow_port:
         lines += [
