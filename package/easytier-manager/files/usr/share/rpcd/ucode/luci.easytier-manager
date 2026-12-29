@@ -639,22 +639,30 @@ function configuration_conflict(id, candidate, rpc_port) {
 	}
 	if (port && !port_available(uci, id, port))
 		return failure('rpc_port_conflict', 'The RPC port is already assigned to another network.');
+	let inspected = {};
 	for (let marker in fs.glob(device_dir + '/*')) {
 		let device = path_name(marker);
-		if (device == candidate.dev_name && trim(fs.readfile(marker, 64) || '') != id) {
-			let owner_active = path_for(active_dir, trim(fs.readfile(marker, 64) || ''));
-			if (owner_active && exists(owner_active)) {
-				let owner_meta = inspect_config(trim(fs.readfile(marker, 64) || ''));
-				if (owner_meta && owner_meta.ok === true && owner_meta.dev_name == candidate.dev_name)
-					return failure('tun_device_conflict', 'The TUN device name is already used by another network.');
-			}
+		if (device != candidate.dev_name)
+			continue;
+		let owner_id = trim(fs.readfile(marker, 64) || '');
+		if (owner_id == id)
+			continue;
+		let owner_active = path_for(active_dir, owner_id);
+		if (owner_active && exists(owner_active)) {
+			if (!(owner_id in inspected))
+				inspected[owner_id] = inspect_config(owner_id);
+			let owner_meta = inspected[owner_id];
+			if (owner_meta && owner_meta.ok === true && owner_meta.dev_name == candidate.dev_name)
+				return failure('tun_device_conflict', 'The TUN device name is already used by another network.');
 		}
 	}
 	for (let other in instances(uci)) {
 		let other_id = other['.name'];
 		if (other_id == id || !exists(path_for(active_dir, other_id)))
 			continue;
-		let metadata = inspect_config(other_id);
+		if (!(other_id in inspected))
+			inspected[other_id] = inspect_config(other_id);
+		let metadata = inspected[other_id];
 		if (!metadata || metadata.ok !== true)
 			return failure('config_unavailable', 'Another network configuration is unavailable.');
 		let proposed_ports = candidate.listener_ports || [];
@@ -691,6 +699,7 @@ function validate_source(id, source, rpc_port, locked) {
 	if (!handle || !path)
 		return failure('tmp_staging_failed', 'The temporary validation file could not be created.');
 	let result = null;
+	let process = null;
 	try {
 		let written = handle.write(source);
 		handle.close();
@@ -704,13 +713,14 @@ function validate_source(id, source, rpc_port, locked) {
 			return failure('tmp_staging_failed', 'The temporary validation file could not be secured.');
 		}
 		if (locked) touch_heartbeat();
-		let process = fs.popen('/usr/bin/easytier-manager-tomlcheck --check-file ' + command_quote(path) + ' 2>/dev/null', 'r');
+		process = fs.popen('/usr/bin/easytier-manager-tomlcheck --check-file ' + command_quote(path) + ' 2>/dev/null', 'r');
 		if (!process) {
 			fs.unlink(path);
 			return failure('validator_unavailable', 'The configuration validator could not complete the request.');
 		}
 		let output = process.read('all');
 		let status = process.close();
+		process = null;
 		fs.unlink(path);
 		if (locked) touch_heartbeat();
 		result = read_validator_output(output, status);
@@ -720,6 +730,7 @@ function validate_source(id, source, rpc_port, locked) {
 			return result;
 	}
 	catch (e) {
+		try { if (process) process.close(); } catch (e2) {}
 		try { if (handle) handle.close(); } catch (e2) {}
 		try { if (path) fs.unlink(path); } catch (e2) {}
 		return failure('tmp_staging_failed', 'The temporary validation file could not be prepared.');
@@ -820,7 +831,11 @@ function interface_has_address(device, expected) {
 	if (!match(device, /^[a-zA-Z0-9_.-]{1,15}$/) || !expected) return false;
 	let output = fs.popen('/sbin/ip -o -4 addr show dev ' + device + ' 2>/dev/null', 'r');
 	if (!output) return false;
-	let lines = split(output.read('all') || '', '\n');
+	let text = '';
+	try { text = output.read('all') || ''; }
+	catch (e) { text = ''; }
+	output.close();
+	let lines = split(text, '\n');
 	for (let line in lines) {
 		let fields = split(trim(line), /\s+/);
 		for (let i = 0; i < length(fields) - 1; i++) {
