@@ -17,7 +17,7 @@ class EasyTierPrivacyTests(unittest.TestCase):
         entry = acl["luci-app-easytier-manager"]
         read_methods = entry["read"]["ubus"]["luci.easytier-manager"]
         write_methods = entry["write"]["ubus"]["luci.easytier-manager"]
-        self.assertEqual(sorted(read_methods), ["diagnose", "list", "stun"])
+        self.assertEqual(sorted(read_methods), ["diagnose", "list", "peer_summary", "stun"])
         self.assertEqual(
             sorted(write_methods),
             ["apply", "create", "delete", "get_source", "restore", "set_enabled", "set_label", "validate"],
@@ -123,7 +123,16 @@ class EasyTierPrivacyTests(unittest.TestCase):
         self.assertIn("v == null", backend)
         self.assertIn("{ vpn_type: null, connected_clients: null }", backend)
         self.assertIn("{ global: {} }", backend)
-        self.assertIn("/usr/bin/timeout 1 /usr/bin/easytier-cli", backend)
+        self.assertIn("const diag_timeout_seconds = 2;", backend)
+        self.assertIn("run_cli_batch(tasks", backend)
+        self.assertIn("uloop.process('/usr/bin/timeout'", backend)
+        self.assertIn("fs.mkstemp(tmp_dir + '/cli-XXXXXX')", backend)
+        peer_summary_fn = backend[backend.index("\tpeer_summary: {"):backend.index("\tstun: {")]
+        self.assertIn("args: {}", peer_summary_fn)
+        self.assertIn("start_peer_summary_probe(request)", peer_summary_fn)
+        summary_helper = backend[backend.index("function summarize_peers"):backend.index("function start_peer_summary_probe")]
+        for forbidden in ("hostname", "ipv4", "peer_id", "network_secret"):
+            self.assertNotIn(forbidden, summary_helper)
         # D: real CIDR overlap both sides, no Math.max prefix bug
         self.assertIn("ipv4_cidrs_overlap", backend)
         self.assertIn("ipv4CidrsOverlap", app)
@@ -242,8 +251,8 @@ class EasyTierPrivacyTests(unittest.TestCase):
         self.assertLess(delete_fn.index("cleanup_owned_tuns(args.id, null, uci)"), delete_fn.index("uci.delete(cfg, args.id)"))
         self.assertLess(delete_fn.index("cleanup_owned_tuns(args.id, null, uci)"), delete_fn.index("remove_file(path)"))
         self.assertIn("touch_heartbeat();\n\tlet directory = pending_dir", backend)
-        diag_fn = backend[backend.index("\tdiagnose: {"):]
-        self.assertIn("readiness_code = 'process_changed_during_readiness_check'", diag_fn)
+        diag_fn = backend[backend.index("\tdiagnose: {"):backend.index("\tpeer_summary: {")]
+        self.assertIn("final_readiness_code = 'process_changed_during_readiness_check'", diag_fn)
         self.assertIn("fatal = true;", recover)
         self.assertIn("sync_filesystem()", recover)
         self.assertEqual(recover.count("fs.popen('/bin/sync'"), 1)  # only inside sync_filesystem()

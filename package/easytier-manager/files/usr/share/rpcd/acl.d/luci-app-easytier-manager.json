@@ -6,6 +6,7 @@
         "luci.easytier-manager": [
           "list",
           "diagnose",
+          "peer_summary",
           "stun"
         ]
       }
