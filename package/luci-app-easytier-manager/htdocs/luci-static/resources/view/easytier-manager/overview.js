@@ -3154,12 +3154,40 @@ return view.extend({
 			return wrap;
 		}
 
+		function updateTomlSizeIndicator(el, bytes) {
+			if (!el) return;
+			el.textContent = _('Size: %s / 65,536 bytes').replace('%s', '' + bytes.toLocaleString('en-US'));
+			el.classList.toggle('etm-size-warn', bytes >= 57344 && bytes <= 65536);
+			el.classList.toggle('etm-size-error', bytes > 65536);
+		}
+
+		function jumpTomlToLine(lineNumber) {
+			if (!Number.isInteger(lineNumber) || lineNumber < 1) return;
+			requestAnimationFrame(() => {
+				const ta = editorEl.querySelector('#etm-toml-source');
+				const gutter = editorEl.querySelector('#etm-toml-gutter');
+				if (!ta) return;
+				const lines = ta.value.split('\n');
+				const clamped = Math.min(lineNumber, Math.max(1, lines.length));
+				let offset = 0;
+				for (let i = 0; i < clamped - 1; i++) offset += lines[i].length + 1;
+				ta.focus();
+				try { ta.setSelectionRange(offset, offset); } catch (e) {}
+				const computed = window.getComputedStyle(ta);
+				const lineHeight = parseFloat(computed.lineHeight) || 19.4;
+				const targetScroll = Math.max(0, (clamped - 3) * lineHeight);
+				ta.scrollTop = targetScroll;
+				if (gutter) gutter.scrollTop = targetScroll;
+			});
+		}
+
 		function renderTomlTab(session, doc, parseLine) {
 			const wrap = E('div');
 			const notice = E('div', { class: 'etm-banner etm-banner-privacy', role: 'note' },
 				_('Security notice: this editor contains plaintext network secrets. Leaving the page, closing the editor, saving, or turning on privacy mode clears browser memory.'));
 			const effDisplay = (session.secretPolicy === 'keep') ? session.source : (() => { try { const e2 = effectiveSourceForSave(session); return e2 && e2.source ? e2.source : session.source; } catch (err) { return session.source; } })();
-			const byteCount = E('span', { class: 'etm-muted etm-mono', id: 'etm-toml-size' }, _('Size: %s / 65,536 bytes').replace('%s', '' + utf8Bytes(effDisplay).toLocaleString('en-US')));
+			const byteCount = E('span', { class: 'etm-muted etm-mono', id: 'etm-toml-size' });
+			updateTomlSizeIndicator(byteCount, utf8Bytes(effDisplay));
 			const expandBtn = E('button', { class: 'cbi-button', id: 'etm-toml-expand', 'aria-label': session.fullscreen ? _('Exit fullscreen') : _('Expand fullscreen'), click: ev => toggleTomlFullscreen(session, !session.fullscreen, ev.currentTarget) },
 				session.fullscreen ? _('Exit fullscreen') : _('Expand fullscreen'));
 			const meta = E('div', { class: 'etm-toml-meta' }, [byteCount, expandBtn]);
@@ -3169,11 +3197,18 @@ return view.extend({
 				'aria-label': _('Advanced TOML'), rows: '22'
 			});
 			textarea.value = effDisplay;
-			if (parseLine) textarea.setAttribute('aria-invalid', 'true');
+			const activeErrorLine = (Number.isInteger(parseLine) && parseLine > 0) ? parseLine :
+				((Number.isInteger(session.parseErrorLine) && session.parseErrorLine > 0) ? session.parseErrorLine : null);
+			if (activeErrorLine) textarea.setAttribute('aria-invalid', 'true');
 			const syncGutter = () => {
 				const n = textarea.value.split('\n').length;
 				while (gutter.childElementCount < n) gutter.appendChild(E('div', {}, '' + (gutter.childElementCount + 1)));
 				while (gutter.childElementCount > n) gutter.lastChild.remove();
+				const errLine = (Number.isInteger(session.parseErrorLine) && session.parseErrorLine > 0) ? session.parseErrorLine :
+					((Number.isInteger(parseLine) && parseLine > 0 && !session._tomlEditedSinceError) ? parseLine : null);
+				for (let i = 0; i < gutter.childElementCount; i++) {
+					gutter.children[i].classList.toggle('etm-gutter-error', errLine === i + 1);
+				}
 				gutter.scrollTop = textarea.scrollTop;
 			};
 			syncGutter();
@@ -3182,7 +3217,9 @@ return view.extend({
 				session.source = textarea.value;
 				session.validation = null;
 				session.parseErrorLine = null;
-				byteCount.textContent = _('Size: %s / 65,536 bytes').replace('%s', '' + utf8Bytes(session.source).toLocaleString('en-US'));
+				session._tomlEditedSinceError = true;
+				textarea.removeAttribute('aria-invalid');
+				updateTomlSizeIndicator(byteCount, utf8Bytes(session.source));
 				syncGutter();
 				syncDirtyUi(session);
 			});
@@ -3346,10 +3383,12 @@ return view.extend({
 
 		function blockOnParseError(session, eff) {
 			session.parseErrorLine = eff.parseErrorLine || 1;
+			session._tomlEditedSinceError = false;
 			session.error = null;
 			renderEditor();
 			const ta = editorEl.querySelector('#etm-toml-source');
 			if (ta) { ta.focus(); ta.setAttribute('aria-invalid', 'true'); }
+			jumpTomlToLine(session.parseErrorLine);
 			return true;
 		}
 
@@ -3365,6 +3404,7 @@ return view.extend({
 			state.validating = true;
 			renderEditor();
 			const epoch = state.viewEpoch;
+			let backendErrorLine = null;
 			try {
 				const result = await rpcApi.validate(session.id, eff.source, session.rpcPort, session.generation, session.revision);
 				if (epoch !== state.viewEpoch || state.privacy || state.editor !== session) return;
@@ -3372,6 +3412,7 @@ return view.extend({
 				session.validation = { source: eff.source, label: session.label };
 				session.error = null;
 				session.conflict = null;
+				session.parseErrorLine = null;
 				notifySuccess(_('Validation passed. No saved configuration was changed.'));
 			} catch (e) {
 				if (epoch === state.viewEpoch && state.editor === session) {
@@ -3381,10 +3422,22 @@ return view.extend({
 						markStaleRow(session.id);
 					}
 					else session.error = e && e.rpcFailure ? errorText(e.rpcFailure) : _('The request could not be completed.');
+					if (e && e.rpcFailure && e.rpcFailure.details && Number.isInteger(e.rpcFailure.details.line) && e.rpcFailure.details.line > 0) {
+						backendErrorLine = e.rpcFailure.details.line;
+						session.parseErrorLine = backendErrorLine;
+						session._tomlEditedSinceError = false;
+						session.tab = 'toml';
+					}
 					reportCaught(e);
 				}
 			}
-			finally { state.validating = false; if (state.editor === session) renderEditor(); }
+			finally {
+				state.validating = false;
+				if (state.editor === session) {
+					renderEditor();
+					if (backendErrorLine) jumpTomlToLine(backendErrorLine);
+				}
+			}
 		}
 
 		async function onEditorSave(session) {
@@ -3399,6 +3452,7 @@ return view.extend({
 			state.applying = true;
 			renderEditor();
 			const epoch = state.viewEpoch;
+			let backendErrorLine = null;
 			try {
 				const result = await rpcApi.apply(session.id, eff.source, session.label, session.generation, session.revision);
 				if (epoch !== state.viewEpoch || state.privacy || state.editor !== session) return;
@@ -3427,6 +3481,12 @@ return view.extend({
 							session.conflict = e.rpcFailure;
 							markStaleRow(session.id);
 						}
+						if (e.rpcFailure.details && Number.isInteger(e.rpcFailure.details.line) && e.rpcFailure.details.line > 0) {
+							backendErrorLine = e.rpcFailure.details.line;
+							session.parseErrorLine = backendErrorLine;
+							session._tomlEditedSinceError = false;
+							session.tab = 'toml';
+						}
 						if (e.rpcFailure.code === 'runtime_not_ready' && e.rpcFailure.details && e.rpcFailure.details.rollback_completed === true)
 							notify(_('Error'), _('Apply failed: the new configuration did not become ready. The previous configuration and running state were restored, and your edits were kept.'), 'error');
 					}
@@ -3434,7 +3494,13 @@ return view.extend({
 					reportCaught(e);
 				}
 			}
-			finally { state.applying = false; if (state.editor === session) renderEditor(); }
+			finally {
+				state.applying = false;
+				if (state.editor === session) {
+					renderEditor();
+					if (backendErrorLine) jumpTomlToLine(backendErrorLine);
+				}
+			}
 		}
 
 		function confirmReloadLatest(session, triggerEl) {
@@ -3984,6 +4050,18 @@ return view.extend({
 
 		ensureModalKeyHandler();
 
+		const onEditorKeydown = ev => {
+			if (!state.editor || state.modalOpen) return;
+			if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key && ev.key.toLowerCase() === 's') {
+				ev.preventDefault();
+				ev.stopPropagation();
+				if (canWrite() && !state.applying && !state.validating && !state.reloadingLatest) {
+					onEditorSave(state.editor);
+				}
+			}
+		};
+		editorEl.addEventListener('keydown', onEditorKeydown);
+
 		rootEl.appendChild(statusEl);
 		rootEl.appendChild(overviewEl);
 		rootEl.appendChild(editorEl);
@@ -3994,6 +4072,7 @@ return view.extend({
 			document.removeEventListener('click', onDocumentClick);
 			window.removeEventListener('resize', onViewportResize);
 			window.removeEventListener('scroll', onScroll, true);
+			editorEl.removeEventListener('keydown', onEditorKeydown);
 			closeFloatingMenu(false);
 			bumpEpoch();
 			try { applyFullscreenIsolation(false); } catch (e) {}

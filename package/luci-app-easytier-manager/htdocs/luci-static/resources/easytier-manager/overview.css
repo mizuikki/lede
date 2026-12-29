@@ -938,6 +938,24 @@ details[open] > summary .etm-disclosure-caret {
   margin-bottom: 8px;
 }
 
+.etm-size-warn {
+  color: var(--etm-warn);
+  font-weight: 600;
+}
+
+.etm-size-error {
+  color: var(--etm-danger);
+  font-weight: 700;
+}
+
+.etm-gutter-error {
+  background: rgba(207, 34, 46, 0.2);
+  color: var(--etm-danger);
+  font-weight: 700;
+  margin: 0 -8px;
+  padding: 0 8px;
+}
+
 .etm-toml-shell {
   display: flex;
   border: 1px solid var(--border-color-high, currentColor);
