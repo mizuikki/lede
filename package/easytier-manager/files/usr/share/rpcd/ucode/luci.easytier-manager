@@ -290,7 +290,7 @@ function stun_failure(reason, message) {
 	return failure('stun_failed', message, { reason: reason, timeout_seconds: stun_timeout_seconds });
 }
 
-function finish_stun_probe(response) {
+function finish_stun_probe(response, from_exit_cb) {
 	let probe = stun_probe;
 	if (!probe || probe.done) return;
 	probe.done = true;
@@ -300,7 +300,11 @@ function finish_stun_probe(response) {
 		probe.timer = null;
 	}
 	if (probe.proc) {
-		try { probe.proc.delete(); } catch (e) {}
+		// uc_uloop_process_cb calls uc_uloop_process_clear after the JS callback returns;
+		// deleting inside the callback frees the struct early and segfaults in libubox.
+		if (!from_exit_cb) {
+			try { probe.proc.delete(); } catch (e) {}
+		}
 		probe.proc = null;
 	}
 	if (probe.rfp) {
@@ -355,19 +359,19 @@ function start_stun_probe(request) {
 				catch (e) { output = ''; }
 			}
 			if (exitcode == 124 || exitcode == 137) {
-				finish_stun_probe(stun_failure('timeout', 'The global STUN probe timed out.'));
+				finish_stun_probe(stun_failure('timeout', 'The global STUN probe timed out.'), true);
 				return;
 			}
 			if (exitcode != 0) {
-				finish_stun_probe(stun_failure('exec_failed', 'The global STUN probe failed to execute.'));
+				finish_stun_probe(stun_failure('exec_failed', 'The global STUN probe failed to execute.'), true);
 				return;
 			}
 			if (length(output) > stun_max_output) {
-				finish_stun_probe(stun_failure('invalid_json', 'The global STUN probe returned invalid JSON.'));
+				finish_stun_probe(stun_failure('invalid_json', 'The global STUN probe returned invalid JSON.'), true);
 				return;
 			}
 			if (trim(output) == '') {
-				finish_stun_probe(stun_failure('empty_output', 'The global STUN probe returned no output.'));
+				finish_stun_probe(stun_failure('empty_output', 'The global STUN probe returned no output.'), true);
 				return;
 			}
 			let parsed = null;
@@ -375,13 +379,13 @@ function start_stun_probe(request) {
 			catch (e) { parsed = null; }
 			let result = public_stun(parsed);
 			if (!result) {
-				finish_stun_probe(stun_failure('invalid_json', 'The global STUN probe returned invalid JSON.'));
+				finish_stun_probe(stun_failure('invalid_json', 'The global STUN probe returned invalid JSON.'), true);
 				return;
 			}
-			finish_stun_probe({ ok: true, result: result });
+			finish_stun_probe({ ok: true, result: result }, true);
 		}
 		catch (e) {
-			finish_stun_probe(stun_failure('exec_failed', 'The global STUN probe failed to execute.'));
+			finish_stun_probe(stun_failure('exec_failed', 'The global STUN probe failed to execute.'), true);
 		}
 	}, function () {
 		try {
@@ -1228,7 +1232,9 @@ function run_cli_batch(tasks, on_done) {
 				try { kill_pid_quietly(job.pid); } catch (e) {}
 			}
 			if (job.proc) {
-				try { job.proc.delete(); } catch (e) {}
+				if (!job.exited) {
+					try { job.proc.delete(); } catch (e) {}
+				}
 				job.proc = null;
 			}
 			if (job.fp) {
@@ -1276,10 +1282,9 @@ function run_cli_batch(tasks, on_done) {
 				try { job.fp.close(); } catch (e) {}
 				job.fp = null;
 			}
-			if (job.proc) {
-				try { job.proc.delete(); } catch (e) {}
-				job.proc = null;
-			}
+			// uc_uloop_process_cb clears the handle after this callback returns;
+			// only drop our JS reference here to avoid a use-after-free in libubox.
+			job.proc = null;
 			if (exitcode == 0 && length(output) <= job.max_output)
 				state.results[job.name] = parse_cli_json(output);
 			else
