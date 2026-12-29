@@ -21,6 +21,8 @@
           "set_enabled",
           "set_label",
           "restore",
+          "restart",
+          "preview_restore",
           "delete"
         ]
       }

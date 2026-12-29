@@ -20,7 +20,7 @@ class EasyTierPrivacyTests(unittest.TestCase):
         self.assertEqual(sorted(read_methods), ["diagnose", "list", "peer_summary", "stun"])
         self.assertEqual(
             sorted(write_methods),
-            ["apply", "create", "delete", "get_source", "restore", "set_enabled", "set_label", "validate"],
+            ["apply", "create", "delete", "get_source", "preview_restore", "restart", "restore", "set_enabled", "set_label", "validate"],
         )
         self.assertNotIn("save_draft", write_methods)
         self.assertNotIn("import_legacy", write_methods)
@@ -133,6 +133,13 @@ class EasyTierPrivacyTests(unittest.TestCase):
         summary_helper = backend[backend.index("function summarize_peers"):backend.index("function start_peer_summary_probe")]
         for forbidden in ("hostname", "ipv4", "peer_id", "network_secret"):
             self.assertNotIn(forbidden, summary_helper)
+        restart_fn = backend[backend.index("\trestart: {"):backend.index("\tpreview_restore: {")]
+        self.assertIn("invalid_enabled_state", restart_fn)
+        self.assertNotIn("atomic_write", restart_fn)
+        self.assertNotIn("tokens.revision + 1", restart_fn)
+        preview_fn = backend[backend.index("\tpreview_restore: {"):backend.index("\tdelete: {")]
+        self.assertIn("--diff-files", preview_fn)
+        self.assertNotIn("network_secret", preview_fn)
         # D: real CIDR overlap both sides, no Math.max prefix bug
         self.assertIn("ipv4_cidrs_overlap", backend)
         self.assertIn("ipv4CidrsOverlap", app)

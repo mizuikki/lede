@@ -252,7 +252,8 @@ class ManagerRegressionContracts(unittest.TestCase):
     def test_backend_methods_exact_and_deleted_methods_absent(self):
         backend = self.backend_text()
         expected = {"list", "get_source", "validate", "create", "apply", "set_enabled",
-                    "set_label", "restore", "delete", "diagnose", "peer_summary", "stun"}
+                    "set_label", "restore", "restart", "preview_restore", "delete",
+                    "diagnose", "peer_summary", "stun"}
         methods = set(re.findall(r"^\t([a-z_]+): \{$", backend, re.M))
         self.assertEqual(methods, expected)
         for removed in ("save_draft", "import_legacy", "enable"):

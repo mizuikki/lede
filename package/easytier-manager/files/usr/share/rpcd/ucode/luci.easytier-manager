@@ -1882,6 +1882,73 @@ const methods = {
 			});
 		}
 	},
+	restart: {
+		args: { id: '', expected_generation: '', expected_revision: 0 },
+		call: function (request) {
+			let args = request.args;
+			return begin_locked(function () {
+				let uci = manager_uci();
+				let network = section(uci, args.id);
+				if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
+				let token_error = parse_tokens(network, args.id, args.expected_generation, args.expected_revision);
+				if (token_error) return token_error;
+				let tokens = token_fields(network);
+				if (network.enabled != '1')
+					return failure('invalid_enabled_state', 'The network must be enabled before it can be restarted.');
+				let active = read_source(path_for(active_dir, args.id));
+				if (active == null)
+					return failure('active_config_missing', 'No active configuration exists. Create or apply a network configuration first.');
+				let candidate = validate_source(args.id, active, int('' + (network.rpc_port || '0')), true);
+				if (!candidate || candidate.ok !== true) return candidate && candidate.code ? candidate :
+					failure('active_config_invalid', 'The applied configuration could not be validated.');
+				touch_heartbeat();
+				if (!stop_instance(args.id))
+					return failure('runtime_stop_failed', 'The network process did not stop.');
+				touch_heartbeat();
+				if (!service_action(args.id, 'start_one'))
+					return failure('runtime_start_failed', 'The start request failed.');
+				uci.load(cfg);
+				let readiness = {};
+				let identity = runtime_ready(args.id, null, uci, readiness);
+				if (!identity)
+					return failure('runtime_not_ready', 'The network did not become ready.', {
+						readiness_code: readiness.reason_code || 'runtime_not_ready'
+					});
+				return { ok: true, id: args.id, enabled: true, revision: tokens.revision, pid: identity.pid };
+			});
+		}
+	},
+	preview_restore: {
+		args: { id: '', expected_generation: '', expected_revision: 0 },
+		call: function (request) {
+			let args = request.args;
+			if (!valid_id(args.id)) return failure('invalid_instance_id', 'The network ID is invalid.');
+			let uci = manager_uci();
+			let network = section(uci, args.id);
+			let token_error = parse_tokens(network, args.id, args.expected_generation, args.expected_revision);
+			if (token_error) return token_error;
+			let active_path = path_for(active_dir, args.id);
+			if (!active_path || !exists(active_path))
+				return failure('config_unavailable', 'The active configuration file is unavailable or exceeds the size limit.');
+			let good_path = path_for(good_dir, args.id);
+			if (!good_path || !exists(good_path))
+				return failure('last_good_missing', 'The last known good configuration does not exist.');
+			let result = read_validator_command('/usr/bin/easytier-manager-tomlcheck --diff-files ' +
+				command_quote(active_path) + ' ' + command_quote(good_path) + ' 2>/dev/null');
+			if (!result)
+				return failure('validator_unavailable', 'The configuration validator could not complete the request.');
+			if (result.ok !== true)
+				return result;
+			return {
+				ok: true,
+				id: args.id,
+				raw_changed: result.raw_changed === true,
+				secret_changed: result.secret_changed === true,
+				active: result.active,
+				last_good: result.last_good
+			};
+		}
+	},
 	delete: {
 		args: { id: '', expected_generation: '', expected_revision: 0 },
 		call: function (request) {

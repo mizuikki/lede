@@ -408,6 +408,256 @@ static int valid_check_path(const char *path)
 	return 1;
 }
 
+static void print_json_string(const char *value, size_t length)
+{
+	size_t i;
+
+	putchar('"');
+	for (i = 0; i < length; i++) {
+		unsigned char c = (unsigned char)value[i];
+
+		switch (c) {
+		case '"': fputs("\\\"", stdout); break;
+		case '\\': fputs("\\\\", stdout); break;
+		case '\b': fputs("\\b", stdout); break;
+		case '\f': fputs("\\f", stdout); break;
+		case '\n': fputs("\\n", stdout); break;
+		case '\r': fputs("\\r", stdout); break;
+		case '\t': fputs("\\t", stdout); break;
+		default:
+			if (c < 0x20 || c == 0x7f)
+				printf("\\u%04x", (unsigned int)c);
+			else
+				putchar((int)c);
+			break;
+		}
+	}
+	putchar('"');
+}
+
+static void print_json_optional_string(toml_datum_t value, size_t maximum)
+{
+	if (is_string(value, 1, maximum))
+		print_json_string(value.u.s, (size_t)value.u.str.len);
+	else
+		fputs("null", stdout);
+}
+
+static int safe_peer_uri(toml_datum_t value)
+{
+	int i;
+
+	if (!is_string(value, 1, 2048))
+		return 0;
+	for (i = 0; i < value.u.str.len; i++) {
+		unsigned char c = (unsigned char)value.u.s[i];
+
+		if (c < 0x20 || c == 0x7f || c == '@' || c == '?' || c == '#')
+			return 0;
+	}
+	return 1;
+}
+
+static int read_regular_file(const char *path, char **out_buf, size_t *out_len)
+{
+	struct stat lst, fst;
+	int fd;
+	char *buf;
+	size_t total = 0;
+
+	*out_buf = NULL;
+	*out_len = 0;
+	if (lstat(path, &lst) != 0 || !S_ISREG(lst.st_mode) ||
+		lst.st_size < 1 || lst.st_size > 65536)
+		return -1;
+	fd = open(path, O_RDONLY | O_NOFOLLOW);
+	if (fd < 0)
+		return -1;
+	if (fstat(fd, &fst) != 0 || !S_ISREG(fst.st_mode) ||
+		fst.st_size < 1 || fst.st_size > 65536) {
+		(void)close(fd);
+		return -1;
+	}
+	buf = malloc(65537);
+	if (!buf) {
+		(void)close(fd);
+		return -1;
+	}
+	while (total <= 65536) {
+		ssize_t got = read(fd, buf + total, 65537 - total);
+
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			free(buf);
+			(void)close(fd);
+			return -1;
+		}
+		if (got == 0)
+			break;
+		total += (size_t)got;
+	}
+	(void)close(fd);
+	if (total < 1 || total > 65536) {
+		free(buf);
+		return -1;
+	}
+	buf[total] = '\0';
+	*out_buf = buf;
+	*out_len = total;
+	return 0;
+}
+
+static int secrets_differ(toml_datum_t root_a, toml_datum_t root_b)
+{
+	toml_datum_t id_a = root_a.type == TOML_TABLE ? toml_get(root_a, "network_identity") : (toml_datum_t){ 0 };
+	toml_datum_t id_b = root_b.type == TOML_TABLE ? toml_get(root_b, "network_identity") : (toml_datum_t){ 0 };
+	toml_datum_t sec_a = id_a.type == TOML_TABLE ? toml_get(id_a, "network_secret") : (toml_datum_t){ 0 };
+	toml_datum_t sec_b = id_b.type == TOML_TABLE ? toml_get(id_b, "network_secret") : (toml_datum_t){ 0 };
+	unsigned char diff = 0;
+	int i;
+
+	if (sec_a.type == TOML_UNKNOWN && sec_b.type == TOML_UNKNOWN)
+		return 0;
+	if (sec_a.type != sec_b.type)
+		return 1;
+	if (sec_a.type != TOML_STRING || sec_a.u.str.len < 0 || sec_b.u.str.len < 0 ||
+		sec_a.u.s == NULL || sec_b.u.s == NULL)
+		return 1;
+	if (sec_a.u.str.len != sec_b.u.str.len)
+		return 1;
+	for (i = 0; i < sec_a.u.str.len; i++)
+		diff |= (unsigned char)(sec_a.u.s[i] ^ sec_b.u.s[i]);
+	return diff != 0;
+}
+
+static void print_summary_json(toml_datum_t root)
+{
+	toml_datum_t hostname = root.type == TOML_TABLE ? toml_get(root, "hostname") : (toml_datum_t){ 0 };
+	toml_datum_t flags = root.type == TOML_TABLE ? toml_get(root, "flags") : (toml_datum_t){ 0 };
+	toml_datum_t dev = flags.type == TOML_TABLE ? toml_get(flags, "dev_name") : (toml_datum_t){ 0 };
+	toml_datum_t ipv4 = root.type == TOML_TABLE ? toml_get(root, "ipv4") : (toml_datum_t){ 0 };
+	toml_datum_t peers = root.type == TOML_TABLE ? toml_get(root, "peer") : (toml_datum_t){ 0 };
+	toml_datum_t secure = root.type == TOML_TABLE ? toml_get(root, "secure_mode") : (toml_datum_t){ 0 };
+	toml_datum_t secure_enabled = secure.type == TOML_TABLE ? toml_get(secure, "enabled") : (toml_datum_t){ 0 };
+	toml_datum_t acl = root.type == TOML_TABLE ? toml_get(root, "acl") : (toml_datum_t){ 0 };
+	toml_datum_t acl_v1 = acl.type == TOML_TABLE ? toml_get(acl, "acl_v1") : (toml_datum_t){ 0 };
+	toml_datum_t chains = acl_v1.type == TOML_TABLE ? toml_get(acl_v1, "chains") : (toml_datum_t){ 0 };
+	unsigned int listener_ports[64];
+	size_t port_count = 0, i;
+	int peer_count = 0, emitted_uris = 0, chain_count = 0, rule_count = 0;
+	int is_secure = secure_enabled.type == TOML_BOOLEAN && secure_enabled.u.boolean;
+
+	if (root.type == TOML_TABLE)
+		port_count = collect_listener_ports(root, listener_ports,
+			sizeof(listener_ports) / sizeof(listener_ports[0]));
+	if (peers.type == TOML_ARRAY && peers.u.arr.size > 0)
+		peer_count = peers.u.arr.size;
+	if (chains.type == TOML_ARRAY && chains.u.arr.size > 0) {
+		int c;
+
+		chain_count = chains.u.arr.size;
+		for (c = 0; c < chains.u.arr.size; c++) {
+			toml_datum_t chain = chains.u.arr.elem[c];
+			toml_datum_t rules;
+
+			if (chain.type != TOML_TABLE)
+				continue;
+			rules = toml_get(chain, "rules");
+			if (rules.type == TOML_ARRAY && rules.u.arr.size > 0)
+				rule_count += rules.u.arr.size;
+		}
+	}
+
+	fputs("{\"hostname\":", stdout);
+	print_json_optional_string(hostname, 256);
+	fputs(",\"dev_name\":", stdout);
+	print_json_optional_string(dev, 64);
+	fputs(",\"ipv4\":", stdout);
+	print_json_optional_string(ipv4, 64);
+	fputs(",\"listener_ports\":[", stdout);
+	for (i = 0; i < port_count; i++)
+		printf("%s%u", i ? "," : "", listener_ports[i]);
+	printf("],\"peer_count\":%d,\"peer_uris\":[", peer_count);
+	if (peers.type == TOML_ARRAY) {
+		int p;
+
+		for (p = 0; p < peers.u.arr.size && emitted_uris < 256; p++) {
+			toml_datum_t peer = peers.u.arr.elem[p];
+			toml_datum_t uri;
+
+			if (peer.type != TOML_TABLE)
+				continue;
+			uri = toml_get(peer, "uri");
+			if (!safe_peer_uri(uri))
+				continue;
+			if (emitted_uris++)
+				putchar(',');
+			print_json_string(uri.u.s, (size_t)uri.u.str.len);
+		}
+	}
+	printf("],\"secure_mode\":%s,\"acl_chain_count\":%d,\"acl_rule_count\":%d}",
+		is_secure ? "true" : "false", chain_count, rule_count);
+}
+
+static int run_diff_files(const char *active_path, const char *good_path)
+{
+	char *active_buf = NULL, *good_buf = NULL;
+	size_t active_len = 0, good_len = 0;
+	toml_result_t active_res = { 0 }, good_res = { 0 };
+	int raw_changed, secret_changed, line;
+
+	if (!valid_check_path(active_path) || !valid_check_path(good_path)) {
+		puts("{\"ok\":false,\"code\":\"invalid_operation\",\"error\":\"The requested operation is invalid.\",\"details\":{}}");
+		return 2;
+	}
+	if (read_regular_file(active_path, &active_buf, &active_len) != 0 ||
+		read_regular_file(good_path, &good_buf, &good_len) != 0) {
+		free(active_buf);
+		free(good_buf);
+		puts("{\"ok\":false,\"code\":\"config_unavailable\",\"error\":\"The configuration file is unavailable or exceeds the size limit.\",\"details\":{}}");
+		return 2;
+	}
+	raw_changed = active_len != good_len || memcmp(active_buf, good_buf, active_len) != 0;
+	active_res = toml_parse(active_buf, (int)active_len);
+	if (!active_res.ok) {
+		line = syntax_error_line(active_res.errmsg);
+		if (line > 0)
+			printf("{\"ok\":false,\"code\":\"invalid_toml\",\"error\":\"The TOML document is not valid.\",\"details\":{\"category\":\"syntax\",\"side\":\"active\",\"line\":%d}}\n", line);
+		else
+			puts("{\"ok\":false,\"code\":\"invalid_toml\",\"error\":\"The TOML document is not valid.\",\"details\":{\"category\":\"syntax\",\"side\":\"active\"}}");
+		toml_free(active_res);
+		free(active_buf);
+		free(good_buf);
+		return 2;
+	}
+	good_res = toml_parse(good_buf, (int)good_len);
+	if (!good_res.ok) {
+		line = syntax_error_line(good_res.errmsg);
+		if (line > 0)
+			printf("{\"ok\":false,\"code\":\"invalid_toml\",\"error\":\"The TOML document is not valid.\",\"details\":{\"category\":\"syntax\",\"side\":\"last_good\",\"line\":%d}}\n", line);
+		else
+			puts("{\"ok\":false,\"code\":\"invalid_toml\",\"error\":\"The TOML document is not valid.\",\"details\":{\"category\":\"syntax\",\"side\":\"last_good\"}}");
+		toml_free(good_res);
+		toml_free(active_res);
+		free(active_buf);
+		free(good_buf);
+		return 2;
+	}
+	secret_changed = secrets_differ(active_res.toptab, good_res.toptab);
+	printf("{\"ok\":true,\"raw_changed\":%s,\"secret_changed\":%s,\"active\":",
+		raw_changed ? "true" : "false", secret_changed ? "true" : "false");
+	print_summary_json(active_res.toptab);
+	fputs(",\"last_good\":", stdout);
+	print_summary_json(good_res.toptab);
+	puts("}");
+	toml_free(good_res);
+	toml_free(active_res);
+	free(active_buf);
+	free(good_buf);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	char path[300];
@@ -418,6 +668,8 @@ int main(int argc, char **argv)
 	struct stat st;
 	int result, check_core, device_only, core_result, syntax_line = 0;
 
+	if (argc == 4 && strcmp(argv[1], "--diff-files") == 0)
+		return run_diff_files(argv[2], argv[3]);
 	if (argc != 3) {
 		puts("{\"ok\":false,\"code\":\"invalid_operation\",\"error\":\"The requested operation is invalid.\",\"details\":{}}");
 		return 2;
