@@ -1195,3 +1195,90 @@ msgstr ""
 
 msgid "Collapse all"
 msgstr ""
+
+msgid "Restart"
+msgstr ""
+
+msgid "Restart network"
+msgstr ""
+
+msgid "Restarting \"%s\" stops and restarts only this EasyTier Core process without modifying the saved configuration or incrementing the revision. OpenWrt network interfaces, firewall zones, and Passwall are not modified."
+msgstr ""
+
+msgid "Network restarted."
+msgstr ""
+
+msgid "Import TOML"
+msgstr ""
+
+msgid "Paste an existing EasyTier TOML file or load one from your computer."
+msgstr ""
+
+msgid "Load local .toml file"
+msgstr ""
+
+msgid "Parsed locally in browser memory only. Never stored in browser storage and cleared when closed or when privacy mode is enabled."
+msgstr ""
+
+msgid "TOML configuration"
+msgstr ""
+
+msgid "Paste your EasyTier TOML configuration here..."
+msgstr ""
+
+msgid "TOML configuration is required."
+msgstr ""
+
+msgid "Parsed summary: TUN %s, IPv4 %s, listeners %s, peers %d"
+msgstr ""
+
+msgid "File exceeds the 65,536-byte UTF-8 limit."
+msgstr ""
+
+msgid "Could not read the selected file."
+msgstr ""
+
+msgid "Loading configuration comparison..."
+msgstr ""
+
+msgid "Could not load the restore preview."
+msgstr ""
+
+msgid "No differences detected between the active and last known good configurations."
+msgstr ""
+
+msgid "Setting"
+msgstr ""
+
+msgid "Current (active)"
+msgstr ""
+
+msgid "Last known good"
+msgstr ""
+
+msgid "Listener ports"
+msgstr ""
+
+msgid "Peer count"
+msgstr ""
+
+msgid "Added peers (after restore)"
+msgstr ""
+
+msgid "Removed peers (after restore)"
+msgstr ""
+
+msgid "Secure mode"
+msgstr ""
+
+msgid "ACL chains / rules"
+msgstr ""
+
+msgid "Changed"
+msgstr ""
+
+msgid "Unchanged"
+msgstr ""
+
+msgid "Disabled"
+msgstr ""

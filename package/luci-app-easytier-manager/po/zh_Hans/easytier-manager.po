@@ -1200,3 +1200,90 @@ msgstr "全部展开"
 
 msgid "Collapse all"
 msgstr "全部折叠"
+
+msgid "Restart"
+msgstr "重启"
+
+msgid "Restart network"
+msgstr "重启网络"
+
+msgid "Restarting \"%s\" stops and restarts only this EasyTier Core process without modifying the saved configuration or incrementing the revision. OpenWrt network interfaces, firewall zones, and Passwall are not modified."
+msgstr "重启「%s」仅停止并重启此 EasyTier Core 进程，不会修改已保存配置或递增修订号。OpenWrt 网络接口、防火墙区域和 Passwall 不会被修改。"
+
+msgid "Network restarted."
+msgstr "网络已重启。"
+
+msgid "Import TOML"
+msgstr "导入 TOML"
+
+msgid "Paste an existing EasyTier TOML file or load one from your computer."
+msgstr "粘贴现有 EasyTier TOML 配置，或从本地电脑选择文件导入。"
+
+msgid "Load local .toml file"
+msgstr "加载本地 .toml 文件"
+
+msgid "Parsed locally in browser memory only. Never stored in browser storage and cleared when closed or when privacy mode is enabled."
+msgstr "仅在浏览器内存中本地解析，不会写入浏览器存储，关闭弹窗或开启隐私模式时立即清除。"
+
+msgid "TOML configuration"
+msgstr "TOML 配置"
+
+msgid "Paste your EasyTier TOML configuration here..."
+msgstr "在此粘贴 EasyTier TOML 配置…"
+
+msgid "TOML configuration is required."
+msgstr "请输入 TOML 配置。"
+
+msgid "Parsed summary: TUN %s, IPv4 %s, listeners %s, peers %d"
+msgstr "解析摘要：TUN %s，IPv4 %s，监听端口 %s，对端数量 %d"
+
+msgid "File exceeds the 65,536-byte UTF-8 limit."
+msgstr "文件超过 65,536 字节 UTF-8 限制。"
+
+msgid "Could not read the selected file."
+msgstr "无法读取所选文件。"
+
+msgid "Loading configuration comparison..."
+msgstr "正在加载配置对比…"
+
+msgid "Could not load the restore preview."
+msgstr "无法加载恢复预览。"
+
+msgid "No differences detected between the active and last known good configurations."
+msgstr "当前配置与上一可用配置之间未检测到差异。"
+
+msgid "Setting"
+msgstr "配置项"
+
+msgid "Current (active)"
+msgstr "当前（生效中）"
+
+msgid "Last known good"
+msgstr "上一可用配置"
+
+msgid "Listener ports"
+msgstr "监听端口"
+
+msgid "Peer count"
+msgstr "对端数量"
+
+msgid "Added peers (after restore)"
+msgstr "恢复后新增的对端"
+
+msgid "Removed peers (after restore)"
+msgstr "恢复后移除的对端"
+
+msgid "Secure mode"
+msgstr "安全模式"
+
+msgid "ACL chains / rules"
+msgstr "ACL 链 / 规则"
+
+msgid "Changed"
+msgstr "已变更"
+
+msgid "Unchanged"
+msgstr "未变更"
+
+msgid "Disabled"
+msgstr "已禁用"

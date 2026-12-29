@@ -33,6 +33,8 @@ return view.extend({
 			setEnabled: call('set_enabled', [ 'id', 'enabled', 'expected_generation', 'expected_revision' ]),
 			setLabel: call('set_label', [ 'id', 'label', 'expected_generation', 'expected_revision' ]),
 			restore: call('restore', [ 'id', 'expected_generation', 'expected_revision' ]),
+			previewRestore: call('preview_restore', [ 'id', 'expected_generation', 'expected_revision' ]),
+			restart: call('restart', [ 'id', 'expected_generation', 'expected_revision' ]),
 			remove: call('delete', [ 'id', 'expected_generation', 'expected_revision' ]),
 			peerSummary: call('peer_summary', [], { nobatch: true }),
 			diagnose: call('diagnose', [ 'id' ], { nobatch: true })
@@ -1095,6 +1097,37 @@ return view.extend({
 			menuEl.style.visibility = '';
 		}
 
+		function generateRandomSecretHex() {
+			const bytes = crypto.getRandomValues(new Uint8Array(32));
+			return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+		}
+
+		function extractListenerPorts(listeners) {
+			if (!Array.isArray(listeners)) return [];
+			const ports = [];
+			listeners.forEach(item => {
+				const v = ('' + item).trim();
+				let p = null;
+				if (/^\d+$/.test(v)) p = Number(v);
+				else if (/^wg:\d+$/.test(v)) p = Number(v.slice(3));
+				else {
+					const m = v.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/(.+)$/);
+					if (m) {
+						const auth = m[1].split(/[/?#]/)[0];
+						if (auth[0] === '[') {
+							const close = auth.indexOf(']');
+							if (close >= 0 && auth[close + 1] === ':') p = Number(auth.slice(close + 2));
+						} else {
+							const colon = auth.lastIndexOf(':');
+							if (colon >= 0) p = Number(auth.slice(colon + 1));
+						}
+					}
+				}
+				if (Number.isInteger(p) && p >= 1 && p <= 65535 && !ports.includes(p)) ports.push(p);
+			});
+			return ports;
+		}
+
 		function openFloatingMenu(row, ref, triggerBtn, focusFirst) {
 			const prevId = state.openMenuId;
 			closeFloatingMenu(false);
@@ -1118,6 +1151,19 @@ return view.extend({
 				return live;
 			};
 			const stale = state.staleIds[row.id] === true;
+			const restartItem = E('button', {
+				type: 'button',
+				class: 'etm-dropdown-item',
+				role: 'menuitem',
+				disabled: !row.enabled || stale || state.privacy || undefined,
+				click: () => {
+					const fresh = resolveFreshRow();
+					if (!fresh) return;
+					closeFloatingMenu(false);
+					const anchor = rootEl.querySelector('[data-menu="' + cssEscape(ref) + '"]') || triggerBtn;
+					confirmRestart(fresh, anchor);
+				}
+			}, _('Restart'));
 			const restoreItem = E('button', {
 				type: 'button',
 				class: 'etm-dropdown-item',
@@ -1149,7 +1195,7 @@ return view.extend({
 				role: 'menu',
 				'aria-label': _('More actions'),
 				'data-etm-menu-for': ref
-			}, [restoreItem, deleteItem]);
+			}, [restartItem, restoreItem, deleteItem]);
 			menuEl.addEventListener('keydown', ev => {
 				const items = Array.from(menuEl.querySelectorAll('button[role="menuitem"]:not([disabled])'));
 				if (!items.length) return;
@@ -1614,22 +1660,59 @@ return view.extend({
 			});
 		}
 
+		function confirmRestart(row, triggerEl) {
+			if (!writeGuard()) return;
+			if (!requireFreshRow(row)) return;
+			const label = state.privacy ? _('Hidden') : (row.label || row.id);
+			const fallback = () => rootEl.querySelector('[data-menu="' + cssEscape(row.id) + '"]');
+			confirmModal({
+				title: _('Restart network'),
+				bodyText: _('Restarting "%s" stops and restarts only this EasyTier Core process without modifying the saved configuration or incrementing the revision. OpenWrt network interfaces, firewall zones, and Passwall are not modified.').replace('%s', label),
+				confirmLabel: _('Restart'),
+				requireWrite: true,
+				triggerEl: triggerEl,
+				onConfirm: async () => {
+					const epoch = state.viewEpoch;
+					if (state.busy) return;
+					state.busy = true;
+					try {
+						assertResult(await rpcApi.restart(row.id, row.generation, row.revision));
+						if (epoch !== state.viewEpoch) return;
+						notifySuccess(_('Network restarted.'));
+						await refreshList(true);
+					} catch (e) {
+						if (epoch === state.viewEpoch) {
+							if (e && e.rpcFailure && (e.rpcFailure.code === 'revision_conflict' || e.rpcFailure.code === 'generation_mismatch')) {
+								markStaleRow(row.id);
+								reportCaught(e);
+								await refreshList(true);
+							} else reportCaught(e);
+						}
+					}
+					finally { state.busy = false; }
+				},
+				onCancel: () => requestAnimationFrame(() => { const b = fallback(); if (b) b.focus(); })
+			});
+		}
+
 		function confirmRestore(row, triggerEl) {
 			if (!writeGuard()) return;
 			if (!requireFreshRow(row)) return;
 			const label = state.privacy ? _('Hidden') : (row.label || row.id);
 			const fallback = () => rootEl.querySelector('[data-menu="' + cssEscape(row.id) + '"]');
-			if (triggerEl) { /* menu button fallback handled via restoreFocus fallback below */ }
-			confirmModal({
-				title: _('Restore previous configuration'),
-				bodyText: _('Restoring "%s" swaps the current and previous saved configurations (restoring again swaps them back) and increments the revision. If this network is enabled, only this instance will restart. OpenWrt network interfaces, firewall zones, and Passwall are not modified.').replace('%s', label),
-				confirmLabel: _('Restore last good'),
-				requireWrite: true,
-				triggerEl: triggerEl,
-				onConfirm: async () => {
+			const previewHost = E('div', { class: 'etm-restore-preview' }, [
+				E('p', { class: 'etm-muted' }, _('Loading configuration comparison...'))
+			]);
+			const confirmBtn = E('button', {
+				class: 'btn cbi-button cbi-button-action important',
+				id: 'etm-confirm-ok',
+				click: async ev => {
+					if (writeGuard() === false) { closeModal(true); return; }
+					ev.currentTarget.disabled = true;
+					closeModal(false);
 					const epoch = ++state.viewEpoch;
 					state.diag = null;
-					if (state.busy) return;
+					if (state.busy) { restoreFocus(); return; }
 					state.busy = true;
 					try {
 						assertResult(await rpcApi.restore(row.id, row.generation, row.revision));
@@ -1645,10 +1728,95 @@ return view.extend({
 							} else reportCaught(e);
 						}
 					}
-					finally { state.busy = false; }
-				},
-				onCancel: () => requestAnimationFrame(() => { const b = fallback(); if (b) b.focus(); })
+					finally { state.busy = false; restoreFocus(); }
+				}
+			}, _('Restore last good'));
+			const body = E('div', { class: 'etm-confirm-body' }, [
+				E('p', {}, _('Restoring "%s" swaps the current and previous saved configurations (restoring again swaps them back) and increments the revision. If this network is enabled, only this instance will restart. OpenWrt network interfaces, firewall zones, and Passwall are not modified.').replace('%s', label)),
+				previewHost,
+				E('div', { class: 'etm-footer-actions' }, [
+					E('button', { class: 'btn cbi-button', id: 'etm-confirm-cancel', click: () => { closeActiveModalWithCancel(); } }, _('Cancel')),
+					confirmBtn
+				])
+			]);
+			const epochAtOpen = state.viewEpoch;
+			openModal(_('Restore previous configuration'), body, 'etm-modal-lg', triggerEl, {
+				kind: 'confirm',
+				fallbackFocus: () => rootEl.querySelector('#etm-refresh'),
+				onCancel: () => { closeModal(true); requestAnimationFrame(() => { const b = fallback(); if (b) b.focus(); }); }
 			});
+			(async () => {
+				let preview = null;
+				try {
+					preview = assertResult(await rpcApi.previewRestore(row.id, row.generation, row.revision));
+				} catch (e) {
+					if (epochAtOpen !== state.viewEpoch || state.privacy || !state.modalOpen || !previewHost.isConnected) return;
+					const code = e && e.rpcFailure ? e.rpcFailure.code : '';
+					if (code === 'last_good_missing' || code === 'revision_conflict' || code === 'generation_mismatch') {
+						confirmBtn.disabled = true;
+					}
+					previewHost.replaceChildren(E('div', { class: 'etm-banner etm-banner-error', role: 'alert' },
+						(e && e.rpcFailure) ? errorText(e.rpcFailure) : _('Could not load the restore preview.')));
+					return;
+				}
+				if (epochAtOpen !== state.viewEpoch || state.privacy || !state.modalOpen || !previewHost.isConnected) return;
+				const active = preview.active || {};
+				const lastGood = preview.last_good || {};
+				const fmtPorts = list => (Array.isArray(list) && list.length) ? list.join(', ') : '—';
+				const fmtBool = v => v ? _('Enabled') : _('Disabled');
+				const fmtAcl = side => ((side.acl_chain_count != null ? side.acl_chain_count : 0) + ' / ' + (side.acl_rule_count != null ? side.acl_rule_count : 0));
+				const rows = [
+					[_('TUN device'), active.dev_name || '—', lastGood.dev_name || '—'],
+					[_('TUN IPv4 address'), active.ipv4 || '—', lastGood.ipv4 || '—'],
+					[_('Hostname'), active.hostname || '—', lastGood.hostname || '—'],
+					[_('Listener ports'), fmtPorts(active.listener_ports), fmtPorts(lastGood.listener_ports)],
+					[_('Peer count'), '' + (active.peer_count != null ? active.peer_count : 0), '' + (lastGood.peer_count != null ? lastGood.peer_count : 0)],
+					[_('Secure mode'), fmtBool(active.secure_mode), fmtBool(lastGood.secure_mode)],
+					[_('ACL chains / rules'), fmtAcl(active), fmtAcl(lastGood)]
+				];
+				const thead = E('thead', {}, E('tr', {}, [
+					E('th', { scope: 'col' }, _('Setting')),
+					E('th', { scope: 'col' }, _('Current (active)')),
+					E('th', { scope: 'col' }, _('Last known good'))
+				]));
+				const tbody = E('tbody');
+				rows.forEach(([k, aVal, bVal]) => {
+					const changed = aVal !== bVal;
+					tbody.appendChild(E('tr', { class: changed ? 'etm-diff-changed' : undefined }, [
+						E('td', { 'data-title': _('Setting') }, k),
+						E('td', { 'data-title': _('Current (active)'), class: 'etm-mono' }, aVal),
+						E('td', { 'data-title': _('Last known good'), class: 'etm-mono' }, bVal)
+					]));
+				});
+				tbody.appendChild(E('tr', { class: preview.secret_changed ? 'etm-diff-changed' : undefined }, [
+					E('td', { 'data-title': _('Setting') }, _('Network secret')),
+					E('td', { 'data-title': _('Current (active)'), colspan: '2' }, E('span', { class: 'etm-badge ' + (preview.secret_changed ? 'etm-badge-warn' : 'etm-badge-stopped') }, preview.secret_changed ? _('Changed') : _('Unchanged')))
+				]));
+				const activeUris = Array.isArray(active.peer_uris) ? active.peer_uris : [];
+				const lastGoodUris = Array.isArray(lastGood.peer_uris) ? lastGood.peer_uris : [];
+				const activeSet = new Set(activeUris);
+				const lastGoodSet = new Set(lastGoodUris);
+				const added = lastGoodUris.filter(u => !activeSet.has(u));
+				const removed = activeUris.filter(u => !lastGoodSet.has(u));
+				const nodes = [];
+				if (preview.raw_changed === false) {
+					nodes.push(E('p', { class: 'etm-muted' }, _('No differences detected between the active and last known good configurations.')));
+				}
+				nodes.push(E('div', { class: 'etm-diag-table-scroll' }, E('table', { class: 'table etm-diag-table etm-diag-table--diff etm-responsive-table' }, [thead, tbody])));
+				if (added.length) {
+					nodes.push(E('div', { class: 'etm-diff-peers' }, [
+						E('div', { class: 'etm-diff-peers-title' }, _('Added peers (after restore)')),
+						E('div', { class: 'etm-diff-peer-list' }, added.map(u => E('span', { class: 'etm-badge etm-badge-ready etm-mono' }, '+ ' + u)))
+					]));
+				}
+				if (removed.length) {
+					nodes.push(E('div', { class: 'etm-diff-peers' }, [
+						E('div', { class: 'etm-diff-peers-title' }, _('Removed peers (after restore)')),
+						E('div', { class: 'etm-diff-peer-list' }, removed.map(u => E('span', { class: 'etm-badge etm-badge-error etm-mono' }, '− ' + u)))
+					]));
+				}
+				previewHost.replaceChildren(...nodes);
+			})();
 		}
 
 		function confirmDelete(row, triggerEl) {
@@ -1748,13 +1916,16 @@ return view.extend({
 			if (!writeGuard()) return;
 			const c = {
 				mode: mode || 'join',
-				label: '', id: '', idTouched: false,
+				label: '', labelTouched: false, id: '', idTouched: false,
 				name: '', secret: '', secretVisible: false,
 				ipv4: nextFreeSubnet(), peersText: '',
 				device: '', deviceTouched: false,
 				advOpen: false,
 				passwallCompat: false,
 				rpcPort: '' + nextFreeRpcPort(), listenPort: '' + nextFreeListenPort(),
+				importSource: '',
+				importParsed: null,
+				importParseLine: null,
 				busy: false
 			};
 			c.device = suggestDeviceName('net', state.networks);
@@ -1770,9 +1941,14 @@ return view.extend({
 				els.rpc = E('input', { id: 'etm-create-port', class: 'cbi-input-text etm-input-sm etm-mono-input', type: 'text', inputmode: 'numeric', autocomplete: 'off' });
 				els.listen = E('input', { id: 'etm-create-listen-port', class: 'cbi-input-text etm-input-sm etm-mono-input', type: 'text', inputmode: 'numeric', autocomplete: 'off' });
 				els.passwallCompat = E('input', { id: 'etm-create-passwall-compat', type: 'checkbox', checked: c.passwallCompat || undefined });
+				els.importFile = E('input', { id: 'etm-create-import-file', class: 'etm-file-input', type: 'file', accept: '.toml,text/plain' });
+				els.importToml = E('textarea', { id: 'etm-create-import-toml', class: 'cbi-input-textarea etm-toml-editor etm-import-textarea', rows: '10', spellcheck: 'false', placeholder: _('Paste your EasyTier TOML configuration here...') });
+				els.importRpc = E('input', { id: 'etm-create-import-port', class: 'cbi-input-text etm-input-sm etm-mono-input', type: 'text', inputmode: 'numeric', autocomplete: 'off' });
+				els.importStatus = E('div', { id: 'etm-create-import-status', class: 'etm-import-status', role: 'status', hidden: true });
 				els.label.value = c.label; els.id.value = c.id; els.name.value = c.name; els.secret.value = c.secret;
 				els.ipv4.value = c.ipv4; els.peers.value = c.peersText; els.device.value = c.device;
 				els.rpc.value = c.rpcPort; els.listen.value = c.listenPort;
+				els.importToml.value = c.importSource; els.importRpc.value = c.rpcPort;
 				const showSecret = E('button', { class: 'btn cbi-button', type: 'button', click: ev => {
 					c.secretVisible = !c.secretVisible;
 					els.secret.type = c.secretVisible ? 'text' : 'password';
@@ -1780,8 +1956,7 @@ return view.extend({
 				} }, c.secretVisible ? _('Hide') : _('Show'));
 				const genSecret = E('button', { class: 'btn cbi-button', id: 'etm-create-gen-secret', type: 'button', hidden: c.mode !== 'create' ? true : undefined, click: () => {
 					try {
-						const bytes = crypto.getRandomValues(new Uint8Array(32));
-						c.secret = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+						c.secret = generateRandomSecretHex();
 						els.secret.value = c.secret;
 					} catch (e) { notify(_('Error'), _('Could not generate a random secret in this browser.'), 'error'); }
 				} }, _('Generate random secret'));
@@ -1804,6 +1979,7 @@ return view.extend({
 					els.device.value = c.device;
 				};
 				els.label.addEventListener('input', () => {
+					c.labelTouched = true;
 					c.label = els.label.value;
 					if (!c.idTouched) {
 						c.id = suggestUniqueId(c.label, state.networks);
@@ -1825,9 +2001,98 @@ return view.extend({
 					c.device = els.device.value;
 					resetDeviceBtn.hidden = false;
 				});
-				els.rpc.addEventListener('input', () => { c.rpcPort = els.rpc.value; });
+				els.rpc.addEventListener('input', () => { c.rpcPort = els.rpc.value; els.importRpc.value = c.rpcPort; });
+				els.importRpc.addEventListener('input', () => { c.rpcPort = els.importRpc.value; els.rpc.value = c.rpcPort; });
 				els.listen.addEventListener('input', () => { c.listenPort = els.listen.value; });
 				els.passwallCompat.addEventListener('change', () => { c.passwallCompat = !!els.passwallCompat.checked; });
+
+				function analyzeImportedToml(raw) {
+					c.importSource = raw;
+					c.importParsed = null;
+					c.importParseLine = null;
+					const statusNode = els.importStatus;
+					if (!raw || !raw.trim()) {
+						statusNode.hidden = true;
+						statusNode.textContent = '';
+						statusNode.className = 'etm-import-status';
+						return;
+					}
+					if (utf8Bytes(raw) > 65536) {
+						statusNode.hidden = false;
+						statusNode.className = 'etm-import-status etm-field-error';
+						statusNode.textContent = _('File exceeds the 65,536-byte UTF-8 limit.');
+						return;
+					}
+					let doc;
+					try {
+						doc = TOML.parse(raw, { integersAsBigInt: 'asNeeded' });
+					} catch (e) {
+						const line = (e && Number.isInteger(e.line) && e.line > 0) ? e.line : null;
+						c.importParseLine = line || 0;
+						// Never expose e.message (may embed secret line contents).
+						statusNode.hidden = false;
+						statusNode.className = 'etm-import-status etm-field-error';
+						statusNode.textContent = line ? _('TOML syntax error on line %d.').replace('%d', '' + line) : _('The TOML document is not valid.');
+						return;
+					}
+					const instName = typeof doc.instance_name === 'string' ? doc.instance_name.trim() : '';
+					if (instName && !c.idTouched) {
+						c.id = suggestUniqueId(instName, state.networks);
+						els.id.value = c.id;
+					}
+					if (instName && !c.labelTouched && !c.label) {
+						c.label = instName.slice(0, 60);
+						els.label.value = c.label;
+					}
+					const devName = (doc.flags && typeof doc.flags.dev_name === 'string') ? doc.flags.dev_name.trim() : '';
+					const ipv4 = typeof doc.ipv4 === 'string' ? doc.ipv4.trim() : '';
+					const listenPorts = extractListenerPorts(doc.listeners);
+					const peerCount = Array.isArray(doc.peer) ? doc.peer.length : 0;
+					c.importParsed = { dev_name: devName, ipv4: ipv4, listener_ports: listenPorts, peer_count: peerCount };
+					const warnings = [];
+					const currentId = els.id.value.trim();
+					if (devName && state.networks.some(n => n.dev_name === devName && n.id !== currentId))
+						warnings.push(errorMessages.tun_device_conflict);
+					if (ipv4 && validIPv4Prefix(ipv4) && state.networks.some(n => n.ipv4 && n.id !== currentId && ipv4CidrsOverlap(ipv4, n.ipv4)))
+						warnings.push(errorMessages.tun_ipv4_conflict);
+					if (listenPorts.length && state.networks.some(n => n.id !== currentId && (n.listener_ports || []).some(p => listenPorts.includes(p))))
+						warnings.push(errorMessages.listener_port_conflict);
+					statusNode.hidden = false;
+					const summary = _('Parsed summary: TUN %s, IPv4 %s, listeners %s, peers %d')
+						.replace('%s', devName || '—')
+						.replace('%s', ipv4 || '—')
+						.replace('%s', listenPorts.length ? listenPorts.join(', ') : '—')
+						.replace('%d', '' + peerCount);
+					if (warnings.length) {
+						statusNode.className = 'etm-import-status etm-field-error';
+						statusNode.textContent = summary + ' — ' + warnings.join(' ');
+					} else {
+						statusNode.className = 'etm-import-status etm-muted';
+						statusNode.textContent = summary;
+					}
+				}
+
+				els.importToml.addEventListener('input', () => {
+					analyzeImportedToml(els.importToml.value);
+					if (els.errors && els.errors.importToml) setFieldError(els.importToml, els.errors.importToml, null);
+				});
+				els.importFile.addEventListener('change', async () => {
+					const file = els.importFile.files && els.importFile.files[0];
+					if (!file) return;
+					if (file.size > 65536) {
+						setFieldError(els.importToml, els.errors && els.errors.importToml, _('File exceeds the 65,536-byte UTF-8 limit.'));
+						els.importFile.value = '';
+						return;
+					}
+					try {
+						const text = await file.text();
+						els.importToml.value = text;
+						analyzeImportedToml(text);
+						if (els.errors && els.errors.importToml) setFieldError(els.importToml, els.errors.importToml, null);
+					} catch (e) {
+						notify(_('Error'), _('Could not read the selected file.'), 'error');
+					}
+				});
 
 				const modeJoin = E('button', { id: 'etm-mode-join', class: 'btn etm-mode-card' + (c.mode === 'join' ? ' selected' : ''), type: 'button', 'aria-pressed': c.mode === 'join' ? 'true' : 'false', click: () => setMode('join') }, [
 					E('span', { class: 'etm-mode-title' }, _('Join existing network')),
@@ -1837,16 +2102,32 @@ return view.extend({
 					E('span', { class: 'etm-mode-title' }, _('Create new network identity')),
 					E('span', { class: 'etm-mode-desc' }, _('Create an isolated network identity and generate a 256-bit secret to share with peers.'))
 				]);
+				const modeImport = E('button', { id: 'etm-mode-import', class: 'btn etm-mode-card' + (c.mode === 'import' ? ' selected' : ''), type: 'button', 'aria-pressed': c.mode === 'import' ? 'true' : 'false', click: () => setMode('import') }, [
+					E('span', { class: 'etm-mode-title' }, _('Import TOML')),
+					E('span', { class: 'etm-mode-desc' }, _('Paste an existing EasyTier TOML file or load one from your computer.'))
+				]);
+				let templateFieldsWrap = null;
+				let importWrap = null;
 				function setMode(nextMode) {
-					if (nextMode !== 'join' && nextMode !== 'create') return;
+					if (nextMode !== 'join' && nextMode !== 'create' && nextMode !== 'import') return;
 					if (c.mode === nextMode) return;
 					c.mode = nextMode;
 					const isJoin = nextMode === 'join';
+					const isImport = nextMode === 'import';
 					modeJoin.classList.toggle('selected', isJoin);
 					modeJoin.setAttribute('aria-pressed', isJoin ? 'true' : 'false');
-					modeCreate.classList.toggle('selected', !isJoin);
-					modeCreate.setAttribute('aria-pressed', !isJoin ? 'true' : 'false');
+					modeCreate.classList.toggle('selected', nextMode === 'create');
+					modeCreate.setAttribute('aria-pressed', nextMode === 'create' ? 'true' : 'false');
+					modeImport.classList.toggle('selected', isImport);
+					modeImport.setAttribute('aria-pressed', isImport ? 'true' : 'false');
 					genSecret.hidden = isJoin;
+					if (isImport) genSecret.hidden = true;
+					if (templateFieldsWrap) templateFieldsWrap.hidden = isImport;
+					if (importWrap) importWrap.hidden = !isImport;
+					if (els.errors && els.errors.rpcBox) {
+						els.errors.rpcBox.hidden = true;
+						els.errors.rpcBox.textContent = '';
+					}
 				}
 				const errLabel = E('div', { class: 'etm-field-error', id: 'etm-create-label-error', role: 'alert', hidden: true });
 				const errId = E('div', { class: 'etm-field-error', id: 'etm-create-id-error', role: 'alert', hidden: true });
@@ -1857,8 +2138,10 @@ return view.extend({
 				const errRpc = E('div', { class: 'etm-field-error', id: 'etm-create-port-error', role: 'alert', hidden: true });
 				const errListen = E('div', { class: 'etm-field-error', id: 'etm-create-listen-error', role: 'alert', hidden: true });
 				const errDevice = E('div', { class: 'etm-field-error', id: 'etm-create-device-error', role: 'alert', hidden: true });
+				const errImportToml = E('div', { class: 'etm-field-error', id: 'etm-create-import-toml-error', role: 'alert', hidden: true });
+				const errImportRpc = E('div', { class: 'etm-field-error', id: 'etm-create-import-port-error', role: 'alert', hidden: true });
 				const rpcErrorBox = E('div', { class: 'etm-banner etm-banner-error', role: 'alert', hidden: true });
-				els.errors = { label: errLabel, id: errId, name: errName, secret: errSecret, ipv4: errIpv4, peer: errPeer, rpc: errRpc, listen: errListen, device: errDevice, rpcBox: rpcErrorBox };
+				els.errors = { label: errLabel, id: errId, name: errName, secret: errSecret, ipv4: errIpv4, peer: errPeer, rpc: errRpc, listen: errListen, device: errDevice, importToml: errImportToml, importRpc: errImportRpc, rpcBox: rpcErrorBox };
 				const validateBtn = E('button', { class: 'btn cbi-button', id: 'etm-create-validate', type: 'button', click: () => submitCreate(false) }, _('Validate configuration'));
 				const saveBtn = E('button', { class: 'btn cbi-button cbi-button-add important', id: 'etm-create', type: 'button', click: () => submitCreate(true) }, _('Save (keep disabled)'));
 				els.validateBtn = validateBtn; els.saveBtn = saveBtn;
@@ -1876,15 +2159,26 @@ return view.extend({
 				]);
 				adv.addEventListener('toggle', () => { c.advOpen = !!adv.open; });
 				const secretGroup = E('div', { class: 'etm-input-group' }, [els.secret, showSecret, genSecret]);
-				const body = E('div', { class: 'etm-modal-body-inner' }, [
-					E('div', { class: 'etm-mode-grid' }, [modeJoin, modeCreate]),
-					fieldRow(_('Display name'), els.label, { required: true, errorId: 'etm-create-label-error' }),
-					fieldRow(_('Local ID'), els.id, { required: true, help: _('Lowercase letter first; only lowercase letters, digits and underscores; up to 24 characters.'), errorId: 'etm-create-id-error' }),
+				templateFieldsWrap = E('div', { hidden: c.mode === 'import' ? true : undefined }, [
 					fieldRow(_('EasyTier network name'), els.name, { required: true, errorId: 'etm-create-name-error' }),
 					fieldRow(_('Network secret'), secretGroup, { required: true, errorId: 'etm-create-secret-error' }),
 					fieldRow(_('TUN IPv4 / prefix'), els.ipv4, { required: true, errorId: 'etm-create-ipv4-error' }),
 					fieldRow(_('Peer URI (one per line)'), els.peers, { help: _('Optional. Leave empty to wait for incoming peer connections.'), errorId: 'etm-create-peer-error' }),
-					adv,
+					adv
+				]);
+				importWrap = E('div', { hidden: c.mode === 'import' ? undefined : true }, [
+					E('div', { class: 'etm-banner etm-banner-privacy', role: 'note' }, _('Parsed locally in browser memory only. Never stored in browser storage and cleared when closed or when privacy mode is enabled.')),
+					fieldRow(_('Load local .toml file'), els.importFile, {}),
+					fieldRow(_('TOML configuration'), els.importToml, { required: true, errorId: 'etm-create-import-toml-error' }),
+					els.importStatus,
+					fieldRow(_('Local RPC port'), els.importRpc, { required: true, help: _('Local loopback RPC port (1024-65535). Cannot be changed after creation.'), errorId: 'etm-create-import-port-error' })
+				]);
+				const body = E('div', { class: 'etm-modal-body-inner' }, [
+					E('div', { class: 'etm-mode-grid' }, [modeJoin, modeCreate, modeImport]),
+					fieldRow(_('Display name'), els.label, { required: true, errorId: 'etm-create-label-error' }),
+					fieldRow(_('Local ID'), els.id, { required: true, help: _('Lowercase letter first; only lowercase letters, digits and underscores; up to 24 characters.'), errorId: 'etm-create-id-error' }),
+					templateFieldsWrap,
+					importWrap,
 					E('p', { class: 'etm-muted etm-form-note' }, _('New networks are saved disabled, with all ACL chains set to deny by default. Review ACL and firewall rules before enabling.')),
 					rpcErrorBox,
 					E('div', { class: 'etm-modal-footer' }, [
@@ -1904,19 +2198,23 @@ return view.extend({
 					if (node.id === 'etm-create-port-error') els.errors.rpc = node;
 					if (node.id === 'etm-create-listen-error') els.errors.listen = node;
 					if (node.id === 'etm-create-device-error') els.errors.device = node;
+					if (node.id === 'etm-create-import-toml-error') els.errors.importToml = node;
+					if (node.id === 'etm-create-import-port-error') els.errors.importRpc = node;
 				});
 				return body;
 			}
 			function collect() {
 				c.label = els.label.value.trim(); c.id = els.id.value.trim(); c.name = els.name.value.trim();
 				c.secret = els.secret.value; c.ipv4 = els.ipv4.value.trim(); c.peersText = els.peers.value;
-				c.device = els.device.value.trim(); c.rpcPort = els.rpc.value.trim(); c.listenPort = els.listen.value.trim();
+				c.device = els.device.value.trim();
+				c.rpcPort = (c.mode === 'import' ? els.importRpc.value : els.rpc.value).trim();
+				c.listenPort = els.listen.value.trim();
+				c.importSource = els.importToml.value;
 			}
 			function validateLocal() {
 				collect();
 				let ok = true;
 				const peerLines = c.peersText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-				const checks = [];
 				function mark(input, errEl, msg, cond) {
 					setFieldError(input, errEl, cond ? null : msg);
 					if (!cond) ok = false;
@@ -1925,6 +2223,43 @@ return view.extend({
 					c.label.length > 0 && c.label.length <= 60 && !/[\x00-\x1f\x7f]/.test(c.label));
 				mark(els.id, els.errors.id, _('Local ID must match ^[a-z][a-z0-9_]{0,23}$.'),
 					/^[a-z][a-z0-9_]{0,23}$/.test(c.id));
+				const rpcN = Number(c.rpcPort);
+				if (c.mode === 'import') {
+					mark(els.importRpc, els.errors.importRpc, _('Local RPC port must be an integer between 1024 and 65535.'),
+						/^\d+$/.test(c.rpcPort) && rpcN >= 1024 && rpcN <= 65535);
+					if (!c.importSource || !c.importSource.trim()) {
+						setFieldError(els.importToml, els.errors.importToml, _('TOML configuration is required.'));
+						ok = false;
+					} else if (utf8Bytes(c.importSource) > 65536) {
+						setFieldError(els.importToml, els.errors.importToml, _('TOML document exceeds the 65,536-byte UTF-8 limit.'));
+						ok = false;
+					} else {
+						try {
+							TOML.parse(c.importSource, { integersAsBigInt: 'asNeeded' });
+							setFieldError(els.importToml, els.errors.importToml, null);
+						} catch (e) {
+							const line = (e && Number.isInteger(e.line) && e.line > 0) ? e.line : null;
+							setFieldError(els.importToml, els.errors.importToml, line ? _('TOML syntax error on line %d.').replace('%d', '' + line) : _('The TOML document is not valid.'));
+							ok = false;
+						}
+					}
+					if (slugRow(c.id)) {
+						setFieldError(els.id, els.errors.id, errorMessages.network_exists);
+						ok = false;
+					}
+					if (state.networks.some(n => Number(n.rpc_port) === rpcN && n.id !== c.id)) {
+						setFieldError(els.importRpc, els.errors.importRpc, errorMessages.rpc_port_conflict);
+						ok = false;
+					}
+					if (els.errors.rpcBox) {
+						els.errors.rpcBox.classList.remove('etm-banner-success');
+						els.errors.rpcBox.classList.add('etm-banner-error');
+						els.errors.rpcBox.setAttribute('role', 'alert');
+						els.errors.rpcBox.hidden = true;
+						els.errors.rpcBox.textContent = '';
+					}
+					return ok;
+				}
 				mark(els.name, els.errors.name, _('EasyTier network name is required.'), c.name.length > 0 && c.name.length <= 128);
 				mark(els.secret, els.errors.secret, _('Network secret is required and cannot be blank.'),
 					c.secret && c.secret.trim().length > 0);
@@ -1933,7 +2268,7 @@ return view.extend({
 					peerLines.every(validUri));
 				mark(els.device, els.errors.device, _('TUN device is required (1-15 characters).'),
 					/^[a-zA-Z0-9_.-]{1,15}$/.test(c.device) && c.device[0] !== '.');
-				const rpcN = Number(c.rpcPort); const listenN = Number(c.listenPort);
+				const listenN = Number(c.listenPort);
 				mark(els.rpc, els.errors.rpc, _('Local RPC port must be an integer between 1024 and 65535.'),
 					/^\d+$/.test(c.rpcPort) && rpcN >= 1024 && rpcN <= 65535);
 				mark(els.listen, els.errors.listen, _('Listener port must be an integer between 1024 and 65535.'),
@@ -1979,7 +2314,7 @@ return view.extend({
 				// Never auto-generate on submit: secret comes only from explicit Generate action or user typing.
 				const secret = c.secret;
 				const listenN = Number(c.listenPort);
-				const source = makeTemplate({ id: c.id, name: c.name, secret: secret, ipv4: c.ipv4, device: c.device, listenPort: listenN, peer: c.peersText, passwallCompat: c.passwallCompat });
+				const source = (c.mode === 'import') ? c.importSource : makeTemplate({ id: c.id, name: c.name, secret: secret, ipv4: c.ipv4, device: c.device, listenPort: listenN, peer: c.peersText, passwallCompat: c.passwallCompat });
 				try {
 					if (utf8Bytes(source) > 65536) throw { _uiMessage: _('TOML document exceeds the 65,536-byte UTF-8 limit.') };
 					if (!isSave) {
@@ -2002,6 +2337,9 @@ return view.extend({
 					const created = assertResult(await rpcApi.create(c.id, c.label, Number(c.rpcPort), source));
 					if (epoch !== state.viewEpoch || state.privacy) return;
 					c.secret = '';
+					c.importSource = '';
+					if (els.importToml) els.importToml.value = '';
+					if (els.importFile) els.importFile.value = '';
 					closeModal(true);
 					notifySuccess(_('Network saved and kept disabled (revision r1). Review ACL and firewall rules before enabling.'));
 					await refreshList(true);
@@ -2019,7 +2357,10 @@ return view.extend({
 						if (failure) {
 							const code = failure.code;
 							if (code === 'network_exists') setFieldError(els.id, els.errors.id, errorMessages[code]);
-							if (code === 'rpc_port_conflict') setFieldError(els.rpc, els.errors.rpc, errorMessages[code]);
+							if (code === 'rpc_port_conflict') {
+								if (c.mode === 'import') setFieldError(els.importRpc, els.errors.importRpc, errorMessages[code]);
+								else setFieldError(els.rpc, els.errors.rpc, errorMessages[code]);
+							}
 							if (code === 'tun_device_conflict') setFieldError(els.device, els.errors.device, errorMessages[code]);
 							if (code === 'tun_ipv4_conflict') setFieldError(els.ipv4, els.errors.ipv4, errorMessages[code]);
 							if (code === 'listener_port_conflict') setFieldError(els.listen, els.errors.listen, errorMessages[code]);
@@ -2036,7 +2377,13 @@ return view.extend({
 			openModal(_('Create or join EasyTier network'), build(), 'etm-modal-lg', triggerEl, {
 				kind: 'create',
 				fallbackFocus: () => rootEl.querySelector('#etm-new-join, #etm-empty-join, #etm-refresh'),
-				onCancel: () => { c.secret = ''; closeModal(true); }
+				onCancel: () => {
+					c.secret = '';
+					c.importSource = '';
+					if (els.importToml) els.importToml.value = '';
+					if (els.importFile) els.importFile.value = '';
+					closeModal(true);
+				}
 			});
 		}
 
@@ -2451,7 +2798,18 @@ return view.extend({
 				newSecretInput.type = showing ? 'password' : 'text';
 				ev.currentTarget.textContent = showing ? _('Show') : _('Hide');
 			} }, _('Show'));
-			newSecretWrap.appendChild(fieldRow(_('New network secret'), E('div', { class: 'etm-input-group' }, [newSecretInput, showBtn]), { errorId: 'etm-edit-new-secret-error' }));
+			const genEditBtn = E('button', { class: 'btn cbi-button', id: 'etm-edit-gen-secret', type: 'button', click: () => {
+				try {
+					const nextSecret = generateRandomSecretHex();
+					newSecretInput.value = nextSecret;
+					session.newSecret = nextSecret;
+					session.validation = null;
+					if (session.fieldErrors) delete session.fieldErrors.newSecret;
+					setFieldError(newSecretInput, wrap.querySelector('#etm-edit-new-secret-error'), null);
+					syncDirtyUi(session);
+				} catch (e) { notify(_('Error'), _('Could not generate a random secret in this browser.'), 'error'); }
+			} }, _('Generate random secret'));
+			newSecretWrap.appendChild(fieldRow(_('New network secret'), E('div', { class: 'etm-input-group' }, [newSecretInput, showBtn, genEditBtn]), { errorId: 'etm-edit-new-secret-error' }));
 			if (session.fieldErrors && session.fieldErrors.newSecret) {
 				const errSlot = newSecretWrap.querySelector('#etm-edit-new-secret-error');
 				setFieldError(newSecretInput, errSlot, session.fieldErrors.newSecret);
