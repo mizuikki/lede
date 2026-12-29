@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import json
+import subprocess
 import unittest
 
 
@@ -325,6 +326,82 @@ class EasyTierPrivacyTests(unittest.TestCase):
         # 4: accurate no-data wording + disabled fallback focus to textarea
         self.assertIn("state.listLoaded ? _('Could not refresh network status. Previous data is still displayed.') : _('Could not load network status.')", app)
         self.assertIn("if (!target || target.disabled) target = ta2;", app)
+
+    def test_public_rows_unwraps_nested_url_and_drops_empty_rows(self):
+        backend = BACKEND.read_text(encoding="utf-8")
+        public_rows_fn = backend[backend.index("function public_rows("):backend.index("function public_listeners(")]
+        self.assertIn("key == 'url' && type(item) == 'object' && type(item.url) == 'string'", public_rows_fn)
+        self.assertIn("item = item.url;", public_rows_fn)
+        self.assertIn("if (length(keys(result)) > 0)", public_rows_fn)
+        self.assertIn("!match(item, /[@?#]/)", public_rows_fn)
+        self.assertIn("length(item) <= 512", public_rows_fn)
+
+        rootfs = ROOT / "build_dir/target-x86_64_musl/root-x86"
+        loader = rootfs / "lib/ld-musl-x86_64.so.1"
+        ucode_bin = rootfs / "usr/bin/ucode"
+        if not (loader.exists() and ucode_bin.exists()):
+            self.skipTest("target musl ucode runtime is not available")
+
+        long_url = "tcp://198.51.100.10:11010/" + ("a" * 512)
+        connectors_input = [
+            {"url": {"url": "udp://198.51.100.10:11010"}},
+            {"url": "tcp://198.51.100.10:11010", "status": "CONNECTED"},
+            {"url": {"url": "tcp://198.51.100.10:11010"}, "status": "Connected"},
+            {"url": {"url": "tcp://user:secret@198.51.100.10:11010"}},
+            {"url": {"url": "https://198.51.100.10:11010?token=secret"}},
+            {"url": {"url": "https://198.51.100.10:11010#frag"}},
+            {"url": {"url": "tcp://user:secret@198.51.100.10:11010"}, "status": "FAILED"},
+            {"url": {"url": long_url}},
+            {"url": {"url": 123}},
+            {"url": {}},
+            {"url": {"url": "udp://198.51.100.11:11010"}, "status": {"url": "should-not-unwrap"}},
+            {},
+        ]
+        listeners_input = [
+            {"url": {"url": "tcp://198.51.100.10:11010"}, "port": 11010, "protocol": "tcp"},
+            {"url": "udp://198.51.100.10:11011", "port": 11011, "protocol": "udp", "status": "ACTIVE"},
+            {"url": {"url": "tcp://user:secret@198.51.100.10:11012"}},
+        ]
+        script = (
+            '"use strict";\n'
+            + public_rows_fn
+            + "\nlet out = {\n"
+            + f"  connectors: public_rows({json.dumps(connectors_input)}, [ 'url', 'status' ]),\n"
+            + f"  mapped_listeners: public_rows({json.dumps(listeners_input)}, [ 'url', 'port', 'protocol', 'status' ])\n"
+            + "};\n"
+            + "print(sprintf('%J', out));\n"
+        )
+        proc = subprocess.run(
+            [
+                str(loader),
+                "--library-path",
+                f"{rootfs / 'lib'}:{rootfs / 'usr/lib'}",
+                str(ucode_bin),
+                "-e",
+                script,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        result = json.loads(proc.stdout)
+        self.assertEqual(
+            result["connectors"],
+            [
+                {"url": "udp://198.51.100.10:11010"},
+                {"url": "tcp://198.51.100.10:11010", "status": "CONNECTED"},
+                {"url": "tcp://198.51.100.10:11010", "status": "Connected"},
+                {"status": "FAILED"},
+                {"url": "udp://198.51.100.11:11010"},
+            ],
+        )
+        self.assertEqual(
+            result["mapped_listeners"],
+            [
+                {"url": "tcp://198.51.100.10:11010", "port": 11010, "protocol": "tcp"},
+                {"url": "udp://198.51.100.10:11011", "port": 11011, "protocol": "udp", "status": "ACTIVE"},
+            ],
+        )
 
 
 if __name__ == "__main__":

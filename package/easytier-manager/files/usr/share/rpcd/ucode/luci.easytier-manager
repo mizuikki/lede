@@ -153,13 +153,16 @@ function public_rows(value, fields) {
 		let result = {};
 		for (let key in fields) {
 			let item = row[key];
+			if (key == 'url' && type(item) == 'object' && type(item.url) == 'string')
+				item = item.url;
 			if (type(item) == 'string' && length(item) <= 512 &&
 				(key != 'url' || !match(item, /[@?#]/)))
 				result[key] = item;
 			else if (type(item) == 'int' || type(item) == 'double' || type(item) == 'bool')
 				result[key] = item;
 		}
-		push(rows, result);
+		if (length(keys(result)) > 0)
+			push(rows, result);
 	}
 	return rows;
 }
