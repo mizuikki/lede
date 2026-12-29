@@ -85,11 +85,14 @@ EXPECTED_RPC_METHODS = {
     "set_enabled": {"id", "enabled", "expected_generation", "expected_revision"},
     "set_label": {"id", "label", "expected_generation", "expected_revision"},
     "restore": {"id", "expected_generation", "expected_revision"},
+    "preview_restore": {"id", "expected_generation", "expected_revision"},
+    "restart": {"id", "expected_generation", "expected_revision"},
     "delete": {"id", "expected_generation", "expected_revision"},
     "diagnose": {"id"},
+    "peer_summary": set(),
     "stun": set(),
 }
-EXPECTED_READ_METHODS = {"list", "diagnose", "stun"}
+EXPECTED_READ_METHODS = {"list", "diagnose", "peer_summary", "stun"}
 EXPECTED_WRITE_METHODS = set(EXPECTED_RPC_METHODS) - EXPECTED_READ_METHODS
 REMOVED_RPC_METHODS = {"save_draft", "import_legacy", "delete_last_good", "start_instance", "stop_instance"}
 
@@ -1854,7 +1857,7 @@ test -d /etc/easytier-manager/active && test "$(ls -ld /etc/easytier-manager/act
             modal_tests.get("initialNullModalLeaves") == 0 and
             modal_tests.get("openOverlay") is True and modal_tests.get("persistentOnOpen") == 1 and
             modal_tests.get("dialogRole") == "dialog" and modal_tests.get("ariaModal") == "true" and
-            modal_tests.get("modeDescCount") == 2 and modal_tests.get("modeDescDisplay") == ["block", "block"] and
+            modal_tests.get("modeDescCount") == 3 and modal_tests.get("modeDescDisplay") == ["block", "block", "block"] and
             all(width > 40 for width in modal_tests.get("modeDescWidths", [])) and
             modal_tests.get("formRowCount", 0) >= 7 and
             len((modal_tests.get("formRowColumns") or "none").split()) >= 2 and
