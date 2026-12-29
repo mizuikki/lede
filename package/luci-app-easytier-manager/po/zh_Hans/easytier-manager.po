@@ -1122,3 +1122,12 @@ msgstr "已将隐私安全的 STUN 结果复制到剪贴板。"
 
 msgid "Copy result"
 msgstr "复制结果"
+
+msgid "Passwall compatibility"
+msgstr "Passwall 兼容模式"
+
+msgid "Enable Passwall compatibility"
+msgstr "启用 Passwall 兼容模式"
+
+msgid "Adds socket_mark = 255 and proxy_forward_by_system = true under [flags]."
+msgstr "在 [flags] 下添加 socket_mark = 255 与 proxy_forward_by_system = true。"

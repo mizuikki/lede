@@ -440,7 +440,7 @@ return view.extend({
 		function formatMappedPortRange(minPort, maxPort) {
 			const min = sanitizeStunPort(minPort);
 			const max = sanitizeStunPort(maxPort);
-			// EasyTier v2.7.0 returns max_port=u16::MAX (65535) when no mapped response was received.
+			// EasyTier v2.7.2 returns max_port=u16::MAX (65535) when no mapped response was received.
 			if ((min == null || min === 0) && max === 65535) return _('Unavailable');
 			const minValid = min != null && min > 0;
 			const maxValid = max != null && max > 0;
@@ -581,9 +581,16 @@ return view.extend({
 		}
 
 		function validIPv4Prefix(value) {
-			const m = ('' + value).trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/);
+			const m = ('' + value).trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/);
 			if (!m) return false;
-			for (let i = 1; i <= 4; i++) { const n = Number(m[i]); if (n < 0 || n > 255) return false; }
+			let nonZero = false;
+			for (let i = 1; i <= 4; i++) {
+				const n = Number(m[i]);
+				if (n < 0 || n > 255) return false;
+				if (n > 0) nonZero = true;
+			}
+			if (!nonZero) return false;
+			if (m[5] == null) return true;
 			const p = Number(m[5]);
 			return p >= 1 && p <= 32;
 		}
@@ -1606,13 +1613,18 @@ return view.extend({
 		function makeTemplate(values) {
 			const peers = values.peer.trim().split(/\n+/).map(s => s.trim()).filter(Boolean)
 				.map(uri => '[[peer]]\nuri = ' + tomlString(uri) + '\n').join('\n');
+			const passwallFlags = values.passwallCompat ?
+				'socket_mark = 255\nproxy_forward_by_system = true\n' : '';
 			return '# EasyTier network config; change ACL defaults intentionally before enabling.\n' +
 				'instance_name = ' + tomlString(values.id) + '\nhostname = "openwrt"\n' +
 				'ipv4 = ' + tomlString(values.ipv4) + '\ndhcp = false\n' +
 				'listeners = [' + tomlString('tcp://0.0.0.0:' + values.listenPort) + ', ' + tomlString('udp://0.0.0.0:' + values.listenPort) + ']\n\n' +
 				'[network_identity]\nnetwork_name = ' + tomlString(values.name) + '\nnetwork_secret = ' + tomlString(values.secret) + '\n\n' +
-				peers + '\n[flags]\nprivate_mode = true\nenable_ipv6 = false\nenable_encryption = true\n' +
-				'dev_name = ' + tomlString(values.device) + '\naccept_dns = false\ndisable_upnp = true\n\n' +
+				peers + '\n[secure_mode]\nenabled = true\n\n' +
+				'[flags]\nprivate_mode = true\nenable_ipv6 = false\nenable_encryption = true\n' +
+				'dev_name = ' + tomlString(values.device) + '\naccept_dns = false\ndisable_upnp = true\n' +
+				'enable_kcp_proxy = false\nenable_quic_proxy = false\ndisable_kcp_input = true\ndisable_quic_input = true\n' +
+				passwallFlags + '\n' +
 				'[[acl.acl_v1.chains]]\nname = "inbound-default-deny"\nchain_type = 1\nenabled = true\ndefault_action = 2\n\n' +
 				'[[acl.acl_v1.chains]]\nname = "outbound-default-deny"\nchain_type = 2\nenabled = true\ndefault_action = 2\n\n' +
 				'[[acl.acl_v1.chains]]\nname = "forward-default-deny"\nchain_type = 3\nenabled = true\ndefault_action = 2\n';
@@ -1661,6 +1673,7 @@ return view.extend({
 				ipv4: nextFreeSubnet(), peersText: '',
 				device: '', deviceTouched: false,
 				advOpen: false,
+				passwallCompat: false,
 				rpcPort: '' + nextFreeRpcPort(), listenPort: '' + nextFreeListenPort(),
 				busy: false
 			};
@@ -1676,6 +1689,7 @@ return view.extend({
 				els.device = E('input', { id: 'etm-create-device', class: 'cbi-input-text etm-input-md etm-mono-input', type: 'text', maxlength: '15', autocomplete: 'off' });
 				els.rpc = E('input', { id: 'etm-create-port', class: 'cbi-input-text etm-input-sm etm-mono-input', type: 'text', inputmode: 'numeric', autocomplete: 'off' });
 				els.listen = E('input', { id: 'etm-create-listen-port', class: 'cbi-input-text etm-input-sm etm-mono-input', type: 'text', inputmode: 'numeric', autocomplete: 'off' });
+				els.passwallCompat = E('input', { id: 'etm-create-passwall-compat', type: 'checkbox', checked: c.passwallCompat || undefined });
 				els.label.value = c.label; els.id.value = c.id; els.name.value = c.name; els.secret.value = c.secret;
 				els.ipv4.value = c.ipv4; els.peers.value = c.peersText; els.device.value = c.device;
 				els.rpc.value = c.rpcPort; els.listen.value = c.listenPort;
@@ -1733,6 +1747,7 @@ return view.extend({
 				});
 				els.rpc.addEventListener('input', () => { c.rpcPort = els.rpc.value; });
 				els.listen.addEventListener('input', () => { c.listenPort = els.listen.value; });
+				els.passwallCompat.addEventListener('change', () => { c.passwallCompat = !!els.passwallCompat.checked; });
 
 				const modeJoin = E('button', { id: 'etm-mode-join', class: 'btn etm-mode-card' + (c.mode === 'join' ? ' selected' : ''), type: 'button', 'aria-pressed': c.mode === 'join' ? 'true' : 'false', click: () => setMode('join') }, [
 					E('span', { class: 'etm-mode-title' }, _('Join existing network')),
@@ -1775,7 +1790,8 @@ return view.extend({
 					E('div', { class: 'etm-adv-body' }, [
 						fieldRow(_('TUN device'), E('div', { class: 'etm-input-group etm-input-group-compact' }, [els.device, resetDeviceBtn]), { required: true, help: _('Unique interface name (up to 15 ASCII characters). Suggested automatically until edited.'), errorId: 'etm-create-device-error' }),
 						fieldRow(_('Local RPC port'), els.rpc, { required: true, help: _('Local loopback RPC port (1024-65535). Cannot be changed after creation.'), errorId: 'etm-create-port-error' }),
-						fieldRow(_('Listener port'), els.listen, { required: true, help: _('Configures TCP and UDP listeners on this port.'), errorId: 'etm-create-listen-error' })
+						fieldRow(_('Listener port'), els.listen, { required: true, help: _('Configures TCP and UDP listeners on this port.'), errorId: 'etm-create-listen-error' }),
+						fieldRow(_('Passwall compatibility'), E('label', { class: 'etm-checkbox-inline' }, [els.passwallCompat, ' ', _('Enable Passwall compatibility')]), { help: _('Adds socket_mark = 255 and proxy_forward_by_system = true under [flags].') })
 					])
 				]);
 				adv.addEventListener('toggle', () => { c.advOpen = !!adv.open; });
@@ -1883,23 +1899,23 @@ return view.extend({
 				// Never auto-generate on submit: secret comes only from explicit Generate action or user typing.
 				const secret = c.secret;
 				const listenN = Number(c.listenPort);
-				const source = makeTemplate({ id: c.id, name: c.name, secret: secret, ipv4: c.ipv4, device: c.device, listenPort: listenN, peer: c.peersText });
+				const source = makeTemplate({ id: c.id, name: c.name, secret: secret, ipv4: c.ipv4, device: c.device, listenPort: listenN, peer: c.peersText, passwallCompat: c.passwallCompat });
 				try {
 					if (utf8Bytes(source) > 65536) throw { _uiMessage: _('TOML document exceeds the 65,536-byte UTF-8 limit.') };
-					const v = await rpcApi.validate(c.id, source, Number(c.rpcPort), '', 0);
-					if (epoch !== state.viewEpoch || state.privacy) return;
-					if (!v || v.ok !== true) {
-						assertResult(v);
-					}
-					if (els.errors.rpcBox) {
-						els.errors.rpcBox.hidden = false;
-						els.errors.rpcBox.classList.remove('etm-banner-error');
-						els.errors.rpcBox.classList.add('etm-banner-success');
-						els.errors.rpcBox.removeAttribute('role');
-						els.errors.rpcBox.setAttribute('role', 'status');
-						els.errors.rpcBox.textContent = _('Validation passed. No saved configuration was changed.');
-					}
 					if (!isSave) {
+						const v = await rpcApi.validate(c.id, source, Number(c.rpcPort), '', 0);
+						if (epoch !== state.viewEpoch || state.privacy) return;
+						if (!v || v.ok !== true) {
+							assertResult(v);
+						}
+						if (els.errors.rpcBox) {
+							els.errors.rpcBox.hidden = false;
+							els.errors.rpcBox.classList.remove('etm-banner-error');
+							els.errors.rpcBox.classList.add('etm-banner-success');
+							els.errors.rpcBox.removeAttribute('role');
+							els.errors.rpcBox.setAttribute('role', 'status');
+							els.errors.rpcBox.textContent = _('Validation passed. No saved configuration was changed.');
+						}
 						notifySuccess(_('Validation passed. No saved configuration was changed.'));
 						return;
 					}
@@ -2312,23 +2328,34 @@ return view.extend({
 				syncDirtyUi(session);
 			});
 			const hostnameInput = E('input', { id: 'etm-edit-hostname', class: 'cbi-input-text', type: 'text', maxlength: '128', autocomplete: 'off', value: doc.hostname != null ? '' + doc.hostname : '' });
-			hostnameInput.addEventListener('change', () => {
+			const syncHostname = () => {
 				try {
 					patchEditorDoc(session, d => { d.hostname = hostnameInput.value; });
 					session.error = null;
-				} catch (e) { session.error = _('The TOML document is not valid.'); hostnameInput.value = doc.hostname != null ? '' + doc.hostname : ''; }
-				renderEditor(); focusId('etm-edit-hostname');
-			});
+				} catch (e) { session.error = _('The TOML document is not valid.'); }
+				syncDirtyUi(session);
+			};
+			hostnameInput.addEventListener('input', syncHostname);
+			hostnameInput.addEventListener('change', syncHostname);
 			const netNameInput = E('input', { id: 'etm-edit-netname', class: 'cbi-input-text', type: 'text', maxlength: '128', autocomplete: 'off', value: identity.network_name != null ? '' + identity.network_name : '' });
 			if (session.fieldErrors && session.fieldErrors.netname) netNameInput.setAttribute('aria-invalid', 'true');
-			netNameInput.addEventListener('change', () => {
+			const syncNetName = () => {
 				try {
 					patchEditorDoc(session, d => { d.network_identity = d.network_identity || {}; d.network_identity.network_name = netNameInput.value; });
 					session.error = null;
-					if (session.fieldErrors) delete session.fieldErrors.netname;
+					const errEl = wrap.querySelector('#etm-edit-netname-error');
+					if (netNameInput.value.trim()) {
+						if (session.fieldErrors) delete session.fieldErrors.netname;
+						setFieldError(netNameInput, errEl, null);
+					} else {
+						if (session.fieldErrors) session.fieldErrors.netname = _('EasyTier network name is required.');
+						setFieldError(netNameInput, errEl, _('EasyTier network name is required.'));
+					}
 				} catch (e) { session.error = _('The TOML document is not valid.'); }
-				renderEditor(); focusId('etm-edit-netname');
-			});
+				syncDirtyUi(session);
+			};
+			netNameInput.addEventListener('input', syncNetName);
+			netNameInput.addEventListener('change', syncNetName);
 			const hasIdentity = !!(doc.network_identity && typeof doc.network_identity === 'object');
 			const secretMode = E('select', { id: 'etm-edit-secret-mode', class: 'cbi-input-select' }, [
 				E('option', { value: 'keep' }, _('Keep current secret')),
@@ -2370,34 +2397,48 @@ return view.extend({
 			// secretPolicy error text renders in the fieldRow slot (#etm-edit-secret-policy-error) via applyFieldErrors.
 			const ipv4Input = E('input', { id: 'etm-edit-ipv4', class: 'cbi-input-text etm-input-md etm-mono-input', type: 'text', maxlength: '63', autocomplete: 'off', value: doc.ipv4 != null ? '' + doc.ipv4 : '' });
 			if (session.fieldErrors && session.fieldErrors.ipv4) ipv4Input.setAttribute('aria-invalid', 'true');
-			ipv4Input.addEventListener('change', () => {
-				if (!validIPv4Prefix(ipv4Input.value.trim())) {
-					setFieldError(ipv4Input, wrap.querySelector('#etm-edit-ipv4-error'), _('Enter a valid IPv4/prefix (e.g. 10.250.4.1/24).'));
-					return;
+			const syncIpv4 = () => {
+				const val = ipv4Input.value.trim();
+				const errEl = wrap.querySelector('#etm-edit-ipv4-error');
+				try {
+					patchEditorDoc(session, d => { d.ipv4 = val; });
+					session.error = null;
+				} catch (e) { session.error = _('The TOML document is not valid.'); }
+				if (!validIPv4Prefix(val)) {
+					if (session.fieldErrors) session.fieldErrors.ipv4 = _('Enter a valid IPv4/prefix (e.g. 10.250.4.1/24).');
+					setFieldError(ipv4Input, errEl, _('Enter a valid IPv4/prefix (e.g. 10.250.4.1/24).'));
+				} else {
+					if (session.fieldErrors) delete session.fieldErrors.ipv4;
+					setFieldError(ipv4Input, errEl, null);
 				}
-				try { patchEditorDoc(session, d => { d.ipv4 = ipv4Input.value.trim(); }); session.error = null; if (session.fieldErrors) delete session.fieldErrors.ipv4; }
-				catch (e) { session.error = _('The TOML document is not valid.'); }
-				renderEditor(); focusId('etm-edit-ipv4');
-			});
+				syncDirtyUi(session);
+			};
+			ipv4Input.addEventListener('input', syncIpv4);
+			ipv4Input.addEventListener('change', syncIpv4);
 			const listenersText = Array.isArray(doc.listeners) ? doc.listeners.map(v => '' + v).join('\n') : '';
 			const listenersInput = E('textarea', { id: 'etm-edit-listeners', class: 'cbi-input-textarea etm-peer-input', rows: '4', spellcheck: 'false' });
 			listenersInput.value = listenersText;
-			listenersInput.addEventListener('change', () => {
+			const syncListeners = () => {
 				const lines = listenersInput.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-				if (!lines.every(validUri)) {
-					setFieldError(listenersInput, wrap.querySelector('#etm-edit-listeners-error'), _('Invalid listener URI. Use scheme://host:port (e.g. tcp://0.0.0.0:11010).'));
-					return;
-				}
+				const errEl = wrap.querySelector('#etm-edit-listeners-error');
 				try {
 					patchEditorDoc(session, d => {
 						if (lines.length) d.listeners = lines;
 						else delete d.listeners;
 					});
 					session.error = null;
-					if (session.fieldErrors) delete session.fieldErrors.listeners;
 				} catch (e) { session.error = _('The TOML document is not valid.'); }
-				renderEditor(); focusId('etm-edit-listeners');
-			});
+				if (!lines.every(validUri)) {
+					if (session.fieldErrors) session.fieldErrors.listeners = _('Invalid listener URI. Use scheme://host:port (e.g. tcp://0.0.0.0:11010).');
+					setFieldError(listenersInput, errEl, _('Invalid listener URI. Use scheme://host:port (e.g. tcp://0.0.0.0:11010).'));
+				} else {
+					if (session.fieldErrors) delete session.fieldErrors.listeners;
+					setFieldError(listenersInput, errEl, null);
+				}
+				syncDirtyUi(session);
+			};
+			listenersInput.addEventListener('input', syncListeners);
+			listenersInput.addEventListener('change', syncListeners);
 			wrap.appendChild(fieldRow(_('Display name'), labelInput, { required: true, errorId: 'etm-edit-label-error' }));
 			wrap.appendChild(fieldRow(_('Hostname'), hostnameInput, {}));
 			wrap.appendChild(fieldRow(_('EasyTier network name'), netNameInput, { required: true, errorId: 'etm-edit-netname-error' }));
@@ -2472,21 +2513,35 @@ return view.extend({
 				const hasExtra = Object.keys(peer).some(k => k !== 'uri');
 				const peerErrId = 'etm-peer-uri-error-' + idx;
 				const peerInvalid = !validUri(uri);
+				const protoBadge = E('span', { class: 'etm-badge-proto' }, peerProto(uri));
 				const input = E('input', { class: 'cbi-input-text etm-peer-uri', type: 'text', autocomplete: 'off', 'aria-label': _('Peer URI %d').replace('%d', '' + (idx + 1)), value: uri });
+				const errEl = E('div', { class: 'etm-field-error', id: peerErrId, role: 'alert', hidden: peerInvalid ? undefined : true }, peerInvalid ? _('Invalid peer URI. Use scheme://host:port (e.g. tcp://198.51.100.10:11010).') : '');
 				if (peerInvalid) { input.setAttribute('aria-invalid', 'true'); input.classList.add('cbi-input-invalid'); input.setAttribute('aria-describedby', peerErrId); }
-				input.addEventListener('change', () => {
+				const syncPeerUri = () => {
 					const val = input.value.trim();
 					try {
 						patchEditorDoc(session, d => {
 							if (!Array.isArray(d.peer)) d.peer = [];
-							d.peer[idx].uri = val;
+							if (!d.peer[idx]) d.peer[idx] = { uri: val };
+							else d.peer[idx].uri = val;
 						});
+						session.error = null;
 					} catch (e) { session.error = _('The TOML document is not valid.'); }
-					renderEditor();
-					requestAnimationFrame(() => { const inputs = editorEl.querySelectorAll('.etm-peer-uri'); if (inputs[idx]) inputs[idx].focus(); });
-				});
+					protoBadge.textContent = peerProto(val);
+					const invalidNow = !validUri(val);
+					if (invalidNow) {
+						setFieldError(input, errEl, _('Invalid peer URI. Use scheme://host:port (e.g. tcp://198.51.100.10:11010).'));
+						input.setAttribute('aria-describedby', peerErrId);
+					} else {
+						setFieldError(input, errEl, null);
+						input.removeAttribute('aria-describedby');
+					}
+					syncDirtyUi(session);
+				};
+				input.addEventListener('input', syncPeerUri);
+				input.addEventListener('change', syncPeerUri);
 				const rowChildren = [
-					E('span', { class: 'etm-badge-proto' }, peerProto(uri)),
+					protoBadge,
 					input
 				];
 				if (hasExtra) rowChildren.push(E('span', { class: 'etm-badge-extra' }, _('Extra fields preserved')));
@@ -2499,8 +2554,7 @@ return view.extend({
 					} }, _('Remove peer'))
 				);
 				const row = E('div', { class: 'etm-peer-row' }, rowChildren);
-				if (peerInvalid)
-					row.appendChild(E('div', { class: 'etm-field-error', id: peerErrId, role: 'alert' }, _('Invalid peer URI. Use scheme://host:port (e.g. tcp://198.51.100.10:11010).')));
+				row.appendChild(errEl);
 				list.appendChild(row);
 			});
 			wrap.appendChild(list);

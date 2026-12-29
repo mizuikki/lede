@@ -1117,3 +1117,12 @@ msgstr ""
 
 msgid "Copy result"
 msgstr ""
+
+msgid "Passwall compatibility"
+msgstr ""
+
+msgid "Enable Passwall compatibility"
+msgstr ""
+
+msgid "Adds socket_mark = 255 and proxy_forward_by_system = true under [flags]."
+msgstr ""

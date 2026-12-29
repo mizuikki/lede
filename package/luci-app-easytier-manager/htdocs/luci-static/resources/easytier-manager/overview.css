@@ -789,6 +789,15 @@ details[open] > summary .etm-disclosure-caret {
   white-space: nowrap;
 }
 
+.etm-checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
 .etm-form-note {
   margin: 14px 0 0;
   line-height: 1.5;
